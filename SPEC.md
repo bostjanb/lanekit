@@ -46,7 +46,7 @@ README.md             what it is, install, config, commands, item format
 ```
 
 `project`, `idPrefix` and `store.remote` are required; `store.branch` defaults to `main`.
-`gaps` is optional. `integrationBranch`, `gate`, `services`, `stamps` are accepted and
+`gaps` is optional. `integrationBranch`, `landBranch`, `gate`, `services`, `stamps` are accepted and
 ignored in v0. Any other top-level key is an error naming the key.
 
 **Machine file** `~/.config/lanekit/machine.json` (env `LANEKIT_MACHINE` overrides the
@@ -217,6 +217,7 @@ error naming the key):
 ```json
 {
   "integrationBranch": "main",
+  "landBranch": "land",
   "lane": { "setup": ["npm ci"], "copy": [".env"] },
   "gate": ["npm test"],
   "services": { "up": ["docker compose up -d"], "down": ["docker compose stop"] }
@@ -224,7 +225,16 @@ error naming the key):
 ```
 
 Every command string runs through `sh -c` with the lane directory as cwd, inherits stdio,
-and has `{lane}` replaced by the lane name. `stamps` stays accepted and ignored.
+and has `{lane}` replaced by the lane name and `{base}` replaced by `origin/<landBranch>`
+(for `lk land --to X`, by `origin/X`). `stamps` stays accepted and ignored.
+
+`landBranch` (string, default `integrationBranch`) is the branch all landing goes through.
+A human merges `landBranch` into `integrationBranch` by merge request. Wherever v1 and v2
+say "the integration branch" for a lane to start from, rebase onto or push to, read
+`landBranch`. When `landBranch` differs from `integrationBranch`, nothing in lanekit pushes
+to `integrationBranch`: `lk land --to <integrationBranch>` is refused (exit 2). Bare `lk`
+prints `<landBranch> is N commit(s) ahead of <integrationBranch>` (from the remote-tracking
+refs; omitted when they are the same branch or either ref is missing).
 
 Machine file gains:
 
@@ -253,12 +263,13 @@ it replaces the default `--as` whenever a command runs inside a lane.
 | `lk lane list` | Lanes of this project: name, kind, path, branch, claimed item |
 | `lk lane remove <name>` | Unregisters. Refuses while the lane has a claimed task. Never deletes the directory |
 | `lk up` / `lk down` | Runs `services.up` / `services.down` and records/clears `activeProject`. `up` while another project is active: runs that project's `down` first (its path comes from the machine file's `projects`), unless a task in that project's store is claimed by an actor of this machine — then refuse (exit 2) naming the task. `up` when already active for this project still runs the commands (they must be idempotent) |
-| `lk start [<id>]` | Inside a lane only. Refuses (exit 2) when: the lane already has a claimed task; the number of tasks claimed by `<machine>:*` in this store is already `maxActiveLanes`; the working tree is dirty; the local branch `lane/<name>` has commits not in `origin/<integrationBranch>`. Otherwise: fetch, `git checkout -B lane/<name> origin/<integrationBranch>`, claim `<id>` or the first task eligible for the lane's kind (none: exit 2 `no eligible tasks`, nothing changed), then `lk up`, then print the item file |
+| `lk start [<id>]` | Inside a lane only. Refuses (exit 2) when: the lane already has a claimed task; the number of tasks claimed by `<machine>:*` in this store is already `maxActiveLanes`; the working tree is dirty; the local branch `lane/<name>` has commits not in `origin/<landBranch>`. Otherwise: fetch, pick `<id>` or the first task eligible for the lane's kind (none: exit 2 `no eligible tasks`, nothing changed), run `lk up` if `services.up` is configured, `git checkout -B lane/<name> origin/<landBranch>`, and only then claim the task, then print the item file. The claim is last so that a failing `up` or checkout can never leave a task claimed |
 | `lk land [--no-item] [--to <branch>]` | See below |
+| `lk help`, `lk --help`, `lk <command> --help` | Print the usage of all commands or one. Every command module exports `meta.usage` and `meta.summary`; help is generated from them (one source of truth) |
 
 ## Landing
 
-`lk land` runs inside a lane. Target branch T is `--to` or `integrationBranch`.
+`lk land` runs inside a lane. Target branch T is `--to` or `landBranch`.
 
 1. The lane must have exactly one claimed task, unless `--no-item`. Dirty working tree:
    refuse.
@@ -329,7 +340,7 @@ Project file:
 `models` maps the first word of a task's stamp (`[assay-engineer @ high]` → `assay-engineer`)
 to a model name; no match or no stamp → `default`; `default` absent and no match → the
 task is not eligible for the runner. Prompt files are read from the lane; in them
-`{id}`, `{item}` (the item file text), `{lane}`, `{target}`, `{outcome}` (absolute path of
+`{id}`, `{item}` (the item file text), `{lane}`, `{target}` (the land branch), `{outcome}` (absolute path of
 the outcome file) and `{findings}` are replaced.
 
 Machine file:
@@ -372,7 +383,7 @@ to every agent and gate command line.
 | `lk accept <id>` | Inside a dev lane with a clean tree and no claimed task: fetch, `git checkout -B lane/<name> origin/review/<id>`, then land exactly as `lk land` does (rebase, gate, push, mark `<id>` landed from state `review`), then delete `origin/review/<id>`. Rebase conflict or gate failure: nothing is pushed, the item stays `review` |
 | `lk reject <id> --note <text>` | Item `review` → `open`, note appended to the body, `origin/review/<id>` deleted |
 
-Bare `lk` also prints `paused until …` for this machine and, per lane, the journal phase.
+Bare `lk` also prints `paused until …` for this machine, per lane the journal phase (`run <lane>: <phase> <id>`), and the land-branch distance above.
 
 ## One tick
 
@@ -392,7 +403,7 @@ as the landing lock; held by a live pid: exit 0, nothing done). Steps, in order:
    - journal names X but the store no longer has X claimed by this lane (released,
      dropped, re-planned) → **park**: commit everything in the lane as
      `wip(<X>): parked by the runner`, push `HEAD` to `refs/wip/<machine>/<lane>/<X>`
-     (forced, best effort), reset the lane to `origin/<integrationBranch>`, delete the journal.
+     (forced, best effort), reset the lane to `origin/<landBranch>`, delete the journal.
    - neither → **take**: the first task eligible for `server` whose stamp maps to a
      model; `lk start` it; write the journal. None: `lk down` if this machine holds no
      claims, tick does nothing.
@@ -420,15 +431,15 @@ Phases:
   `pass` → `gate`. `fix` → `round + 1`; within `reviewRounds`: phase `implement` with a
   new session and `{findings}` filled; over it: block with the findings. `block` → block.
   No `reviewPrompt` configured → straight to `gate`.
-- **gate**: fetch, rebase onto `origin/<integrationBranch>` (conflict → abort, block the
+- **gate**: fetch, rebase onto `origin/<landBranch>` (conflict → abort, block the
   item naming the files, park), run the `gate` commands under `wrap`. Failure: counts as
   a `fix` review round with the failing command and the last 200 lines of its output as
   findings.
 - **publish**: `git push --force origin HEAD:refs/heads/review/<id>`; set the item to
   `review` with a run record appended to its body (lane, model, session ids, turns and
   cost summed from the agent results, commit range, review verdict, gate result); delete
-  the journal; reset the lane to `origin/<integrationBranch>`. The runner never pushes to
-  the integration branch: `lk accept` on a dev machine does.
+  the journal; reset the lane to `origin/<landBranch>`. The runner never pushes to
+  `landBranch` or `integrationBranch`: `lk accept` on a dev machine pushes to `landBranch`.
 
 **Usage limit**: the agent result is an error whose text matches
 `/usage limit|rate limit|limit (will )?reset|overloaded|529|429/i`. Write
@@ -454,3 +465,33 @@ re-planned item → parked ref exists and lane is clean; blocked outcome → `ne
 attempts exhausted; review `fix` loop bounded; gate failure feeds findings; rebase
 conflict; `accept` lands and deletes the review branch; `reject` reopens; two ticks at
 once → one does nothing. Each seen failing once against a broken implementation.
+
+## v2 amendments (choices where the text above was open or unsafe)
+
+- `wrap` is split on whitespace into an argv prefix (no shell). Gate commands run as
+  `<wrap> sh -c <command>`, with `{lane}` and `{base}` expanded first.
+- The journal also holds `sessionStarted`, `bodyChanged`, `findings`, `turns`, `cost`,
+  `sessions`, `models`, `verdict`, `gate`. After a fix round (review `fix` or gate
+  failure) `attempts` is reset and a new session starts. After a successful gate rebase
+  `base` is the new `origin/<landBranch>`. The publish commit range is `merge-base..HEAD`,
+  computed at publish time.
+- Park resets the lane only after the wip push succeeded. If that push fails, the lane and
+  journal are kept and the tick fails (no commit is ever lost).
+- `done` with uncommitted changes or no commits is a failed attempt. The failure text is
+  prefixed to the next prompt for that item.
+- No `reviewPrompt`: review is skipped (verdict `skipped`). There is no default review
+  prompt. The default implement prompt names `Outcome file: {outcome}`.
+- A `--resume` that fails with "No conversation found" rotates to a new session.
+- Crash safety order in publish: push `review/<id>`, set the item `review`, reset the lane,
+  delete the journal. A journal at phase `publish` whose item is already `review` is
+  finished by the next tick (lane reset, journal deleted) without a second run record.
+- `lk reject` keeps the work: it copies `origin/review/<id>` to `refs/wip/rejected/<id>`
+  before deleting `review/<id>`, and clears `claimed_by`/`claimed_at`.
+- `lk accept` requires the item to be in state `review`, refuses a lane branch with
+  unintegrated commits, and on landing failure resets the lane to `origin/<landBranch>`.
+- `lk pause` without `--until` writes `{ "pausedUntil": null, "reason": <reason or "paused"> }`;
+  `lk resume` writes `{ "pausedUntil": null, "reason": "" }` (not paused).
+- A tick that stops on a usage limit reports `stopped (limit)`; later ticks report `paused`.
+- SIGKILL of the runner leaves the agent child running; run the runner under systemd, whose
+  cgroup kill ends the whole tree. SIGTERM/SIGINT are forwarded and wait for the child.
+- `lk run` needs a `run` block, `landBranch` (or `integrationBranch`) and a `server` lane.

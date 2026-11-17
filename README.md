@@ -27,6 +27,7 @@ ln -s "$PWD/bin/lk.mjs" ~/bin/lk
   "store": { "remote": "git@example.com:me/demo-planning.git", "branch": "main" },
   "gaps": { "dir": "docs/gaps", "prefix": "GAP" },
   "integrationBranch": "main",
+  "landBranch": "land",
   "lane": { "setup": ["npm ci"], "copy": [".env"] },
   "gate": ["npm test"],
   "services": { "up": ["docker compose up -d"], "down": ["docker compose stop"] }
@@ -37,13 +38,15 @@ ln -s "$PWD/bin/lk.mjs" ~/bin/lk
 
 The other keys are optional until a command needs them. A missing key then gives a usage error that names it:
 
-- `integrationBranch`: the branch `lk start` resets to and `lk land` pushes to.
+- `integrationBranch`: the branch that `landBranch` is merged into. It is the default for `landBranch`.
+- `landBranch`: the branch all landing goes through (default: `integrationBranch`). `lk start` cuts lanes from it, `lk land` and `lk accept` push to it. When it differs from `integrationBranch`, nothing in lanekit pushes to `integrationBranch`; a human merges `landBranch` into it by merge request. Bare `lk` shows how far `landBranch` is ahead.
+- `run`: the runner settings (see Unattended runner).
 - `lane.setup`: commands that `lk lane create` runs in the new clone.
 - `lane.copy`: files that `lk lane create` copies from the project directory, if they exist there.
 - `gate`: commands that `lk land` runs before it pushes. The first failure stops the landing.
 - `services.up`, `services.down`: commands for `lk up` and `lk down`.
 
-Every command string runs through `sh -c` with the lane directory as the working directory. Output goes to your terminal. `{lane}` is replaced by the lane name.
+Every command string runs through `sh -c` with the lane directory as the working directory. Output goes to your terminal. `{lane}` is replaced by the lane name. In `gate` commands `{base}` is replaced by `origin/<landBranch>`.
 
 **`~/.config/lanekit/machine.json`** is optional. Set `LANEKIT_MACHINE` to use another path. lanekit rewrites this file when you add or remove a lane. It keeps unknown keys.
 
@@ -58,6 +61,7 @@ Every command string runs through `sh -c` with the lane directory as the working
 - `user`: the name whose inbox the bare `lk` shows. The default is `user`.
 - `maxActiveLanes`: the most tasks that `<machine>:*` may hold claimed at once. No limit if absent.
 - `projects`: where each project lives. `lk up` needs it to stop another active project.
+- `runner`: settings of the unattended runner (see Unattended runner).
 - `lanes`: the registered lanes. `kind` is `dev` or `server`. A lane name matches `^[a-z0-9]+$`.
 
 The current lane is the registered lane of the project whose path equals or contains the working directory. Inside a lane, the actor is `<machine>:<lane>` and replaces the default for `--as`.
@@ -135,8 +139,13 @@ All commands accept `--json` and `--project <dir>`. Read commands also accept `-
 | `lk lane list` | Lanes of this project: name, kind, path, branch, claimed item. |
 | `lk lane remove <name>` | Unregister a lane. Refused while it has a claimed task. Never deletes the directory. |
 | `lk up`, `lk down` | Run `services.up` or `services.down`. `up` first stops another active project, unless that project has a task claimed from this machine. |
-| `lk start [<id>]` | Inside a lane: claim a task, reset `lane/<name>` to `origin/<integrationBranch>`, run `lk up`, print the item. |
+| `lk start [<id>]` | Inside a lane: pick a task, run `lk up`, reset `lane/<name>` to `origin/<landBranch>`, then claim the task and print it. The claim comes last, so a failing `up` leaves nothing claimed. |
 | `lk land [--no-item] [--to <branch>]` | Inside a lane: rebase, run the gate, push without force, mark the task landed. |
+| `lk run [--once] [--lane <name>]` | The unattended runner for a server lane. |
+| `lk pause [--machine <m>] [--until <ISO>] [--reason <text>]`, `lk resume [--machine <m>]` | Pause or resume the runner of a machine. |
+| `lk accept <id>` | Inside a dev lane: land the work the runner published for review. |
+| `lk reject <id> --note <text>` | Send a task in review back to open. |
+| `lk help`, `lk <command> --help` | Print usage. |
 
 ## Lane setup
 
@@ -151,11 +160,74 @@ A lane is a persistent clone of the project. Each lane works on one task at a ti
 Run these inside a lane.
 
 1. `lk` shows the lane, the plans and your inbox.
-2. `lk start` claims the next eligible task for the lane kind (or the id you give) and puts `lane/<name>` on the integration branch. It refuses when the lane already has a task, when `maxActiveLanes` is reached, when the working tree is dirty, or when the lane branch holds commits that are not in `origin/<integrationBranch>`.
+2. `lk start` claims the next eligible task for the lane kind (or the id you give) and puts `lane/<name>` on the land branch (`landBranch`, default `integrationBranch`). It refuses when the lane already has a task, when `maxActiveLanes` is reached, when the working tree is dirty, or when the lane branch holds commits that are not in `origin/<landBranch>`.
 3. Work and commit in the lane. When you need a decision, run `lk ask --title ... --who user --blocks <id>`.
 4. `lk land` runs under a machine-wide lock. It fetches, rebases onto `origin/<target>` (it aborts and names the files on a conflict), runs each `gate` command, and pushes with no force. If the target moved, it starts again, at most 3 rounds in all, and the gate runs again each round. Then it marks the task `landed` with the range of commits. When no task of this machine is claimed any more, it runs `lk down`.
 
 `lk land --to <branch>` pushes to another branch. `lk land --no-item` lands without a task.
+
+## Unattended runner
+
+`lk run` works a `server` lane without a person. One tick takes the next eligible task, runs the agent (`claude -p`) to implement it, optionally runs a review agent, runs the `gate`, and publishes the commits to `refs/heads/review/<id>` with the item in state `review`. It never pushes to `landBranch` or `integrationBranch`. A person lands the work with `lk accept <id>` in a dev lane, or sends it back with `lk reject <id> --note ...`. A rejected review branch is kept under `refs/wip/rejected/<id>`.
+
+Project file:
+
+```json
+{
+  "integrationBranch": "main",
+  "landBranch": "land",
+  "gate": ["npm test"],
+  "run": {
+    "models": { "default": "sonnet", "assay-engineer": "opus" },
+    "maxTurns": 250,
+    "implementPrompt": ".lanekit/implement.md",
+    "reviewPrompt": ".lanekit/review.md",
+    "reviewModel": "opus",
+    "reviewRounds": 2,
+    "attempts": 3
+  }
+}
+```
+
+Machine file (`runner` is optional, every key has a default):
+
+```json
+{
+  "machine": "server1",
+  "runner": { "claude": "claude", "wrap": "systemd-run --user --scope -q -p MemoryMax=3500M --", "minFreeMemMb": 1500, "minFreeDiskGb": 5, "idleSleepSec": 300, "limitSleepSec": 1800 },
+  "lanes": [ { "project": "demo", "name": "s", "path": "~/dev/demo-lane-s", "kind": "server" } ]
+}
+```
+
+Register the lane with `lk lane create s --kind server`. Prompt files are read from the lane and may use `{id}`, `{item}`, `{lane}`, `{target}`, `{outcome}`, `{findings}`. Without `reviewPrompt` the review step is skipped.
+
+Run it as a systemd user service, `~/.config/systemd/user/lanekit-runner.service`:
+
+```
+[Unit]
+Description=lanekit runner
+
+[Service]
+WorkingDirectory=%h/dev/demo-lane-s
+ExecStart=/usr/bin/env lk run
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+```
+
+```
+systemctl --user daemon-reload
+systemctl --user enable --now lanekit-runner
+loginctl enable-linger "$USER"
+```
+
+Lingering keeps the user service running after logout and starts it at boot. `Restart=always` restarts it after a crash. When systemd stops the service, the whole process tree is killed; a runner killed by SIGKILL outside systemd leaves its agent child running, so always use the service.
+
+`lk pause [--until <ISO>] [--reason ...]` stops the runner from starting work on this machine; `--machine <name>` pauses another machine. `lk resume` lifts it. A usage limit pauses the machine by itself until the reset time the error names, or `limitSleepSec` later. The running agent is not interrupted by a pause: it takes effect at the next tick.
+
+What survives a power cut: every claim and item state is a pushed commit in the store. The runner writes a journal (`$LANEKIT_HOME/runs/<project>/<lane>.json`) atomically before each step and pushes the lane head to `refs/wip/<machine>/<lane>/<id>` after every agent run. After a reboot the service starts, the next tick finds the journal and the claimed task and continues at the recorded phase with the same agent session. It never claims a second task. At most the last agent run is lost, and only if the disk is lost too. If a task is re-planned meanwhile, the work is parked on its `wip` ref and the lane is reset.
 
 ## Sync and claim rules
 
