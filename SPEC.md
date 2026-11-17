@@ -203,3 +203,99 @@ broken implementation (restore afterwards; say in the report which you injected)
 - `ask --blocks` then `answer` makes the blocked task eligible;
 - `inbox` ordering by transitive dependents;
 - sync commits manual edits and survives a remote that moved.
+
+# v1 — lanes, services, landing
+
+v0 rules stand. v1 adds lanes (persistent checkouts of the project), service control and
+landing. Still no runner, no status page.
+
+## Configuration added
+
+Project file, all optional unless a command needs them (then a missing key is a usage
+error naming the key):
+
+```json
+{
+  "integrationBranch": "main",
+  "lane": { "setup": ["npm ci"], "copy": [".env"] },
+  "gate": ["npm test"],
+  "services": { "up": ["docker compose up -d"], "down": ["docker compose stop"] }
+}
+```
+
+Every command string runs through `sh -c` with the lane directory as cwd, inherits stdio,
+and has `{lane}` replaced by the lane name. `stamps` stays accepted and ignored.
+
+Machine file gains:
+
+```json
+{ "machine": "laptop", "user": "user", "maxActiveLanes": 2,
+  "lanes": [ { "project": "demo", "name": "a", "path": "~/dev/demo-lane-a", "kind": "dev" } ] }
+```
+
+`kind` is `dev` or `server` (default `dev`). `user` (default `user`) is the `--who` used
+by the bare `lk`. The kit rewrites this file when lanes are added or removed, keeping
+unknown keys and 2-space JSON. Lane names match `^[a-z0-9]+$`.
+
+**Current lane**: the registered lane of this project whose path equals or contains the
+working directory (realpath on both sides). The lane's actor is `<machine>:<lane>`, and
+it replaces the default `--as` whenever a command runs inside a lane.
+
+**Machine state** `$LANEKIT_HOME/state.json`: `{ "activeProject": "demo" | null }`.
+
+## Commands added
+
+| Command | Does |
+| --- | --- |
+| `lk` (no command) | Current lane and its claimed item if any; then per plan one line (`key [state] open=N claimed=N review=N`); then the first 10 inbox lines for `user` and the total |
+| `lk lane add <name> [--path <dir>] [--kind dev\|server]` | Registers an existing checkout (default: the project directory) as a lane. Refuses a duplicate name or path |
+| `lk lane create <name> [--kind …] [--path <dir>]` | Clones the project's `origin` URL to `<project dir>-lane-<name>` (or `--path`), copies each `lane.copy` file from the project directory if it exists there, runs `lane.setup` in the clone, registers the lane. A failed setup leaves the clone unregistered and says so |
+| `lk lane list` | Lanes of this project: name, kind, path, branch, claimed item |
+| `lk lane remove <name>` | Unregisters. Refuses while the lane has a claimed task. Never deletes the directory |
+| `lk up` / `lk down` | Runs `services.up` / `services.down` and records/clears `activeProject`. `up` while another project is active: runs that project's `down` first (its path comes from the machine file's `projects`), unless a task in that project's store is claimed by an actor of this machine — then refuse (exit 2) naming the task. `up` when already active for this project still runs the commands (they must be idempotent) |
+| `lk start [<id>]` | Inside a lane only. Refuses (exit 2) when: the lane already has a claimed task; the number of tasks claimed by `<machine>:*` in this store is already `maxActiveLanes`; the working tree is dirty; the local branch `lane/<name>` has commits not in `origin/<integrationBranch>`. Otherwise: fetch, `git checkout -B lane/<name> origin/<integrationBranch>`, claim `<id>` or the first task eligible for the lane's kind (none: exit 2 `no eligible tasks`, nothing changed), then `lk up`, then print the item file |
+| `lk land [--no-item] [--to <branch>]` | See below |
+
+## Landing
+
+`lk land` runs inside a lane. Target branch T is `--to` or `integrationBranch`.
+
+1. The lane must have exactly one claimed task, unless `--no-item`. Dirty working tree:
+   refuse.
+2. Take the machine-wide lock `$LANEKIT_HOME/locks/land.lock` (contains the pid; a lock
+   whose pid is not alive is stale and is replaced). Held by a live pid: exit 2
+   `another landing is running (pid N)`. Always released on exit, including on failure.
+3. Fetch. If `origin/T` exists, rebase onto it; on conflict abort the rebase and exit 2
+   naming the files. If HEAD equals `origin/T`: exit 2 `nothing to land`.
+4. Run each `gate` command in order. First non-zero exit: exit 2 naming the command;
+   nothing is pushed.
+5. `git push origin HEAD:refs/heads/T`, never forced. Rejected because T moved: back to
+   step 3, at most 3 rounds in all (the gate runs again each round). Any other push
+   failure: exit 1 with git's message.
+6. With an item: mark it landed exactly as `lk done <id> --landed --commits
+   <old origin/T>..<HEAD>` does (new branch: just `<HEAD>`).
+7. If no task in this store is claimed by `<machine>:*` any more, run `lk down`.
+
+Prints the landed range and the target branch.
+
+## Tests added
+
+Same rule: each seen failing once against a broken implementation. Use temp dirs, local
+bare repos for both the project remote and the store, gate commands such as `true`,
+`false` and `test -f marker`.
+
+- current-lane resolution: inside, at the root, outside, and a sibling directory whose
+  name shares the prefix;
+- `lane create`: clone exists, copy file copied, setup ran in the clone, registry updated;
+  a failing setup leaves no registry entry;
+- `lane remove` refused with a claimed task;
+- `start`: one test per refusal; success claims as `<machine>:<lane>` and resets the
+  branch to the integration branch;
+- `maxActiveLanes`: second lane refused at limit 1, allowed at 2;
+- `land`: success pushes and marks the task landed with the range; failing gate pushes
+  nothing and leaves the task claimed; rebase conflict refused and the rebase aborted;
+  target moved between gate and push → rebased, gate re-run (count the gate runs),
+  pushed; stale lock replaced, live lock refused; `--to` pushes to the other branch only;
+- `up` switching projects runs the other project's `down` first, and is refused while
+  that project has a task claimed from this machine;
+- `land` of the last claimed task runs `down`.
