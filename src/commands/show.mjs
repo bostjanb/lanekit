@@ -3,7 +3,13 @@ import path from "node:path";
 import { UsageError } from "../errors.mjs";
 import { parse } from "../frontmatter.mjs";
 
-export const meta = { mode: "read", lenient: true, options: {} };
+export const meta = {
+  usage: "lk show <id>",
+  summary: "Print an item file",
+  mode: "read",
+  lenient: true,
+  options: {},
+};
 
 export function run(ctx) {
   const [id] = ctx.positionals;

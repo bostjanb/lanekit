@@ -1,7 +1,12 @@
 import { Refused, UsageError } from "../errors.mjs";
 import { appendSection, getRecord, saveOne, updated } from "../items.mjs";
 
-export const meta = { mode: "write", options: {} };
+export const meta = {
+  usage: "lk answer <id> <text>",
+  summary: "Answer a question or a needs-input task",
+  mode: "write",
+  options: {},
+};
 
 export function run(ctx) {
   const [id, ...words] = ctx.positionals;

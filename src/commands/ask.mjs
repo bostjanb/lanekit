@@ -11,6 +11,8 @@ import {
 } from "../items.mjs";
 
 export const meta = {
+  usage: "lk ask --title <text> --who <name> [--blocks a,b] [--body <text>]",
+  summary: "Create a question and make the listed items depend on it",
   mode: "write",
   options: {
     title: { type: "string" },

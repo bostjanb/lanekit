@@ -2,7 +2,12 @@ import { requireKey } from "../lanes.mjs";
 import { readActive, writeActive } from "../machine-state.mjs";
 import { runCommands } from "../shell.mjs";
 
-export const meta = { mode: "none", options: {} };
+export const meta = {
+  usage: "lk down",
+  summary: "Run services.down and clear the active project",
+  mode: "none",
+  options: {},
+};
 
 export function down(ctx) {
   const commands = requireKey(ctx.project.services.down, "services.down");

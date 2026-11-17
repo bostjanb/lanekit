@@ -3,6 +3,8 @@ import { UsageError } from "../errors.mjs";
 import { buildEntries, countersText, recordText, splitList } from "../items.mjs";
 
 export const meta = {
+  usage: "lk new <task|question|plan> --title <text> [--id <slug>] [--plan <key>] [--phase <p>] [--phases a,b] [--depends a,b] [--waits-on <who>] [--lane dev|server|any] [--stamp <s>] [--paths a,b] [--closes a,b] [--exit <s>] [--priority <n>] [--body <text>]\n  lk new --batch <file.json>",
+  summary: "Create an item, or many with --batch",
   mode: "write",
   options: {
     title: { type: "string" },

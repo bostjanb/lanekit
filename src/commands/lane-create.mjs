@@ -5,7 +5,12 @@ import { git } from "../git.mjs";
 import { runCommands } from "../shell.mjs";
 import { checkLane, register } from "./lane-add.mjs";
 
-export const meta = { mode: "none", options: { path: { type: "string" }, kind: { type: "string" } } };
+export const meta = {
+  usage: "lk lane create <name> [--kind dev|server] [--path <dir>]",
+  summary: "Clone the project, run lane setup, register the lane",
+  mode: "none",
+  options: { path: { type: "string" }, kind: { type: "string" } },
+};
 
 export function run(ctx) {
   const [name, ...extra] = ctx.positionals;

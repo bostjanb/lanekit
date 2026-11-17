@@ -1,6 +1,11 @@
 import { asList, dependents } from "../items.mjs";
 
-export const meta = { mode: "read", options: { who: { type: "string" } } };
+export const meta = {
+  usage: "lk inbox [--who <name>]",
+  summary: "Open questions and needs-input tasks, most-blocking first",
+  mode: "read",
+  options: { who: { type: "string" } },
+};
 
 export function run(ctx) {
   const { state, values } = ctx;

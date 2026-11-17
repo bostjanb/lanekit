@@ -2,6 +2,8 @@ import { Refused } from "../errors.mjs";
 import { appendRun, getRecord, oneId, saveOne, updated } from "../items.mjs";
 
 export const meta = {
+  usage: "lk done <id> [--landed] [--commits <range>] [--result <text>] [--note <text>]",
+  summary: "Move a task to review, or to landed with --landed",
   mode: "write",
   options: {
     landed: { type: "boolean" },

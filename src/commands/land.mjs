@@ -1,43 +1,19 @@
-import fs from "node:fs";
-import path from "node:path";
 import { Refused, UsageError } from "../errors.mjs";
 import { git, gitTry } from "../git.mjs";
 import { claimedTasks, machineClaims, refuseIfDirty, requireKey, requireLane } from "../lanes.mjs";
+import { takeLock } from "../lock.mjs";
 import { runCommands } from "../shell.mjs";
 import { markDone } from "./done.mjs";
 import { down } from "./down.mjs";
 
 export const meta = {
+  usage: "lk land [--no-item] [--to <branch>]",
+  summary: "Inside a lane: rebase, gate, push, mark the task landed",
   mode: "read",
   options: { "no-item": { type: "boolean" }, to: { type: "string" } },
 };
 
 const ROUNDS = 3;
-
-function alive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return e.code === "EPERM";
-  }
-}
-
-function takeLock(home) {
-  const file = path.join(home, "locks", "land.lock");
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  for (;;) {
-    try {
-      fs.writeFileSync(file, String(process.pid), { flag: "wx" });
-      return () => fs.rmSync(file, { force: true });
-    } catch (e) {
-      if (e.code !== "EEXIST") throw e;
-    }
-    const pid = Number(fs.readFileSync(file, "utf8").trim());
-    if (Number.isInteger(pid) && pid > 0 && alive(pid)) throw new Refused(`another landing is running (pid ${pid})`);
-    fs.rmSync(file, { force: true });
-  }
-}
 
 function originSha(cwd, target) {
   const r = gitTry(["rev-parse", "--verify", "-q", `refs/remotes/origin/${target}`], { cwd });
@@ -57,7 +33,7 @@ function landOnce(ctx, cwd, target) {
   }
   const head = git(["rev-parse", "HEAD"], { cwd }).trim();
   if (head === old) throw new Refused("nothing to land");
-  runCommands(ctx.project.gate, cwd, ctx.lane.name);
+  runCommands(ctx.project.gate, cwd, ctx.lane.name, target);
   const pushed = gitTry(["push", "origin", `HEAD:refs/heads/${target}`], { cwd });
   if (pushed.code === 0) return { old, head };
   git(["fetch", "--quiet", "origin"], { cwd });
@@ -65,20 +41,10 @@ function landOnce(ctx, cwd, target) {
   return null;
 }
 
-export function run(ctx) {
-  const lane = requireLane(ctx, "lk land");
-  const target = ctx.values.to ?? requireKey(ctx.project.integrationBranch, "integrationBranch");
-  const cwd = lane.path;
-  let id = null;
-  if (!ctx.values["no-item"]) {
-    const mine = claimedTasks(ctx.state, (by) => by === ctx.actor);
-    if (mine.length !== 1) throw new Refused(`lane ${lane.name} has ${mine.length} claimed tasks; land needs exactly one (or --no-item)`);
-    id = mine[0].stem;
-  }
-  refuseIfDirty(git, cwd);
-  const release = takeLock(ctx.home);
-  let landed = null;
+export function landAndMark(ctx, cwd, target, id) {
+  const release = takeLock(ctx.home, "land.lock", "landing");
   try {
+    let landed = null;
     for (let round = 0; round < ROUNDS && !landed; round++) landed = landOnce(ctx, cwd, target);
     if (!landed) throw new Refused(`origin/${target} kept moving; gave up after ${ROUNDS} rounds`);
     const range = landed.old ? `${landed.old}..${landed.head}` : landed.head;
@@ -90,4 +56,20 @@ export function run(ctx) {
   } finally {
     release();
   }
+}
+
+export function run(ctx) {
+  const lane = requireLane(ctx, "lk land");
+  const target = ctx.values.to ?? requireKey(ctx.project.landBranch, "landBranch");
+  if (target === ctx.project.integrationBranch && ctx.project.landBranch !== target) {
+    throw new Refused(`landBranch is ${ctx.project.landBranch}; ${target} is only changed by a merge request`);
+  }
+  let id = null;
+  if (!ctx.values["no-item"]) {
+    const mine = claimedTasks(ctx.state, (by) => by === ctx.actor);
+    if (mine.length !== 1) throw new Refused(`lane ${lane.name} has ${mine.length} claimed tasks; land needs exactly one (or --no-item)`);
+    id = mine[0].stem;
+  }
+  refuseIfDirty(git, lane.path);
+  return landAndMark(ctx, lane.path, target, id);
 }

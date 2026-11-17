@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { loadProject } from "../src/config.mjs";
+import { loadMachine, loadProject } from "../src/config.mjs";
 import { UsageError } from "../src/errors.mjs";
 
 function projectDir(json) {
@@ -52,4 +52,46 @@ test("the file is found by walking up from a subdirectory", () => {
   const sub = path.join(dir, "a", "b");
   fs.mkdirSync(sub, { recursive: true });
   assert.equal(loadProject(undefined, sub).root, dir);
+});
+
+test("the run block is validated with clear errors and defaults", () => {
+  const cases = [
+    [{ colour: 1 }, /unknown key "run.colour"/],
+    [{ models: [] }, /"run.models" must be an object/],
+    [{ models: { default: "" } }, /"run.models.default" must be a non-empty string/],
+    [{ attempts: 0 }, /"run.attempts" must be an integer >= 1/],
+    [{ maxTurns: "9" }, /"run.maxTurns" must be an integer >= 1/],
+    [{ reviewRounds: -1 }, /"run.reviewRounds" must be an integer >= 0/],
+    [{ reviewPrompt: 3 }, /"run.reviewPrompt" must be a non-empty string/],
+  ];
+  for (const [run, message] of cases) {
+    assert.throws(() => loadProject(projectDir({ ...valid, run }), "/"), (e) => e instanceof UsageError && message.test(e.message));
+  }
+  const cfg = loadProject(projectDir({ ...valid, run: { models: { default: "m" } } }), "/");
+  assert.equal(cfg.run.attempts, 3);
+  assert.equal(cfg.run.reviewRounds, 2);
+  assert.equal(cfg.run.maxTurns, 250);
+  assert.equal(loadProject(projectDir(valid), "/").run, null);
+});
+
+test("the runner block of the machine file is validated with clear errors and defaults", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lk-mach-"));
+  const file = path.join(dir, "machine.json");
+  process.env.LANEKIT_MACHINE = file;
+  try {
+    const cases = [
+      [{ colour: 1 }, /unknown key "runner.colour"/],
+      [{ minFreeMemMb: -1 }, /"runner.minFreeMemMb" must be a number >= 0/],
+      [{ claude: "" }, /"runner.claude" must be a non-empty string/],
+      [[], /"runner" must be an object/],
+    ];
+    for (const [runner, message] of cases) {
+      fs.writeFileSync(file, JSON.stringify({ runner }));
+      assert.throws(() => loadMachine(), (e) => e instanceof UsageError && message.test(e.message));
+    }
+    fs.writeFileSync(file, JSON.stringify({}));
+    assert.deepEqual(loadMachine().runner, { claude: "claude", wrap: "", minFreeMemMb: 1500, minFreeDiskGb: 5, idleSleepSec: 300, limitSleepSec: 1800 });
+  } finally {
+    delete process.env.LANEKIT_MACHINE;
+  }
 });

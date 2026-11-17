@@ -1,7 +1,12 @@
 import { UsageError } from "../errors.mjs";
 import { asList } from "../items.mjs";
 
-export const meta = { mode: "read", options: { plan: { type: "string" } } };
+export const meta = {
+  usage: "lk graph [--plan <key>]",
+  summary: "Mermaid flowchart of items and dependencies",
+  mode: "read",
+  options: { plan: { type: "string" } },
+};
 
 const node = (id) => id.replace(/[^A-Za-z0-9]/g, "_");
 const label = (s) => s.replaceAll('"', "#quot;");

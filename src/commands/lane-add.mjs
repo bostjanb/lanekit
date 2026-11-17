@@ -3,7 +3,12 @@ import path from "node:path";
 import { expandHome, loadMachine, samePath, saveLanes } from "../config.mjs";
 import { UsageError } from "../errors.mjs";
 
-export const meta = { mode: "none", options: { path: { type: "string" }, kind: { type: "string" } } };
+export const meta = {
+  usage: "lk lane add <name> [--path <dir>] [--kind dev|server]",
+  summary: "Register an existing checkout as a lane",
+  mode: "none",
+  options: { path: { type: "string" }, kind: { type: "string" } },
+};
 
 export function checkLane(ctx, name, dir, kind) {
   if (!/^[a-z0-9]+$/.test(name ?? "")) throw new UsageError("lane name must match ^[a-z0-9]+$");

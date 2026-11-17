@@ -3,7 +3,12 @@ import path from "node:path";
 import { Refused } from "../errors.mjs";
 import { countersText, readGaps } from "../items.mjs";
 
-export const meta = { mode: "none", options: {} };
+export const meta = {
+  usage: "lk store init",
+  summary: "Create the store layout in an empty remote",
+  mode: "none",
+  options: {},
+};
 
 export function run(ctx) {
   const { project, store } = ctx;

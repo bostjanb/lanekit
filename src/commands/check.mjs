@@ -1,6 +1,12 @@
 import { findDefects } from "../items.mjs";
 
-export const meta = { mode: "read", lenient: true, options: {} };
+export const meta = {
+  usage: "lk check",
+  summary: "Validate the whole store",
+  mode: "read",
+  lenient: true,
+  options: {},
+};
 
 export function run(ctx) {
   const defects = findDefects(ctx.state).map((d) => d.msg);

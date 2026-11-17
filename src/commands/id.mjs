@@ -1,7 +1,12 @@
 import { UsageError } from "../errors.mjs";
 import { allocate, countersText } from "../items.mjs";
 
-export const meta = { mode: "write", options: { n: { type: "string", short: "n" } } };
+export const meta = {
+  usage: "lk id <PREFIX> [-n N]",
+  summary: "Allocate N ids for a prefix",
+  mode: "write",
+  options: { n: { type: "string", short: "n" } },
+};
 
 export function run(ctx) {
   const [prefix, ...extra] = ctx.positionals;

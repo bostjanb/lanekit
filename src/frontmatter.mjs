@@ -38,6 +38,12 @@ function parseValue(raw, fail) {
   return s;
 }
 
+export function parseInlineList(text) {
+  return list(text.trim(), (reason) => {
+    throw new FrontmatterError(reason);
+  });
+}
+
 function quoted(s, start, fail) {
   let out = "";
   for (let i = start + 1; i < s.length; i++) {

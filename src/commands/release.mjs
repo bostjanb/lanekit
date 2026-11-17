@@ -1,7 +1,12 @@
 import { Refused } from "../errors.mjs";
 import { getRecord, oneId, saveOne, updated } from "../items.mjs";
 
-export const meta = { mode: "write", options: {} };
+export const meta = {
+  usage: "lk release <id>",
+  summary: "Give a claimed task back",
+  mode: "write",
+  options: {},
+};
 
 export function run(ctx) {
   const id = oneId(ctx, "lk release <id>");

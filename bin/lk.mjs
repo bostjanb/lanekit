@@ -2,36 +2,8 @@
 import { parseArgs } from "node:util";
 import { currentLane, laneActor, lanekitHome, loadMachine, loadProject } from "../src/config.mjs";
 import { UsageError } from "../src/errors.mjs";
+import { helpText, isCommand, usageText } from "../src/help.mjs";
 import { createStore } from "../src/store.mjs";
-
-const COMMANDS = [
-  "store-init",
-  "sync",
-  "status",
-  "next",
-  "inbox",
-  "graph",
-  "show",
-  "new",
-  "id",
-  "claim",
-  "release",
-  "done",
-  "block",
-  "ask",
-  "answer",
-  "set",
-  "check",
-  "overview",
-  "lane-add",
-  "lane-create",
-  "lane-list",
-  "lane-remove",
-  "up",
-  "down",
-  "start",
-  "land",
-];
 
 function resolveCommand(argv) {
   const [first, second] = argv;
@@ -41,13 +13,14 @@ function resolveCommand(argv) {
 }
 
 async function main(argv) {
-  const [name, rest] = resolveCommand(argv);
-  if (!COMMANDS.includes(name)) {
-    const names = COMMANDS.filter((c) => c !== "overview")
-      .map((c) => c.replace(/^(store|lane)-/, "$1 "))
-      .join(", ");
-    throw new UsageError(`usage: lk <command> [options]\ncommands: ${names}`);
+  if (argv[0] === "help" || argv.includes("--help") || argv.includes("-h")) {
+    const asked = argv[0] === "help" ? argv.slice(1) : argv.filter((a) => a !== "--help" && a !== "-h");
+    const [target] = asked.length ? resolveCommand(asked) : [null];
+    console.log(target !== null && isCommand(target) ? await usageText(target) : await helpText());
+    return 0;
   }
+  const [name, rest] = resolveCommand(argv);
+  if (!isCommand(name)) throw new UsageError(`unknown command ${name}\n${await helpText()}`);
   const mod = await import(`../src/commands/${name}.mjs`);
   let parsed;
   try {

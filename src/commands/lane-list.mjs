@@ -2,7 +2,13 @@ import { expandHome, laneActor } from "../config.mjs";
 import { gitTry } from "../git.mjs";
 import { claimedTasks } from "../lanes.mjs";
 
-export const meta = { mode: "read", options: {}, lenient: true };
+export const meta = {
+  usage: "lk lane list",
+  summary: "List the lanes of this project",
+  mode: "read",
+  options: {},
+  lenient: true,
+};
 
 export function run(ctx) {
   const rows = ctx.machine.lanes

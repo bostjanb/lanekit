@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { UsageError } from "./errors.mjs";
 
-const KNOWN = ["project", "idPrefix", "store", "gaps", "integrationBranch", "lane", "gate", "services", "stamps"];
+const KNOWN = ["project", "idPrefix", "store", "gaps", "integrationBranch", "landBranch", "lane", "gate", "services", "stamps", "run"];
 
 function findUp(start, name) {
   for (let dir = start; ; dir = path.dirname(dir)) {
@@ -29,6 +29,62 @@ function plainObject(file, name, v) {
   if (v === undefined) return {};
   if (v === null || typeof v !== "object" || Array.isArray(v)) throw new UsageError(`${file}: "${name}" must be an object`);
   return v;
+}
+
+function int(file, name, v, fallback, min) {
+  if (v === undefined) return fallback;
+  if (!Number.isInteger(v) || v < min) throw new UsageError(`${file}: "${name}" must be an integer >= ${min}`);
+  return v;
+}
+
+function number(file, name, v, fallback) {
+  if (v === undefined) return fallback;
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0) throw new UsageError(`${file}: "${name}" must be a number >= 0`);
+  return v;
+}
+
+function optionalString(file, name, v, fallback) {
+  if (v === undefined) return fallback;
+  if (!nonEmptyString(v)) throw new UsageError(`${file}: "${name}" must be a non-empty string`);
+  return v;
+}
+
+function onlyKeys(file, name, obj, allowed) {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.includes(key)) throw new UsageError(`${file}: unknown key "${name}.${key}"`);
+  }
+}
+
+function parseRun(file, v) {
+  if (v === undefined) return null;
+  const run = plainObject(file, "run", v);
+  onlyKeys(file, "run", run, ["models", "maxTurns", "implementPrompt", "reviewPrompt", "reviewModel", "reviewRounds", "attempts"]);
+  const models = plainObject(file, "run.models", run.models);
+  for (const [stamp, model] of Object.entries(models)) {
+    if (!nonEmptyString(model)) throw new UsageError(`${file}: "run.models.${stamp}" must be a non-empty string`);
+  }
+  return {
+    models,
+    maxTurns: int(file, "run.maxTurns", run.maxTurns, 250, 1),
+    implementPrompt: optionalString(file, "run.implementPrompt", run.implementPrompt, null),
+    reviewPrompt: optionalString(file, "run.reviewPrompt", run.reviewPrompt, null),
+    reviewModel: optionalString(file, "run.reviewModel", run.reviewModel, null),
+    reviewRounds: int(file, "run.reviewRounds", run.reviewRounds, 2, 0),
+    attempts: int(file, "run.attempts", run.attempts, 3, 1),
+  };
+}
+
+function parseRunner(file, v) {
+  const runner = plainObject(file, "runner", v);
+  onlyKeys(file, "runner", runner, ["claude", "wrap", "minFreeMemMb", "minFreeDiskGb", "idleSleepSec", "limitSleepSec"]);
+  return {
+    claude: optionalString(file, "runner.claude", runner.claude, "claude"),
+    wrap: optionalString(file, "runner.wrap", runner.wrap, ""),
+    minFreeMemMb: number(file, "runner.minFreeMemMb", runner.minFreeMemMb, 1500),
+    minFreeDiskGb: number(file, "runner.minFreeDiskGb", runner.minFreeDiskGb, 5),
+    idleSleepSec: number(file, "runner.idleSleepSec", runner.idleSleepSec, 300),
+    limitSleepSec: number(file, "runner.limitSleepSec", runner.limitSleepSec, 1800),
+  };
 }
 
 export function expandHome(p) {
@@ -71,13 +127,18 @@ export function loadProject(projectDir, cwd) {
   if (json.integrationBranch !== undefined && !nonEmptyString(json.integrationBranch)) {
     throw new UsageError(`${file}: "integrationBranch" must be a non-empty string`);
   }
+  if (json.landBranch !== undefined && !nonEmptyString(json.landBranch)) {
+    throw new UsageError(`${file}: "landBranch" must be a non-empty string`);
+  }
   const lane = plainObject(file, "lane", json.lane);
   const services = plainObject(file, "services", json.services);
   return {
     project: json.project,
     integrationBranch: json.integrationBranch ?? null,
+    landBranch: json.landBranch ?? json.integrationBranch ?? null,
     lane: { setup: stringList(file, "lane.setup", lane.setup), copy: stringList(file, "lane.copy", lane.copy) },
     gate: stringList(file, "gate", json.gate),
+    run: parseRun(file, json.run),
     services: { up: stringList(file, "services.up", services.up), down: stringList(file, "services.down", services.down) },
     idPrefix: json.idPrefix,
     store: { remote: json.store.remote, branch: json.store.branch ?? "main" },
@@ -117,6 +178,7 @@ export function loadMachine() {
     actor: nonEmptyString(json.actor) ? json.actor : os.hostname(),
     user: nonEmptyString(json.user) ? json.user : "user",
     maxActiveLanes: max ?? null,
+    runner: parseRunner(machineFile(), json.runner),
     lanes: Array.isArray(json.lanes) ? json.lanes : [],
     projects: Array.isArray(json.projects) ? json.projects : [],
   };

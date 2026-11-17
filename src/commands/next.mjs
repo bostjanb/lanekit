@@ -3,6 +3,8 @@ import { eligibleTasks } from "../eligibility.mjs";
 import { asList } from "../items.mjs";
 
 export const meta = {
+  usage: "lk next [--lane dev|server] [-n N]",
+  summary: "The first N eligible tasks",
   mode: "read",
   options: { lane: { type: "string" }, n: { type: "string", short: "n" } },
 };

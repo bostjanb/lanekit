@@ -5,7 +5,12 @@ import { readActive, writeActive } from "../machine-state.mjs";
 import { runCommands } from "../shell.mjs";
 import { createStore } from "../store.mjs";
 
-export const meta = { mode: "none", options: {} };
+export const meta = {
+  usage: "lk up",
+  summary: "Run services.up and record the active project",
+  mode: "none",
+  options: {},
+};
 
 function stopOther(ctx, name) {
   const entry = ctx.machine.projects.find((p) => p.name === name);

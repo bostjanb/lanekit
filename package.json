@@ -5,6 +5,6 @@
   "type": "module",
   "bin": { "lk": "bin/lk.mjs" },
   "engines": { "node": ">=22" },
-  "scripts": { "test": "node --test" },
+  "scripts": { "test": "node --test test/*.test.mjs" },
   "license": "MIT"
 }

@@ -1,7 +1,12 @@
 import { UsageError } from "../errors.mjs";
 import { asList, isResolved } from "../items.mjs";
 
-export const meta = { mode: "read", options: { plan: { type: "string" } } };
+export const meta = {
+  usage: "lk status [--plan <key>]",
+  summary: "Per plan and phase: counts by state and every open item",
+  mode: "read",
+  options: { plan: { type: "string" } },
+};
 
 function groupOf(state, plan, items) {
   const order = plan ? asList(plan.fm.phases) : [];

@@ -2,7 +2,13 @@ import { laneActor, saveLanes } from "../config.mjs";
 import { Refused, UsageError } from "../errors.mjs";
 import { claimedTasks } from "../lanes.mjs";
 
-export const meta = { mode: "read", options: {}, lenient: true };
+export const meta = {
+  usage: "lk lane remove <name>",
+  summary: "Unregister a lane (the directory stays)",
+  mode: "read",
+  options: {},
+  lenient: true,
+};
 
 export function run(ctx) {
   const [name, ...extra] = ctx.positionals;
