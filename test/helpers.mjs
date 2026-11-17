@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -99,4 +99,27 @@ export function storeDir(env, name = "a") {
 
 export function remoteLog(env) {
   return git(env.remote, "log", "--format=%s", "main").trim().split("\n");
+}
+
+export function lkSpawn(env, cwd, args, name = "a") {
+  const child = spawn(process.execPath, [BIN, ...args], { cwd, env: homeEnv(env, name), stdio: ["ignore", "pipe", "pipe"] });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (d) => (stdout += d));
+  child.stderr.on("data", (d) => (stderr += d));
+  const done = new Promise((resolve) => {
+    const finish = (status, signal) => resolve({ status, signal, stdout, stderr });
+    child.on("close", finish);
+    child.on("exit", (status, signal) => setTimeout(() => finish(status, signal), 1000));
+  });
+  return { child, done };
+}
+
+export async function waitFor(check, what, ms = 20000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (check()) return;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error(`timed out waiting for ${what}`);
 }

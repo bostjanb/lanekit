@@ -1,0 +1,43 @@
+import { Refused } from "../errors.mjs";
+import { git, gitTry } from "../git.mjs";
+import { getRecord, oneId } from "../items.mjs";
+import { claimedTasks, refuseIfDirty, requireKey, requireLane } from "../lanes.mjs";
+import { landAndMark } from "./land.mjs";
+import { refuseUnintegrated } from "./start.mjs";
+
+export const meta = {
+  usage: "lk accept <id>",
+  summary: "Inside a dev lane: land the work the runner published for review",
+  mode: "read",
+  options: {},
+};
+
+export function run(ctx) {
+  const lane = requireLane(ctx, "lk accept");
+  const id = oneId(ctx, "lk accept <id>");
+  const target = requireKey(ctx.project.landBranch, "landBranch");
+  if ((lane.kind ?? "dev") !== "dev") throw new Refused(`lane ${lane.name} is not a dev lane`);
+  const rec = getRecord(ctx.state, id, "task");
+  if (rec.fm.state !== "review") throw new Refused(`${id} is ${rec.fm.state}, not review`);
+  const mine = claimedTasks(ctx.state, (by) => by === ctx.actor)[0];
+  if (mine) throw new Refused(`lane ${lane.name} already has ${mine.stem} claimed`);
+  const cwd = lane.path;
+  refuseIfDirty(git, cwd);
+  git(["fetch", "--quiet", "origin"], { cwd });
+  const ref = `refs/remotes/origin/review/${id}`;
+  if (gitTry(["rev-parse", "--verify", "-q", ref], { cwd }).code !== 0) throw new Refused(`origin/review/${id} does not exist`);
+  const branch = `lane/${lane.name}`;
+  refuseUnintegrated(cwd, branch, target);
+  git(["checkout", "--quiet", "-B", branch, `origin/review/${id}`], { cwd });
+  let result;
+  try {
+    result = landAndMark(ctx, cwd, target, id);
+  } catch (e) {
+    gitTry(["reset", "--quiet", "--hard"], { cwd });
+    gitTry(["checkout", "--quiet", "-B", branch, `origin/${target}`], { cwd });
+    throw e;
+  }
+  const deleted = gitTry(["push", "origin", `:refs/heads/review/${id}`], { cwd });
+  const warn = deleted.code === 0 ? "" : `\nwarning: could not delete origin/review/${id}: ${deleted.stderr.trim()}`;
+  return { text: `${result.text}${warn}`, json: result.json };
+}

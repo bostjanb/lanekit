@@ -1,0 +1,446 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { git, lk, lkIn, lkOk, lkOkIn, lkSpawn, makeLane, projectRepo, setup, storeDir, waitFor, writeMachine } from "./helpers.mjs";
+
+const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-claude.mjs");
+
+function world({ steps = [], gate = [], run = {}, runner = {}, tasks = 1, extra = {}, reviewPrompt = false } = {}) {
+  const env = setup();
+  if (reviewPrompt) fs.writeFileSync(path.join(env.proj, "review.md"), "Review {id}. Findings so far: {findings}\nOutcome file: {outcome}\n");
+  const origin = projectRepo(env, {
+    gate,
+    run: { models: { default: "m1" }, ...(reviewPrompt ? { reviewPrompt: "review.md", reviewModel: "m2" } : {}), ...run },
+    ...extra,
+  });
+  writeMachine(env, { runner: { claude: FAKE, minFreeMemMb: 0, minFreeDiskGb: 0, ...runner } });
+  const lane = makeLane(env, "s", ["--kind", "server"]);
+  for (let i = 0; i < tasks; i++) lkOk(env, ["new", "task", "--title", `work ${i + 1}`, "--lane", "server"]);
+  const scenario = path.join(env.root, "scenario.json");
+  const w = { env, origin, lane, scenario, home: path.join(env.root, "home-a") };
+  setSteps(w, steps);
+  return w;
+}
+
+function setSteps(w, steps) {
+  fs.writeFileSync(w.scenario, JSON.stringify({ steps }));
+  fs.rmSync(`${w.scenario}.n`, { force: true });
+  process.env.FAKE_SCENARIO = w.scenario;
+}
+
+function addSteps(w, steps) {
+  const cur = JSON.parse(fs.readFileSync(w.scenario, "utf8"));
+  fs.writeFileSync(w.scenario, JSON.stringify({ steps: [...cur.steps, ...steps] }));
+}
+
+const calls = (w) => (fs.existsSync(`${w.scenario}.calls`) ? fs.readFileSync(`${w.scenario}.calls`, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
+const tick = (w, args = []) => lkOkIn(w.env, w.lane, ["run", "--once", ...args]);
+const item = (w, id = "DEMO-0001") => fs.readFileSync(path.join(storeDir(w.env), "items", `${id}.md`), "utf8");
+const state = (w, id = "DEMO-0001") => /^state: (.+)$/m.exec(item(w, id))[1];
+const journalPath = (w) => path.join(w.home, "runs", "demo", "s.json");
+const journal = (w) => JSON.parse(fs.readFileSync(journalPath(w), "utf8"));
+const remoteRef = (w, ref) => git(w.origin, "rev-parse", "--verify", "-q", ref).trim();
+const hasRemoteRef = (w, ref) => {
+  try {
+    return remoteRef(w, ref) !== "";
+  } catch {
+    return false;
+  }
+};
+const laneClean = (w) => {
+  assert.equal(git(w.lane, "status", "--porcelain").trim(), "");
+  assert.equal(git(w.lane, "rev-parse", "HEAD").trim(), git(w.lane, "rev-parse", "origin/main").trim());
+};
+const within = async (spawned, ms = 15000) => {
+  const timer = setTimeout(() => spawned.child.kill("SIGKILL"), ms);
+  try {
+    return await spawned.done;
+  } finally {
+    clearTimeout(timer);
+  }
+};
+const done = { commit: [{ file: "a.txt" }], outcome: { status: "done", summary: "ok" } };
+const pass = { outcome: { verdict: "pass", findings: [] } };
+
+test("happy path: implement, review, gate, publish to review/<id> and never to main", () => {
+  const w = world({ steps: [done, pass], gate: ["test -f a.txt"], reviewPrompt: true });
+  const mainBefore = remoteRef(w, "refs/heads/main");
+  assert.match(tick(w), /tick: finished DEMO-0001/);
+  assert.equal(state(w), "review");
+  assert.match(item(w), /lane=s model=m1\+m2 sessions=[^ ]+,[^ ]+ turns=6 cost=\$0\.0200 verdict=pass gate=pass/);
+  assert.equal(remoteRef(w, "refs/heads/main"), mainBefore);
+  assert.notEqual(remoteRef(w, "refs/heads/review/DEMO-0001"), mainBefore);
+  assert.equal(git(w.origin, "show", "refs/heads/review/DEMO-0001:a.txt"), "x\n");
+  assert.equal(fs.existsSync(journalPath(w)), false);
+  laneClean(w);
+  const c = calls(w);
+  assert.equal(c.length, 2);
+  assert.ok(c[0].argv.includes("--session-id") && c[1].argv.includes("--session-id"));
+  assert.notEqual(c[0].argv.at(-1), c[1].argv.at(-1));
+  assert.equal(c[0].argv[c[0].argv.indexOf("--model") + 1], "m1");
+  assert.equal(c[1].argv[c[1].argv.indexOf("--model") + 1], "m2");
+  assert.equal(fs.realpathSync(c[0].cwd), w.lane);
+  assert.match(tick(w), /tick: idle/);
+});
+
+for (const phase of ["implement", "review", "gate"]) {
+  test(`killed in ${phase}: the next tick continues, same session resumed, no second claim`, async () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "lk-gate-"));
+    const hangGate = `if [ -f ${scratch}/go ]; then exit 0; fi; echo $$ > ${scratch}/gate.pid; sleep 60`;
+    const w = world({ tasks: 2, reviewPrompt: true, gate: phase === "gate" ? [hangGate] : [] });
+    const steps = { implement: [{ hang: true }, done, pass], review: [done, { hang: true }, pass], gate: [done, pass] }[phase];
+    setSteps(w, steps);
+    const run = lkSpawn(w.env, w.lane, ["run", "--once"]);
+    if (phase === "gate") await waitFor(() => fs.existsSync(`${scratch}/gate.pid`), "gate start");
+    else await waitFor(() => fs.existsSync(`${w.scenario}.pid`), "agent hang");
+    const before = calls(w);
+    const sessionBefore = journal(w).sessionId;
+    run.child.kill("SIGKILL");
+    await run.done;
+    for (const f of [`${w.scenario}.pid`, `${scratch}/gate.pid`]) {
+      try {
+        process.kill(Number(fs.readFileSync(f, "utf8")), "SIGKILL");
+      } catch {}
+    }
+    fs.rmSync(`${w.scenario}.pid`, { force: true });
+    assert.equal(state(w), "claimed");
+    assert.equal(state(w, "DEMO-0002"), "open");
+    fs.writeFileSync(`${scratch}/go`, "");
+    assert.match(tick(w), /tick: finished DEMO-0001/);
+    assert.equal(state(w), "review");
+    assert.equal(state(w, "DEMO-0002"), "open");
+    const after = calls(w);
+    if (phase === "implement") {
+      assert.equal(after.length, 3);
+      const first = before[0].argv;
+      assert.equal(first[first.indexOf("--session-id") + 1], sessionBefore);
+      const second = after[1].argv;
+      assert.equal(second[second.indexOf("--resume") + 1], sessionBefore);
+    } else if (phase === "review") {
+      assert.equal(after.length, 3);
+      const hung = after[1].argv;
+      const resumed = after[2].argv;
+      assert.equal(hung[hung.indexOf("--session-id") + 1], sessionBefore);
+      assert.equal(resumed[resumed.indexOf("--resume") + 1], sessionBefore);
+    } else {
+      assert.equal(after.length, 2);
+      assert.equal(after.length, before.length);
+    }
+  });
+}
+
+test("a usage limit pauses the machine without counting an attempt, and resume continues", () => {
+  const w = world({ steps: [{ exit: 1, error: "Claude usage limit reached" }, done] });
+  assert.match(tick(w), /tick: stopped DEMO-0001 \(limit\)/);
+  const control = JSON.parse(fs.readFileSync(path.join(storeDir(w.env), "control", "m.json"), "utf8"));
+  assert.equal(control.reason, "limit");
+  assert.ok(Date.parse(control.pausedUntil) > Date.now());
+  assert.equal(journal(w).attempts, 0);
+  assert.equal(state(w), "claimed");
+  assert.match(tick(w), /tick: paused/);
+  assert.equal(calls(w).length, 1);
+  lkOk(w.env, ["resume"]);
+  assert.match(tick(w), /tick: finished DEMO-0001/);
+  assert.equal(calls(w).length, 2);
+  assert.equal(state(w), "review");
+});
+
+test("a pause written by another machine stops this runner before it claims anything", () => {
+  const w = world({ steps: [done] });
+  const other = path.join(w.env.root, "other-machine.json");
+  fs.writeFileSync(other, JSON.stringify({ machine: "boss", actor: "boss" }));
+  const env2 = { ...w.env, machine: other };
+  lkOk(env2, ["pause", "--machine", "m", "--reason", "maintenance"], "b");
+  assert.match(tick(w), /tick: paused \(maintenance\)/);
+  assert.equal(state(w), "open");
+  assert.equal(calls(w).length, 0);
+  lkOk(env2, ["resume", "--machine", "m"], "b");
+  assert.match(tick(w), /tick: finished/);
+  assert.equal(state(w), "review");
+});
+
+test("short of memory: the tick claims nothing", () => {
+  const w = world({ steps: [done], runner: { minFreeMemMb: 100000000 } });
+  assert.match(tick(w), /tick: resources/);
+  assert.equal(state(w), "open");
+  assert.equal(calls(w).length, 0);
+});
+
+test("short of disk: the tick claims nothing", () => {
+  const w = world({ steps: [done], runner: { minFreeDiskGb: 100000000 } });
+  assert.match(tick(w), /tick: resources/);
+  assert.equal(state(w), "open");
+});
+
+test("a re-planned item is parked on a wip ref and the lane is left clean", () => {
+  const w = world({ steps: [{ commit: [{ file: "b.txt" }], exit: 1, error: "crashed" }], tasks: 1 });
+  assert.match(tick(w), /tick: stopped/);
+  fs.writeFileSync(path.join(w.lane, "scratch.txt"), "uncommitted\n");
+  lkOk(w.env, ["set", "DEMO-0001", "state=dropped", "claimed_by="]);
+  assert.match(tick(w), /tick: idle/);
+  const ref = "refs/wip/m/s/DEMO-0001";
+  assert.equal(git(w.origin, "show", `${ref}:b.txt`), "x\n");
+  assert.equal(git(w.origin, "show", `${ref}:scratch.txt`), "uncommitted\n");
+  assert.equal(fs.existsSync(journalPath(w)), false);
+  laneClean(w);
+  assert.equal(fs.existsSync(path.join(w.lane, "b.txt")), false);
+});
+
+test("a blocked outcome moves the item to needs-input with the question and parks the work", () => {
+  const w = world({ steps: [{ commit: [{ file: "b.txt" }], outcome: { status: "blocked", question: "which database?" } }] });
+  assert.match(tick(w), /tick: finished/);
+  assert.equal(state(w), "needs-input");
+  assert.match(item(w), /which database\?/);
+  assert.match(item(w), /parked at refs\/wip\/m\/s\/DEMO-0001/);
+  assert.ok(hasRemoteRef(w, "refs/wip/m/s/DEMO-0001"));
+  assert.equal(fs.existsSync(journalPath(w)), false);
+  laneClean(w);
+});
+
+test("attempts are bounded: the item is blocked after run.attempts failed runs", () => {
+  const w = world({ steps: [{ exit: 2, error: "boom" }, { exit: 2, error: "boom" }], run: { attempts: 2 } });
+  assert.match(tick(w), /tick: stopped/);
+  assert.equal(state(w), "claimed");
+  assert.equal(journal(w).attempts, 1);
+  assert.match(tick(w), /tick: finished/);
+  assert.equal(state(w), "needs-input");
+  assert.match(item(w), /gave up after 2 attempts/);
+  assert.equal(calls(w).length, 2);
+  const second = calls(w)[1];
+  assert.match(second.prompt, /the previous run failed: agent exited 2: boom/);
+  assert.ok(second.argv.includes("--resume"));
+});
+
+test("done with no commits is a failed attempt, not a publish", () => {
+  const w = world({ steps: [{ outcome: { status: "done" } }], run: { attempts: 3 } });
+  assert.match(tick(w), /tick: stopped/);
+  assert.equal(state(w), "claimed");
+  assert.match(journal(w).lastError, /no commits/);
+});
+
+test("the review fix loop is bounded by reviewRounds and feeds findings back", () => {
+  const fix = { outcome: { verdict: "fix", findings: ["handle empty input"] } };
+  const w = world({
+    reviewPrompt: true,
+    run: { reviewRounds: 1 },
+    steps: [done, fix, { commit: [{ file: "b.txt" }], outcome: { status: "done" } }, fix],
+  });
+  assert.match(tick(w), /tick: finished/);
+  assert.equal(state(w), "needs-input");
+  assert.match(item(w), /still failing after 1 fix round/);
+  assert.match(item(w), /handle empty input/);
+  const c = calls(w);
+  assert.equal(c.length, 4);
+  assert.match(c[2].prompt, /Fix these findings[\s\S]*handle empty input/);
+  assert.notEqual(c[2].argv.at(-1), c[0].argv.at(-1));
+  assert.ok(c[2].argv.includes("--session-id"));
+  assert.equal(hasRemoteRef(w, "refs/heads/review/DEMO-0001"), false);
+});
+
+test("a failing gate feeds the command and its output to the next implement round", () => {
+  const w = world({
+    gate: ["echo boom-output; exit 1"],
+    run: { reviewRounds: 1 },
+    steps: [done, { commit: [{ file: "b.txt" }], outcome: { status: "done" } }],
+  });
+  assert.match(tick(w), /tick: finished/);
+  assert.equal(state(w), "needs-input");
+  const c = calls(w);
+  assert.equal(c.length, 2);
+  assert.match(c[1].prompt, /gate command failed: echo boom-output; exit 1\nboom-output/);
+  assert.equal(hasRemoteRef(w, "refs/heads/review/DEMO-0001"), false);
+});
+
+test("a rebase conflict blocks the item naming the files, parks the work and aborts the rebase", () => {
+  const other = (root) => `git clone -q ${path.join(root, "project.git")} ../other && cd ../other && echo theirs > a.txt && git add -A && git commit -qm theirs && git push -q origin main`;
+  const w = world({ steps: [] });
+  setSteps(w, [{ shell: other(w.env.root), commit: [{ file: "a.txt", text: "mine\n" }], outcome: { status: "done" } }]);
+  const mainBefore = remoteRef(w, "refs/heads/main");
+  assert.match(tick(w), /tick: finished/);
+  assert.equal(state(w), "needs-input");
+  assert.match(item(w), /conflicts in: a\.txt/);
+  assert.ok(hasRemoteRef(w, "refs/wip/m/s/DEMO-0001"));
+  assert.notEqual(remoteRef(w, "refs/heads/main"), mainBefore);
+  assert.equal(git(w.origin, "show", "refs/heads/main:a.txt"), "theirs\n");
+  assert.equal(hasRemoteRef(w, "refs/heads/review/DEMO-0001"), false);
+  laneClean(w);
+});
+
+test("two ticks at once: the second does nothing and the first is untouched", async () => {
+  const w = world({ steps: [{ hang: true }, done] });
+  const first = lkSpawn(w.env, w.lane, ["run", "--once"]);
+  await waitFor(() => fs.existsSync(`${w.scenario}.pid`), "agent hang");
+  const second = await within(lkSpawn(w.env, w.lane, ["run", "--once"]));
+  assert.equal(second.status, 0);
+  assert.match(second.stdout, /tick: locked/);
+  assert.equal(calls(w).length, 1);
+  first.child.kill("SIGTERM");
+  await within(first);
+});
+
+test("SIGTERM is forwarded to the agent, the journal is kept and the runner exits 0", async () => {
+  const w = world({ steps: [{ hang: true }, done] });
+  const run = lkSpawn(w.env, w.lane, ["run", "--once"]);
+  await waitFor(() => fs.existsSync(`${w.scenario}.pid`), "agent hang");
+  const sessionId = journal(w).sessionId;
+  run.child.kill("SIGTERM");
+  const r = await within(run);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /stopped; the journal is kept/);
+  assert.equal(fs.readFileSync(`${w.scenario}.sigterm`, "utf8"), "1");
+  assert.equal(journal(w).sessionId, sessionId);
+  assert.equal(state(w), "claimed");
+  fs.rmSync(`${w.scenario}.pid`, { force: true });
+  assert.match(tick(w), /tick: finished/);
+  assert.equal(calls(w)[1].argv[calls(w)[1].argv.indexOf("--resume") + 1], sessionId);
+});
+
+test("a killed publish is finished by the next tick without a second run record", async () => {
+  const w = world({ steps: [done] });
+  tick(w);
+  assert.equal(state(w), "review");
+  fs.writeFileSync(journalPath(w), JSON.stringify({ ...journalTemplate(), id: "DEMO-0001", phase: "publish" }));
+  assert.match(tick(w), /tick: finished DEMO-0001/);
+  assert.equal(fs.existsSync(journalPath(w)), false);
+  assert.equal((item(w).match(/## Run/g) ?? []).length, 1);
+  assert.equal(calls(w).length, 1);
+});
+
+function journalTemplate() {
+  return {
+    sessionId: "00000000-0000-4000-8000-000000000000",
+    sessionStarted: true,
+    attempts: 0,
+    round: 0,
+    bodyHash: "x",
+    base: "x",
+    startedAt: "2026-01-01T00:00:00.000Z",
+    lastError: null,
+    bodyChanged: false,
+    findings: [],
+    turns: 0,
+    cost: 0,
+    sessions: [],
+    models: [],
+    verdict: null,
+    gate: null,
+  };
+}
+
+test("a changed item text prefixes the next prompt with a note", () => {
+  const w = world({ steps: [{ exit: 1, error: "crashed" }, done] });
+  tick(w);
+  const file = path.join(storeDir(w.env), "items", "DEMO-0001.md");
+  fs.appendFileSync(file, "\nNew requirement: also handle X.\n");
+  tick(w);
+  assert.match(calls(w)[1].prompt, /^Note: the item text changed/);
+  assert.match(calls(w)[1].prompt, /also handle X/);
+});
+
+test("a task whose stamp maps to no model is not taken when there is no default", () => {
+  const w = world({ steps: [done], run: { models: { opus: "o" } } });
+  assert.match(tick(w), /tick: idle/);
+  assert.equal(state(w), "open");
+  assert.equal(calls(w).length, 0);
+});
+
+function published(extra = {}) {
+  const w = world({ steps: [done], gate: ["test -f a.txt"], ...extra });
+  tick(w);
+  assert.equal(state(w), "review");
+  return w;
+}
+
+test("accept lands the published work, marks it landed and deletes review/<id>", () => {
+  const w = published();
+  const dev = makeLane(w.env, "d");
+  const out = lkOkIn(w.env, dev, ["accept", "DEMO-0001"]);
+  assert.match(out, /landed \w+\.\.\w+ on main/);
+  assert.equal(state(w), "landed");
+  assert.equal(git(w.origin, "show", "refs/heads/main:a.txt"), "x\n");
+  assert.equal(hasRemoteRef(w, "refs/heads/review/DEMO-0001"), false);
+});
+
+test("accept refuses an item that is not in review and a dirty lane", () => {
+  const w = world({ steps: [] });
+  const dev = makeLane(w.env, "d");
+  const r = lkIn(w.env, dev, ["accept", "DEMO-0001"]);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /DEMO-0001 is open, not review/);
+  const p = published();
+  const dev2 = makeLane(p.env, "d");
+  fs.writeFileSync(path.join(dev2, "dirty.txt"), "x");
+  assert.equal(lkIn(p.env, dev2, ["accept", "DEMO-0001"]).status, 2);
+  assert.equal(state(p), "review");
+});
+
+test("accept with a failing gate pushes nothing, leaves the item in review and resets the lane", () => {
+  const w = published();
+  const cfg = JSON.parse(fs.readFileSync(path.join(w.env.proj, "lanekit.json"), "utf8"));
+  const dev = makeLane(w.env, "d");
+  cfg.gate = ["false"];
+  fs.writeFileSync(path.join(dev, "lanekit.json"), JSON.stringify(cfg));
+  git(dev, "update-index", "--assume-unchanged", "lanekit.json");
+  const mainBefore = remoteRef(w, "refs/heads/main");
+  const r = lkIn(w.env, dev, ["accept", "DEMO-0001"]);
+  assert.equal(r.status, 2);
+  assert.equal(git(dev, "rev-parse", "HEAD").trim(), git(dev, "rev-parse", "origin/main").trim());
+  assert.equal(remoteRef(w, "refs/heads/main"), mainBefore);
+  assert.equal(state(w), "review");
+  assert.ok(hasRemoteRef(w, "refs/heads/review/DEMO-0001"));
+});
+
+test("reject reopens the item with the note, keeps the work under wip/rejected and deletes review/<id>", () => {
+  const w = published();
+  const sha = remoteRef(w, "refs/heads/review/DEMO-0001");
+  assert.equal(lk(w.env, ["reject", "DEMO-0001"]).status, 1);
+  lkOk(w.env, ["reject", "DEMO-0001", "--note", "wrong approach"]);
+  assert.equal(state(w), "open");
+  assert.match(item(w), /wrong approach/);
+  assert.doesNotMatch(item(w), /claimed_by/);
+  assert.equal(hasRemoteRef(w, "refs/heads/review/DEMO-0001"), false);
+  assert.equal(remoteRef(w, "refs/wip/rejected/DEMO-0001"), sha);
+  assert.equal(lk(w.env, ["reject", "DEMO-0001", "--note", "again"]).status, 2);
+});
+
+test("pause and resume write control/<machine>.json and bare lk shows the pause and the journal phase", async () => {
+  const w = world({ steps: [{ hang: true }] });
+  const run = lkSpawn(w.env, w.lane, ["run", "--once"]);
+  await waitFor(() => fs.existsSync(`${w.scenario}.pid`), "agent hang");
+  lkOk(w.env, ["pause", "--reason", "deploy window"]);
+  const control = JSON.parse(fs.readFileSync(path.join(storeDir(w.env), "control", "m.json"), "utf8"));
+  assert.deepEqual(control, { pausedUntil: null, reason: "deploy window" });
+  const bare = lkOk(w.env, []);
+  assert.match(bare, /paused until resumed: deploy window/);
+  assert.match(bare, /run s: implement DEMO-0001/);
+  assert.equal(JSON.parse(lkOk(w.env, ["--json"])).runs[0].phase, "implement");
+  lkOk(w.env, ["resume"]);
+  assert.doesNotMatch(lkOk(w.env, []), /paused/);
+  run.child.kill("SIGTERM");
+  await run.done;
+  assert.equal(lk(w.env, ["pause", "--until", "not-a-date"]).status, 1);
+});
+
+test("check and status ignore control/", () => {
+  const env = setup();
+  lkOk(env, ["pause", "--reason", "x"]);
+  fs.writeFileSync(path.join(storeDir(env), "control", "garbage.md"), "---\nnot frontmatter at all\n");
+  assert.equal(lk(env, ["check"]).status, 0, lk(env, ["check"]).stdout);
+  assert.equal(lk(env, ["status"]).status, 0);
+});
+
+test("lk run refuses a dev lane and a missing run block", () => {
+  const w = world({ steps: [] });
+  const dev = makeLane(w.env, "d");
+  const r = lkIn(w.env, dev, ["run", "--once"]);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /not a server lane/);
+  const plain = setup();
+  projectRepo(plain);
+  const p = lk(plain, ["run", "--once"]);
+  assert.equal(p.status, 1);
+  assert.match(p.stderr, /run/);
+});
