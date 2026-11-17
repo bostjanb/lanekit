@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
-import { lanekitHome, loadMachine, loadProject } from "../src/config.mjs";
+import { currentLane, laneActor, lanekitHome, loadMachine, loadProject } from "../src/config.mjs";
 import { UsageError } from "../src/errors.mjs";
 import { createStore } from "../src/store.mjs";
 
@@ -22,18 +22,30 @@ const COMMANDS = [
   "answer",
   "set",
   "check",
+  "overview",
+  "lane-add",
+  "lane-create",
+  "lane-list",
+  "lane-remove",
+  "up",
+  "down",
+  "start",
+  "land",
 ];
 
 function resolveCommand(argv) {
   const [first, second] = argv;
-  if (first === "store") return [`store-${second}`, argv.slice(2)];
+  if (first === undefined || first.startsWith("-")) return ["overview", argv];
+  if (first === "store" || first === "lane") return [`${first}-${second}`, argv.slice(2)];
   return [first, argv.slice(1)];
 }
 
 async function main(argv) {
   const [name, rest] = resolveCommand(argv);
   if (!COMMANDS.includes(name)) {
-    const names = COMMANDS.join(", ").replace("store-init", "store init");
+    const names = COMMANDS.filter((c) => c !== "overview")
+      .map((c) => c.replace(/^(store|lane)-/, "$1 "))
+      .join(", ");
     throw new UsageError(`usage: lk <command> [options]\ncommands: ${names}`);
   }
   const mod = await import(`../src/commands/${name}.mjs`);
@@ -55,8 +67,11 @@ async function main(argv) {
   const { values, positionals } = parsed;
   const project = loadProject(values.project, process.cwd());
   const machine = loadMachine();
-  const store = createStore(project, lanekitHome());
-  const ctx = { project, store, actor: machine.actor, values, positionals };
+  const home = lanekitHome();
+  const store = createStore(project, home);
+  const lane = currentLane(project, machine, process.cwd());
+  const actor = lane ? laneActor(machine, lane) : machine.actor;
+  const ctx = { project, store, home, machine, lane, actor, values, positionals };
   const { mode } = mod.meta;
   if (mode === "write" && values.offline) throw new UsageError("--offline is for read commands only");
   if (mode !== "none") {

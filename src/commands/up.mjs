@@ -1,0 +1,35 @@
+import { expandHome, loadProject } from "../config.mjs";
+import { Refused, UsageError } from "../errors.mjs";
+import { machineClaims, requireKey } from "../lanes.mjs";
+import { readActive, writeActive } from "../machine-state.mjs";
+import { runCommands } from "../shell.mjs";
+import { createStore } from "../store.mjs";
+
+export const meta = { mode: "none", options: {} };
+
+function stopOther(ctx, name) {
+  const entry = ctx.machine.projects.find((p) => p.name === name);
+  if (!entry) throw new UsageError(`active project ${name} is not listed in machine.json projects`);
+  const dir = expandHome(entry.path);
+  const other = loadProject(dir, dir);
+  const store = createStore(other, ctx.home);
+  store.sync();
+  const claims = machineClaims(store.load({ strict: false }), ctx.machine);
+  if (claims.length) {
+    throw new Refused(`project ${name} has ${claims[0].stem} claimed from this machine; land or release it first`);
+  }
+  runCommands(requireKey(other.services.down, "services.down"), dir, null);
+}
+
+export function up(ctx) {
+  const commands = requireKey(ctx.project.services.up, "services.up");
+  const active = readActive(ctx.home);
+  if (active !== null && active !== ctx.project.project) stopOther(ctx, active);
+  runCommands(commands, ctx.lane ? ctx.lane.path : ctx.project.root, ctx.lane?.name);
+  writeActive(ctx.home, ctx.project.project);
+}
+
+export function run(ctx) {
+  up(ctx);
+  return { text: `up ${ctx.project.project}`, json: { activeProject: ctx.project.project } };
+}

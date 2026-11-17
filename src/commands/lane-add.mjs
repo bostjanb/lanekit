@@ -1,0 +1,32 @@
+import fs from "node:fs";
+import path from "node:path";
+import { expandHome, loadMachine, samePath, saveLanes } from "../config.mjs";
+import { UsageError } from "../errors.mjs";
+
+export const meta = { mode: "none", options: { path: { type: "string" }, kind: { type: "string" } } };
+
+export function checkLane(ctx, name, dir, kind) {
+  if (!/^[a-z0-9]+$/.test(name ?? "")) throw new UsageError("lane name must match ^[a-z0-9]+$");
+  if (!["dev", "server"].includes(kind)) throw new UsageError("--kind must be dev or server");
+  const mine = ctx.machine.lanes.filter((l) => l.project === ctx.project.project);
+  if (mine.some((l) => l.name === name)) throw new UsageError(`lane ${name} already exists`);
+  const clash = ctx.machine.lanes.find((l) => samePath(expandHome(l.path), dir));
+  if (clash) throw new UsageError(`${dir} is already lane ${clash.name} of ${clash.project}`);
+}
+
+export function register(ctx, name, dir, kind) {
+  const entry = { project: ctx.project.project, name, path: dir, kind };
+  saveLanes([...loadMachine().lanes, entry]);
+  return entry;
+}
+
+export function run(ctx) {
+  const [name, ...extra] = ctx.positionals;
+  if (!name || extra.length) throw new UsageError("usage: lk lane add <name> [--path <dir>] [--kind dev|server]");
+  const dir = path.resolve(ctx.values.path ?? ctx.project.root);
+  const kind = ctx.values.kind ?? "dev";
+  checkLane(ctx, name, dir, kind);
+  if (!fs.existsSync(dir)) throw new UsageError(`${dir} does not exist`);
+  const entry = register(ctx, name, dir, kind);
+  return { text: `added lane ${name} at ${dir}`, json: entry };
+}
