@@ -91,16 +91,7 @@ export function readGaps(config) {
   ]) {
     const dir = path.join(base, sub);
     for (const name of listDir(dir)) {
-      const file = path.join(dir, name);
-      let id = name.slice(0, -3);
-      try {
-        const { fm } = parse(fs.readFileSync(file, "utf8"), file);
-        if (typeof fm.id === "string" && fm.id !== "") id = fm.id;
-      } catch (e) {
-        if (!(e instanceof FrontmatterError)) throw e;
-        problems.push({ file, msg: e.message });
-      }
-      map.set(id, status);
+      if (name.startsWith(`${config.gaps.prefix}-`)) map.set(name.slice(0, -3), status);
     }
   }
   return { map, problems };
@@ -327,6 +318,7 @@ export function ensureValid(state, records) {
 
 const ENTRY_FIELDS = new Set([
   "kind",
+  "state",
   "title",
   "id",
   "plan",
@@ -385,7 +377,7 @@ export function buildEntries(state, entries) {
       id,
       kind: e.kind,
       title: e.title,
-      state: INITIAL[e.kind],
+      state: e.state ?? INITIAL[e.kind],
       plan: e.plan === undefined ? undefined : sub(e.plan),
       phase: e.phase,
       phases: nonEmpty(asList(e.phases)),

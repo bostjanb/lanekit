@@ -106,9 +106,8 @@ byte for byte. A malformed line is an error with file and line number.
 An unknown key is a `check` error.
 
 **Gaps** live in the project repo, not the store, when `gaps` is configured:
-`<gaps.dir>/<id>.md` is an open gap and `<gaps.dir>/closed/<id>.md` a closed one, each
-with frontmatter in the same restricted format carrying at least `id`. The kit only reads
-them, and only for id and open/closed.
+`<gaps.dir>/<id>.md` is an open gap and `<gaps.dir>/closed/<id>.md` a closed one, for
+files named `<gaps.prefix>-*.md`. The kit only reads the file names.
 
 **Resolved** means: task `landed`; question `answered`; plan `done`; gap closed.
 `dropped` is not resolved.
@@ -164,7 +163,7 @@ validation error, 2 operation refused (lost race, not eligible, wrong state).
 | `lk graph [--plan <key>]` | Mermaid `flowchart LR` of items and dependency edges, one class per state, to stdout |
 | `lk show <id>` | Prints the file |
 | `lk new <task\|question\|plan> --title … [--id <slug> for plans] [--plan --phase --depends a,b --waits-on --lane --stamp --paths a,b --closes a,b --exit --priority --body <text>]` | Creates the item, prints its id |
-| `lk new --batch <file.json>` | Creates many items in one commit. Entries are objects with the same fields plus an optional `ref`; `depends_on` may name another entry's `ref`, replaced by its allocated id. Prints a ref → id map |
+| `lk new --batch <file.json>` | Creates many items in one commit. Entries are objects with the same fields plus an optional `ref` and an optional `state` (for imports); `depends_on` may name another entry's `ref`, replaced by its allocated id. Prints a ref → id map |
 | `lk id <PREFIX> [-n N]` | Allocates N ids (default 1) for a prefix and prints them; used for gap ids |
 | `lk claim <id> [--as <actor>]` | Requires eligibility; sets `claimed`, `claimed_by`, `claimed_at` |
 | `lk release <id>` | `claimed` → `open`, clears the claim |
