@@ -299,3 +299,158 @@ bare repos for both the project remote and the store, gate commands such as `tru
 - `up` switching projects runs the other project's `down` first, and is refused while
   that project has a task claimed from this machine;
 - `land` of the last claimed task runs `down`.
+
+# v2 — runner and resilience
+
+v0 and v1 rules stand. v2 adds an unattended runner for `server` lanes and the rules that
+let work survive a power cut, a usage limit, a changed plan and a machine short of memory.
+Principle: **every step is recorded before it starts, and every step can be repeated.**
+The store says what is claimed; a local journal says how far the lane got; the lane's
+working tree and branch hold the work. A tick reads all three and continues.
+
+## Configuration added
+
+Project file:
+
+```json
+{
+  "run": {
+    "models": { "default": "sonnet", "opus": "opus", "assay-engineer": "opus" },
+    "maxTurns": 250,
+    "implementPrompt": ".lanekit/implement.md",
+    "reviewPrompt": ".lanekit/review.md",
+    "reviewModel": "opus",
+    "reviewRounds": 2,
+    "attempts": 3
+  }
+}
+```
+
+`models` maps the first word of a task's stamp (`[assay-engineer @ high]` → `assay-engineer`)
+to a model name; no match or no stamp → `default`; `default` absent and no match → the
+task is not eligible for the runner. Prompt files are read from the lane; in them
+`{id}`, `{item}` (the item file text), `{lane}`, `{target}`, `{outcome}` (absolute path of
+the outcome file) and `{findings}` are replaced.
+
+Machine file:
+
+```json
+{
+  "runner": {
+    "claude": "claude",
+    "wrap": "systemd-run --user --scope -q -p MemoryMax=3500M -p CPUWeight=50 --",
+    "minFreeMemMb": 1500,
+    "minFreeDiskGb": 5,
+    "idleSleepSec": 300,
+    "limitSleepSec": 1800
+  }
+}
+```
+
+All optional. `claude` is the executable (tests point it at a fake). `wrap` is prepended
+to every agent and gate command line.
+
+## Files
+
+- Journal `$LANEKIT_HOME/runs/<project>/<lane>.json`, replaced atomically (write a temp
+  file, rename): `{ id, phase, sessionId, attempts, round, bodyHash, base, startedAt, lastError }`.
+  `phase` is `implement`, `review`, `gate`, `publish`.
+- Outcome `$LANEKIT_HOME/runs/<project>/<lane>.outcome.json`, written by the agent:
+  implement `{ "status": "done" | "blocked", "summary": "...", "question": "..." }`;
+  review `{ "verdict": "pass" | "fix" | "block", "findings": ["..."] }`. The runner
+  deletes it before every agent start.
+- Log `$LANEKIT_HOME/runs/<project>/<lane>.log`, appended.
+- Store `control/<machine>.json`: `{ "pausedUntil": "<ISO>" | null, "reason": "..." }`.
+  Not an item; `check` ignores `control/`.
+
+## Commands added
+
+| Command | Does |
+| --- | --- |
+| `lk run [--once] [--lane <name>]` | The runner for one `server` lane of this machine (default: the current lane). `--once` does one tick and exits; without it, repeats ticks forever, sleeping `idleSleepSec` after a tick that did nothing and `limitSleepSec`-bounded sleeps while paused |
+| `lk pause [--machine <m>] [--until <ISO>] [--reason <text>]` / `lk resume [--machine <m>]` | Writes `control/<machine>.json` (default: this machine; no `--until` = until resumed). Any machine may pause any other |
+| `lk accept <id>` | Inside a dev lane with a clean tree and no claimed task: fetch, `git checkout -B lane/<name> origin/review/<id>`, then land exactly as `lk land` does (rebase, gate, push, mark `<id>` landed from state `review`), then delete `origin/review/<id>`. Rebase conflict or gate failure: nothing is pushed, the item stays `review` |
+| `lk reject <id> --note <text>` | Item `review` → `open`, note appended to the body, `origin/review/<id>` deleted |
+
+Bare `lk` also prints `paused until …` for this machine and, per lane, the journal phase.
+
+## One tick
+
+A tick holds the lock `$LANEKIT_HOME/locks/run-<project>-<lane>.lock` (same stale-pid rule
+as the landing lock; held by a live pid: exit 0, nothing done). Steps, in order:
+
+1. **Sync** the store. No network: sleep and retry; never work offline.
+2. **Pause**: `control/<machine>.json` has a future `pausedUntil` (or `null` with a
+   `reason`, meaning indefinitely) → tick does nothing.
+3. **Resources**: free memory (MemAvailable) or free disk in the lane below the machine
+   limits → tick does nothing and logs it. Never claims while short.
+4. **Reconcile** the journal with the store:
+   - journal names item X and the store has X `claimed` by this lane → continue X at the
+     journal's phase;
+   - the store has a task claimed by this lane but there is no journal (crash between
+     claim and journal, or a `lk start` by hand) → new journal, phase `implement`;
+   - journal names X but the store no longer has X claimed by this lane (released,
+     dropped, re-planned) → **park**: commit everything in the lane as
+     `wip(<X>): parked by the runner`, push `HEAD` to `refs/wip/<machine>/<lane>/<X>`
+     (forced, best effort), reset the lane to `origin/<integrationBranch>`, delete the journal.
+   - neither → **take**: the first task eligible for `server` whose stamp maps to a
+     model; `lk start` it; write the journal. None: `lk down` if this machine holds no
+     claims, tick does nothing.
+5. **Body check**: if the item body's hash differs from `bodyHash`, record the new hash;
+   the next agent prompt is prefixed with one line saying the item text changed.
+6. Run the journal's phase, write the journal, continue with the next phase in the same
+   tick until the item leaves the lane or the tick must stop.
+
+Phases:
+
+- **implement**: start the agent — `<wrap> <claude> -p <prompt> --model <m> --max-turns <n>
+  --output-format json --permission-mode auto`, plus `--session-id <uuid>` on the first
+  start of a round (uuid written to the journal first) and `--resume <sessionId>` on every
+  later start of the same round. Cwd is the lane. Then, by result:
+  - usage limit (see below) → pause, stop the tick, journal unchanged;
+  - outcome `done` and the lane has commits over `base` → phase `review`;
+  - outcome `blocked` → `lk block <id>` with the question, park the work as above (ref
+    kept for whoever answers), delete the journal;
+  - anything else (non-zero exit, no outcome, `done` with no commits) → `attempts + 1`,
+    `lastError` recorded; below `run.attempts`: stop the tick (the next one resumes);
+    at the limit: block the item with `lastError` as the question, park.
+  After every agent exit, push `HEAD` to `refs/wip/<machine>/<lane>/<id>` (best effort)
+  so a dead disk loses at most one agent run.
+- **review**: fresh session (new uuid, `reviewModel`), prompt from `reviewPrompt`.
+  `pass` → `gate`. `fix` → `round + 1`; within `reviewRounds`: phase `implement` with a
+  new session and `{findings}` filled; over it: block with the findings. `block` → block.
+  No `reviewPrompt` configured → straight to `gate`.
+- **gate**: fetch, rebase onto `origin/<integrationBranch>` (conflict → abort, block the
+  item naming the files, park), run the `gate` commands under `wrap`. Failure: counts as
+  a `fix` review round with the failing command and the last 200 lines of its output as
+  findings.
+- **publish**: `git push --force origin HEAD:refs/heads/review/<id>`; set the item to
+  `review` with a run record appended to its body (lane, model, session ids, turns and
+  cost summed from the agent results, commit range, review verdict, gate result); delete
+  the journal; reset the lane to `origin/<integrationBranch>`. The runner never pushes to
+  the integration branch: `lk accept` on a dev machine does.
+
+**Usage limit**: the agent result is an error whose text matches
+`/usage limit|rate limit|limit (will )?reset|overloaded|529|429/i`. Write
+`control/<machine>.json` with `pausedUntil` = the reset time when the text carries one
+(epoch seconds or ISO), else now + `limitSleepSec`; reason `limit`. A limit never counts
+as an attempt.
+
+**Signals**: on SIGTERM/SIGINT the runner forwards the signal to the child, waits for it,
+leaves the journal as it is and exits 0. The next tick resumes the same session.
+
+**Idempotence rules** a test must hold: killing the runner (SIGKILL) at any point and
+running a tick again never claims a second item, never loses commits, never pushes to the
+integration branch, and ends in the same final state as an uninterrupted run.
+
+## Tests added
+
+A fake `claude` (a node script chosen by `runner.claude`) driven by a scenario file:
+per call it can commit a file, write an outcome, exit non-zero, print a limit error, or
+hang until killed. Cover: the happy path to `review` with a run record; resume after a
+kill in each phase (same session id resumed, no second claim); limit → paused → resumes
+after `lk resume`; pause from another machine's actor; resources short → no claim;
+re-planned item → parked ref exists and lane is clean; blocked outcome → `needs-input`;
+attempts exhausted; review `fix` loop bounded; gate failure feeds findings; rebase
+conflict; `accept` lands and deletes the review branch; `reject` reopens; two ticks at
+once → one does nothing. Each seen failing once against a broken implementation.
