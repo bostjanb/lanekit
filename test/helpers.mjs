@@ -42,8 +42,12 @@ export function homeEnv(env, name) {
 }
 
 export function lk(env, args, name = "a") {
+  return lkIn(env, env.proj, args, name);
+}
+
+export function lkIn(env, cwd, args, name = "a") {
   const r = spawnSync(process.execPath, [BIN, ...args], {
-    cwd: env.proj,
+    cwd,
     env: homeEnv(env, name),
     encoding: "utf8",
   });
@@ -51,9 +55,42 @@ export function lk(env, args, name = "a") {
 }
 
 export function lkOk(env, args, name = "a") {
-  const r = lk(env, args, name);
+  return lkOkIn(env, env.proj, args, name);
+}
+
+export function lkOkIn(env, cwd, args, name = "a") {
+  const r = lkIn(env, cwd, args, name);
   if (r.status !== 0) throw new Error(`lk ${args.join(" ")} exited ${r.status}: ${r.stderr}${r.stdout}`);
   return r.stdout.trim();
+}
+
+export function writeMachine(env, extra = {}) {
+  fs.writeFileSync(env.machine, JSON.stringify({ machine: "m", actor: "tester", ...extra }));
+}
+
+export function projectRepo(env, extra = {}) {
+  const origin = path.join(env.root, "project.git");
+  git(env.root, "init", "--bare", "-q", "-b", "main", origin);
+  const config = { ...env.config, integrationBranch: "main", ...extra };
+  fs.writeFileSync(path.join(env.proj, "lanekit.json"), JSON.stringify(config));
+  git(env.proj, "init", "-q", "-b", "main");
+  git(env.proj, "add", "-A");
+  git(env.proj, "commit", "-q", "-m", "init");
+  git(env.proj, "remote", "add", "origin", origin);
+  git(env.proj, "push", "-q", "origin", "main");
+  writeMachine(env);
+  return origin;
+}
+
+export function makeLane(env, name, args = [], laneName = "a") {
+  lkOk(env, ["lane", "create", name, ...args], laneName);
+  return fs.realpathSync(`${env.proj}-lane-${name}`);
+}
+
+export function commitIn(dir, file, text = "x\n") {
+  fs.writeFileSync(path.join(dir, file), text);
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", `add ${file}`);
 }
 
 export function storeDir(env, name = "a") {

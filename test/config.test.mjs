@@ -22,10 +22,21 @@ test("an unknown top-level key is rejected and named", () => {
   );
 });
 
-test("ignored keys are accepted and the branch defaults to main", () => {
+test("stamps are ignored and the branch defaults to main", () => {
   const cfg = loadProject(projectDir({ ...valid, integrationBranch: "main", gate: ["npm test"], services: {}, stamps: {} }), "/");
   assert.equal(cfg.store.branch, "main");
   assert.equal(cfg.gaps, null);
+  assert.deepEqual(cfg.gate, ["npm test"]);
+  assert.deepEqual(cfg.services, { up: [], down: [] });
+});
+
+test("lane, gate and services entries must be lists of strings", () => {
+  for (const extra of [{ gate: "npm test" }, { lane: { setup: [1] } }, { services: { up: "x" } }]) {
+    assert.throws(
+      () => loadProject(projectDir({ ...valid, ...extra }), "/"),
+      (e) => e instanceof UsageError && /must be a list of non-empty strings/.test(e.message),
+    );
+  }
 });
 
 test("required keys are enforced", () => {
