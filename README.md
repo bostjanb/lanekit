@@ -1,6 +1,6 @@
 # lanekit
 
-lanekit coordinates work on a project across lanes (persistent clones) and machines. It keeps a planning store in its own git repository: tasks, questions and plans as small Markdown files. Every command syncs the store first, and every write is one commit pushed at once. This version covers the store and the item commands only.
+lanekit coordinates work on a project across lanes (persistent clones) and machines. It keeps a planning store in its own git repository: tasks, questions and plans as small Markdown files. Every command syncs the store first, and every write is one commit pushed at once. It also manages lanes, the project services and landing on the integration branch.
 
 ## Install
 
@@ -25,17 +25,44 @@ ln -s "$PWD/bin/lk.mjs" ~/bin/lk
   "project": "demo",
   "idPrefix": "DEMO",
   "store": { "remote": "git@example.com:me/demo-planning.git", "branch": "main" },
-  "gaps": { "dir": "docs/gaps", "prefix": "GAP" }
+  "gaps": { "dir": "docs/gaps", "prefix": "GAP" },
+  "integrationBranch": "main",
+  "lane": { "setup": ["npm ci"], "copy": [".env"] },
+  "gate": ["npm test"],
+  "services": { "up": ["docker compose up -d"], "down": ["docker compose stop"] }
 }
 ```
 
-`project`, `idPrefix` and `store.remote` are required. `store.branch` defaults to `main`. `gaps` is optional. `integrationBranch`, `gate`, `services` and `stamps` are accepted and ignored. Any other top-level key is an error.
+`project`, `idPrefix` and `store.remote` are required. `store.branch` defaults to `main`. `gaps` is optional. Any other top-level key is an error. `stamps` is accepted and ignored.
 
-**`~/.config/lanekit/machine.json`** is optional. Set `LANEKIT_MACHINE` to use another path. Today lanekit reads only `actor`, the default for `--as`. It falls back to the host name.
+The other keys are optional until a command needs them. A missing key then gives a usage error that names it:
+
+- `integrationBranch`: the branch `lk start` resets to and `lk land` pushes to.
+- `lane.setup`: commands that `lk lane create` runs in the new clone.
+- `lane.copy`: files that `lk lane create` copies from the project directory, if they exist there.
+- `gate`: commands that `lk land` runs before it pushes. The first failure stops the landing.
+- `services.up`, `services.down`: commands for `lk up` and `lk down`.
+
+Every command string runs through `sh -c` with the lane directory as the working directory. Output goes to your terminal. `{lane}` is replaced by the lane name.
+
+**`~/.config/lanekit/machine.json`** is optional. Set `LANEKIT_MACHINE` to use another path. lanekit rewrites this file when you add or remove a lane. It keeps unknown keys.
 
 ```json
-{ "machine": "laptop", "actor": "laptop" }
+{ "machine": "laptop", "actor": "laptop", "user": "user", "maxActiveLanes": 2,
+  "projects": [ { "name": "demo", "path": "~/dev/demo" } ],
+  "lanes": [ { "project": "demo", "name": "a", "path": "~/dev/demo-lane-a", "kind": "dev" } ] }
 ```
+
+- `machine`: the machine name. The default is the host name. The actor of a lane is `<machine>:<lane>`.
+- `actor`: the default for `--as`, outside a lane. The default is the host name.
+- `user`: the name whose inbox the bare `lk` shows. The default is `user`.
+- `maxActiveLanes`: the most tasks that `<machine>:*` may hold claimed at once. No limit if absent.
+- `projects`: where each project lives. `lk up` needs it to stop another active project.
+- `lanes`: the registered lanes. `kind` is `dev` or `server`. A lane name matches `^[a-z0-9]+$`.
+
+The current lane is the registered lane of the project whose path equals or contains the working directory. Inside a lane, the actor is `<machine>:<lane>` and replaces the default for `--as`.
+
+`$LANEKIT_HOME/state.json` records which project has its services up on this machine.
 
 The store is checked out in `$LANEKIT_HOME/stores/<project>`. `LANEKIT_HOME` defaults to `~/.local/share/lanekit`.
 
@@ -102,6 +129,33 @@ All commands accept `--json` and `--project <dir>`. Read commands also accept `-
 | `lk answer <id> <text>` | Answer a question, or a `needs-input` task. |
 | `lk set <id> <key>=<value>...` | Edit frontmatter keys. An empty value removes the key. |
 | `lk check` | Validate everything. Exit 1 if any defect. |
+| `lk` | The current lane and its claimed item, one line per plan, and the first 10 inbox lines for `user`. |
+| `lk lane add <name> [--path <dir>] [--kind dev\|server]` | Register an existing checkout (default: the project directory) as a lane. |
+| `lk lane create <name> [--kind ...] [--path <dir>]` | Clone `origin` to `<project dir>-lane-<name>`, copy `lane.copy` files, run `lane.setup`, register the lane. A failed setup leaves the clone unregistered. |
+| `lk lane list` | Lanes of this project: name, kind, path, branch, claimed item. |
+| `lk lane remove <name>` | Unregister a lane. Refused while it has a claimed task. Never deletes the directory. |
+| `lk up`, `lk down` | Run `services.up` or `services.down`. `up` first stops another active project, unless that project has a task claimed from this machine. |
+| `lk start [<id>]` | Inside a lane: claim a task, reset `lane/<name>` to `origin/<integrationBranch>`, run `lk up`, print the item. |
+| `lk land [--no-item] [--to <branch>]` | Inside a lane: rebase, run the gate, push without force, mark the task landed. |
+
+## Lane setup
+
+A lane is a persistent clone of the project. Each lane works on one task at a time.
+
+1. Add `integrationBranch`, `lane` and `gate` to `lanekit.json`, and commit it, so every clone has it.
+2. Create a lane: `lk lane create a`. To use a checkout you already have, run `lk lane add a --path <dir>` instead.
+3. List the lanes with `lk lane list`. Remove one with `lk lane remove a`. The directory stays.
+
+## Daily flow
+
+Run these inside a lane.
+
+1. `lk` shows the lane, the plans and your inbox.
+2. `lk start` claims the next eligible task for the lane kind (or the id you give) and puts `lane/<name>` on the integration branch. It refuses when the lane already has a task, when `maxActiveLanes` is reached, when the working tree is dirty, or when the lane branch holds commits that are not in `origin/<integrationBranch>`.
+3. Work and commit in the lane. When you need a decision, run `lk ask --title ... --who user --blocks <id>`.
+4. `lk land` runs under a machine-wide lock. It fetches, rebases onto `origin/<target>` (it aborts and names the files on a conflict), runs each `gate` command, and pushes with no force. If the target moved, it starts again, at most 3 rounds in all, and the gate runs again each round. Then it marks the task `landed` with the range of commits. When no task of this machine is claimed any more, it runs `lk down`.
+
+`lk land --to <branch>` pushes to another branch. `lk land --no-item` lands without a task.
 
 ## Sync and claim rules
 
