@@ -81,7 +81,10 @@ export function createStore(project, home) {
       if (pushed.code === 0) return out.result;
       run(["fetch", "--quiet", "origin"]);
       const behind = hasRemoteBranch() ? Number(run(["rev-list", "--count", `HEAD..${remoteRef}`]).trim()) : 0;
-      if (behind === 0) throw new Error(`git push failed: ${pushed.stderr.trim()}`);
+      if (behind === 0) {
+        if (hasRemoteBranch()) run(["reset", "--quiet", "--hard", remoteRef]);
+        throw new Error(`git push failed, nothing was changed: ${pushed.stderr.trim()}`);
+      }
       run(["reset", "--quiet", "--hard", remoteRef]);
     }
     throw new Refused(`push rejected after ${MAX_RETRIES} retries; state kept moving, try again`);
