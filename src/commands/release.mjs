@@ -1,0 +1,15 @@
+import { Refused } from "../errors.mjs";
+import { getRecord, oneId, saveOne, updated } from "../items.mjs";
+
+export const meta = { mode: "write", options: {} };
+
+export function run(ctx) {
+  const id = oneId(ctx, "lk release <id>");
+  ctx.store.write((state) => {
+    const rec = getRecord(state, id, "task");
+    if (rec.fm.state !== "claimed") throw new Refused(`${id} is ${rec.fm.state}, not claimed`);
+    const next = updated(rec, { state: "open", claimed_by: undefined, claimed_at: undefined });
+    return saveOne(state, next, `release(${id}): ${rec.fm.title}`);
+  });
+  return { text: `released ${id}`, json: { id } };
+}

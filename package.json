@@ -1,0 +1,10 @@
+{
+  "name": "lanekit",
+  "version": "0.0.0",
+  "description": "Coordinate work on a project across lanes and machines",
+  "type": "module",
+  "bin": { "lk": "bin/lk.mjs" },
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "node --test" },
+  "license": "MIT"
+}
