@@ -162,6 +162,7 @@ The second task is blocked by the open question. Answer it with `lk answer DEMO-
 ```
 $ lk ask --title "Which parser should the importer use?" --who sam --blocks DEMO-0001,DEMO-0002 \
     --option "A=Keep the current parser" --option "B=Rewrite it, with tests" --default A
+DEMO-0003
 $ lk inbox --who sam --format md
 1 open question, most blocking first.
 
@@ -337,9 +338,9 @@ This table is generated from the `meta` block of each command.
 
 | Command | What it does |
 | --- | --- |
-| `lk plan check <file>` | Validate a plan document against the store without writing |
+| `lk plan check <file>` | Validate a plan document against the store without writing, then print the waves its tasks can run in |
 | `lk plan apply <file> [--dry-run] [--drop-dependency <id>]...` | Create or update the plan and its items from a plan document in one commit |
-| `lk plan show <key> [--format md]` | A plan with live state: per phase a bar, percent, forecast and each item |
+| `lk plan show <key> [--format md]` | A plan with live state: per phase a bar, percent, forecast and each item, then the waves of what is left |
 | `lk plan export <key> [--out <file>]` | Write a plan document from a plan in the store |
 | `lk gap new --sev <s> --surface a,b --title <text> [--safe <text>] [--closed-by <text>]` | Allocate a gap id in the store and write the gap file in the working tree |
 | `lk gap list [<path>...] [--sev <s>] [--all]` | Open gaps whose surface overlaps the paths, most severe first |
@@ -491,7 +492,14 @@ Check the file against the store. Nothing is written:
 ```
 $ lk plan check plan.md
 ok: 3 entries, 0 warning(s)
+waves: the tasks of one wave can run in parallel; a -> b share paths and run one after another
+wave 1
+  reader-csv
+wave 2
+  report-page
 ```
+
+After the checks come the waves, which is what a lead fans work out by: wave 1 holds the tasks with no unresolved dependency, wave 2 those that depend only on wave 1, and so on. Inside a wave, tasks whose `paths` overlap are printed as a chain `a -> b` that must run one after another. A question does not take a wave; a wave whose tasks depend on an open question, or on an unresolved item outside the plan, says `gated by` it. `--json` carries the same structure.
 
 Apply it. `--dry-run` prints the same list and writes nothing:
 
@@ -531,6 +539,11 @@ plan launch [proposed] Launch the demo  ▓▓▓▓▓░░░░░ 0%  no fo
   ship  ░░░░░░░░░░ 0%  no forecast yet
     DEMO-0002 open  Add the report page  waits on DEMO-0001
     DEMO-0003 open  Which vendor do we pick?  waits on sam
+waves: the tasks of one wave can run in parallel; a -> b share paths and run one after another
+wave 1
+  DEMO-0001
+wave 2
+  DEMO-0002
 ```
 
 A plan that was made with `lk new` can move to this format. `lk plan export launch --out plan.md` writes the document, with handles such as `task-1`, and applying it is a no-op. SPEC.md has the exact grammar and every check.
