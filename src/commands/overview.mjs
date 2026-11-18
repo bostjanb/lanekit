@@ -1,32 +1,33 @@
 import { pausedNow, readControl } from "../control.mjs";
-import { readJournal, runFiles } from "../journal.mjs";
+import { eligibleTasks } from "../eligibility.mjs";
 import { gitTry } from "../git.mjs";
-import { claimedTasks } from "../lanes.mjs";
+import { holders } from "../hygiene.mjs";
+import { readJournal, runFiles } from "../journal.mjs";
+import { bar, calloutText, comparePlans, fmt, forecastText, isLive, overall, percentText, planProgress, roughNote } from "../progress.mjs";
+import { ago, colourWanted, fit, pad, paintBar, plural, styler, widthOf } from "../term.mjs";
 import { run as inbox } from "./inbox.mjs";
 
 export const meta = {
   usage: "lk",
-  summary: "Current lane, plans, run state and your inbox",
+  summary: "Dashboard: who is working on what, plan progress, what needs you, what is next",
   mode: "read",
   options: {},
 };
 
 const SHOWN = 10;
+const NEEDS = 5;
+const NEXT = 3;
 
-export function run(ctx) {
+function slim(p) {
+  const { phases, waiting, ...rest } = p;
+  return { ...rest, waiting: waiting.map((w) => ({ who: w.who, count: w.count })), phases: phases.map(({ waiting: _w, ...x }) => x) };
+}
+
+export function dashboardModel(ctx, now = new Date()) {
   const { state, lane, actor, machine, store, home, project } = ctx;
-  const claimed = lane ? (claimedTasks(state, (by) => by === actor)[0] ?? null) : null;
-  const laneLine = lane
-    ? `lane ${lane.name} (${lane.kind ?? "dev"})  ${claimed ? `${claimed.stem} ${claimed.fm.title}` : "no claimed item"}`
-    : "not inside a lane";
-  const plans = state.records
-    .filter((r) => r.fm.kind === "plan")
-    .sort((a, b) => a.stem.localeCompare(b.stem))
-    .map((p) => {
-      const items = state.records.filter((r) => r.fm.kind !== "plan" && r.fm.plan === p.stem);
-      const n = (s) => items.filter((r) => r.fm.state === s).length;
-      return { plan: p.stem, state: p.fm.state, open: n("open"), claimed: n("claimed"), review: n("review") };
-    });
+  const claimed = lane ? (holders(state, now).find((h) => h.actor === actor && h.state === "claimed") ?? null) : null;
+  const progress = planProgress(state, now);
+  const plans = progress.plans.sort((a, b) => comparePlans(a, b, true));
   const control = readControl(store.dir, machine.machine);
   const paused = pausedNow(control) ? control : null;
   const runs = machine.lanes
@@ -41,15 +42,137 @@ export function run(ctx) {
     ahead = r.code === 0 ? Number(r.stdout.trim()) : null;
   }
   const mail = inbox({ state, values: { who: machine.user } });
-  const lines = [laneLine];
-  if (paused) lines.push(`paused ${paused.pausedUntil ? `until ${paused.pausedUntil}` : "until resumed"}: ${paused.reason}`);
-  if (ahead !== null) lines.push(`${landBranch} is ${ahead} commit(s) ahead of ${integrationBranch}`);
-  for (const r of runs) lines.push(`run ${r.lane}: ${r.phase} ${r.id}`);
-  for (const p of plans) lines.push(`${p.plan} [${p.state}] open=${p.open} claimed=${p.claimed} review=${p.review}`);
-  lines.push(`inbox for ${machine.user}: ${mail.json.length}`);
-  if (mail.json.length) lines.push(...mail.text.split("\n").slice(0, SHOWN));
+  const next = eligibleTasks(state, lane ? (lane.kind ?? "dev") : undefined)
+    .slice(0, NEXT)
+    .map((r) => ({ id: r.stem, title: r.fm.title }));
   return {
-    text: lines.join("\n"),
-    json: { paused, landAhead: ahead, runs, lane: lane ? { name: lane.name, kind: lane.kind ?? "dev", item: claimed?.stem ?? null } : null, plans, inbox: { total: mail.json.length, items: mail.json.slice(0, SHOWN) } },
+    now,
+    project: project.project,
+    paused,
+    landAhead: ahead,
+    landBranch: landBranch ?? null,
+    integrationBranch: integrationBranch ?? null,
+    runs,
+    lane: lane ? { name: lane.name, kind: lane.kind ?? "dev", item: claimed?.id ?? null } : null,
+    working: holders(state, now),
+    plans,
+    overall: overall(state, plans.filter(isLive), now),
+    velocity: progress.velocity,
+    inbox: { total: mail.json.length, items: mail.json.slice(0, SHOWN) },
+    needsYou: mail.json.slice(0, NEEDS),
+    nextUp: next,
+    user: machine.user,
+  };
+}
+
+function isStuck(p) {
+  return p.todo.count === 0 && p.inFlight.count === 0 && p.remaining.count > 0;
+}
+
+function waitingLine(p) {
+  return `waiting on ${p.waiting.map((w) => `${w.who} (${w.count})`).join(", ")}`;
+}
+
+function columns(out, rows, width, s) {
+  const right = Math.max(0, ...rows.map(([, r]) => [...r].length)) + 2;
+  const left = Math.max(8, width - right);
+  for (const [title, r] of rows) out.push(`${pad(fit(title, left), left)}${s.dim(`  ${r}`)}`);
+}
+
+export function renderDashboard(m, { width = 100, color = false } = {}) {
+  const s = styler(color);
+  const out = [];
+  const heading = (t) => out.push("", s.bold(t));
+  const dimLine = (t) => out.push(s.dim(fit(t, width)));
+  const head = [m.project];
+  if (m.landAhead !== null && m.integrationBranch) {
+    head.push(m.landAhead === 0 ? `nothing waiting to be merged into ${m.integrationBranch}` : `${plural(m.landAhead, "commit")} waiting to be merged into ${m.integrationBranch}`);
+  }
+  out.push(s.bold(fit(head.join("  ·  "), width)));
+  if (m.paused) out.push(s.yellow(fit(`paused ${m.paused.pausedUntil ? `until ${m.paused.pausedUntil}` : "until resumed"}: ${m.paused.reason}`, width)));
+  if (m.lane) out.push(s.dim(fit(`you are in lane ${m.lane.name} (${m.lane.kind})${m.lane.item ? `, holding ${m.lane.item}` : ""}`, width)));
+
+  heading("Now");
+  if (!m.working.length && !m.runs.length) dimLine("nobody holds a task");
+  const actorW = Math.min(18, Math.max(0, ...m.working.map((h) => [...h.actor].length)));
+  for (const h of m.working) {
+    const age = h.ageMs === null ? "?" : ago(h.ageMs);
+    const left = `${pad(h.actor, actorW)}  ${h.id}  `;
+    const stack = h.stackedOn.length ? `  stacked on ${h.stackedOn.join(", ")}` : "";
+    const right = `${stack}  ${h.state === "review" ? "review " : ""}${age}${h.stale ? "  stale?" : ""}`;
+    const title = fit(h.title, Math.max(8, width - [...left].length - [...right].length));
+    out.push(`${left}${title}${right}`.replace("stale?", s.red("stale?")));
+  }
+  for (const r of m.runs) dimLine(`run ${r.lane}: ${r.phase} ${r.id}`);
+
+  const live = m.plans.filter(isLive);
+  const stuck = live.filter(isStuck);
+  const moving = live.filter((p) => !isStuck(p));
+  heading("Plans");
+  if (!live.length) dimLine("no plans in progress");
+  const keyW = Math.min(16, Math.max(7, ...live.map((p) => [...p.key].length)));
+  const barW = width < 80 ? 10 : 20;
+  for (const p of moving) {
+    const pts = p.total.weight === p.total.count ? "" : " pts";
+    const parts = [
+      pad(fit(p.key, keyW), keyW),
+      bar(p.done.weight, p.inFlight.weight, p.total.weight, barW),
+      p.nothingPlanned ? "nothing planned" : `${String(p.percent).padStart(3)}%  ${fmt(p.done.weight)}/${fmt(p.total.weight)}${pts}`,
+      p.inFlight.count ? `${p.inFlight.count} in flight` : "",
+      p.nothingPlanned ? "" : forecastText(p.forecast, { callout: false }),
+    ];
+    out.push(paintBar(fit(parts.filter((x) => x !== "").join("  "), width), s));
+    if (p.waiting.length) out.push(s.dim(fit(`${" ".repeat(keyW + 2)}${[waitingLine(p), p.forecast.ok && p.forecast.waitingWeight > 0 ? calloutText(p.forecast) : ""].filter(Boolean).join("; ")}`, width)));
+  }
+  if (stuck.length) {
+    out.push("", s.dim("Waiting"));
+    for (const p of stuck) out.push(s.dim(fit(`  ${pad(fit(p.key, keyW), keyW)}  ${percentText(p)}  ${p.waiting.length ? waitingLine(p) : plural(p.blocked.count, "task") + " blocked"}`, width)));
+  }
+  if (live.length) {
+    const o = m.overall;
+    out.push(paintBar(fit(`${pad("overall", keyW)}  ${bar(o.done.weight, o.inFlight.weight, o.total.weight, barW)}  ${String(o.percent).padStart(3)}%  ${forecastText(o.forecast, { callout: false })}`, width), s));
+    if (o.forecast.ok && o.forecast.waitingWeight > 0) dimLine(`${" ".repeat(keyW + 2)}${calloutText(o.forecast)}`);
+    const rough = roughNote(o);
+    if (rough) dimLine(rough);
+  }
+
+  heading(`Needs you${m.inbox.total ? ` (${m.inbox.total})` : ""}`);
+  if (!m.needsYou.length) dimLine("nothing is waiting for you");
+  columns(out, m.needsYou.map((q) => [q.title, `${q.id}${q.dependents ? `  blocks ${q.dependents}` : ""}`]), width, s);
+
+  heading("Next up");
+  if (!m.nextUp.length) dimLine("no eligible tasks");
+  columns(out, m.nextUp.map((t) => [t.title, t.id]), width, s);
+  return out.join("\n");
+}
+
+export function run(ctx) {
+  const m = dashboardModel(ctx);
+  const text = renderDashboard(m, { width: widthOf(), color: colourWanted() });
+  const progressOf = new Map(m.plans.map((p) => [p.key, slim(p)]));
+  const plans = ctx.state.records
+    .filter((r) => r.fm.kind === "plan")
+    .sort((a, b) => a.stem.localeCompare(b.stem))
+    .map((p) => {
+      const items = ctx.state.records.filter((r) => r.fm.kind !== "plan" && r.fm.plan === p.stem);
+      const n = (s) => items.filter((r) => r.fm.state === s).length;
+      return { plan: p.stem, state: p.fm.state, open: n("open"), claimed: n("claimed"), review: n("review"), progress: progressOf.get(p.stem) };
+    });
+  return {
+    text,
+    json: {
+      project: m.project,
+      paused: m.paused,
+      landAhead: m.landAhead,
+      runs: m.runs,
+      lane: m.lane,
+      plans,
+      inbox: m.inbox,
+      working: m.working,
+      overall: slim({ ...m.overall, phases: [] }),
+      velocity: m.velocity,
+      needsYou: m.needsYou,
+      nextUp: m.nextUp,
+    },
   };
 }

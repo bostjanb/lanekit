@@ -268,9 +268,9 @@ test("bare lk shows the lane, the plans and the inbox of the machine user", () =
   lkOk(env, ["ask", "--title", "not mine", "--who", "client"]);
   writeMachine(env, { lanes: machineJson(env).lanes });
   const out = lkOkIn(env, dir, []);
-  assert.match(out, /^lane a \(dev\) {2}no claimed item$/m);
-  assert.match(out, /^demo-plan \[proposed\] open=1 claimed=0 review=0$/m);
-  assert.match(out, /^inbox for user: 1$/m);
+  assert.match(out, /^you are in lane a \(dev\)$/m);
+  assert.match(out, /^ {2}demo-plan {2}0% {2}waiting on user \(1\)$/m);
+  assert.match(out, /^Needs you \(1\)$/m);
   assert.match(out, /which way\?/);
   assert.doesNotMatch(out, /not mine/);
 });

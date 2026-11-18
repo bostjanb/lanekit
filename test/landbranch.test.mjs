@@ -53,7 +53,7 @@ test("bare lk says how far landBranch is ahead of the integration branch", () =>
   lkOkIn(env, dir, ["start"]);
   commitIn(dir, "feature.txt");
   lkOkIn(env, dir, ["land"]);
-  assert.match(lkOkIn(env, dir, []), /land is 1 commit\(s\) ahead of main/);
+  assert.match(lkOkIn(env, dir, []), /1 commit waiting to be merged into main/);
   assert.equal(JSON.parse(lkOkIn(env, dir, ["--json"])).landAhead, 1);
 });
 

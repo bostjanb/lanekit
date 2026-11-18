@@ -161,8 +161,9 @@ test("graph and status render plans, phases and states", () => {
   assert.match(graph, /DEMO_0001 --> DEMO_0002/);
   assert.match(graph, /#quot;quoted#quot;/);
   const status = lkOk(env, ["status"]);
-  assert.match(status, /plan demo-plan \[proposed\] Demo plan\n {2}a: open 1\n {4}DEMO-0001 open first\n {2}b: open 1\n {4}DEMO-0002 open second "quoted" {2}waits_on=user {2}needs=DEMO-0001/);
+  assert.match(status, /plan demo-plan \[proposed\] Demo plan {2}░{10} 0%\n {2}a: open 1 {2}░{10} 0%\n {4}DEMO-0001 open first\n {2}b: open 1 {2}░{10} 0%\n {4}DEMO-0002 open second "quoted" {2}waits_on=user {2}needs=DEMO-0001/);
   assert.ok(status.trimEnd().endsWith("DEMO-0003 open loose"));
+  assert.match(status, /\(no plan\) {2}░{10} 0%/);
   assert.ok(status.indexOf("(no plan)") > status.indexOf("plan demo-plan"));
   assert.equal(lk(env, ["status", "--plan", "nope"]).status, 1);
   assert.ok(!lkOk(env, ["status", "--plan", "demo-plan"]).includes("loose"));
