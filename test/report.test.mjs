@@ -14,7 +14,7 @@ function world() {
     rec("DEMO-0030", { kind: "task", title: "Rotate the vault keys", state: "open", plan: "secret" }),
     rec("DEMO-0031", { kind: "task", title: "Hush-hush parser refactor", state: "landed", landed_at: daysAgo(2), plan: "alpha", internal: "true" }),
     rec("DEMO-0032", { kind: "task", title: "Rename the widget", summary: "Clearer names across the product", state: "landed", landed_at: daysAgo(1), plan: "alpha", stamp: "small" }),
-    rec("DEMO-0033", { kind: "task", title: "Internal only claim", state: "claimed", claimed_by: "box:z", claimed_at: daysAgo(0), plan: "alpha", internal: "true" }),
+    rec("DEMO-0033", { kind: "task", title: "Internal only claim", state: "claimed", claimed_by: "srv:z", claimed_at: daysAgo(0), plan: "alpha", internal: "true" }),
   ];
   const records = ctx.state.records.map((r) => (r.stem === "DEMO-0009" ? { ...r, fm: { ...r.fm, summary: "Client sign-off on the layout" } } : r));
   return buildState({ config: { idPrefix: "DEMO", project: "demo" }, counters: {}, gaps: new Map(), problems: [] }, [...records, ...extra]);
@@ -24,13 +24,13 @@ const since = "2026-06-08";
 test("client report in Markdown has no ids, actors, stamps or internal items, and uses summaries", () => {
   const model = reportModel(world(), { audience: "client", since, now: NOW });
   const md = renderMarkdown(model, "demo");
-  assert.doesNotMatch(md, /DEMO-\d|box:|\bsmall\b|credential rotation|vault keys|Hush-hush|Internal only/i);
+  assert.doesNotMatch(md, /DEMO-\d|srv:|\bsmall\b|credential rotation|vault keys|Hush-hush|Internal only/i);
   assert.match(md, /Clearer names across the product/);
   assert.match(md, /^- Waiting on client: Client sign-off on the layout$/m);
   assert.doesNotMatch(md, /Waiting on user/);
   assert.doesNotMatch(md, /Which vendor/);
   assert.match(md, /^## alpha$/m);
-  assert.doesNotMatch(JSON.stringify(model), /DEMO-\d|box:|vault|Hush|credential/);
+  assert.doesNotMatch(JSON.stringify(model), /DEMO-\d|srv:|vault|Hush|credential/);
   assert.match(md, /The forecast divides the remaining work/);
 });
 
@@ -46,9 +46,9 @@ test("internal items still count in the totals of a visible plan but are not lis
 test("team report lists ids, actors, blockers and stale claims", () => {
   const md = renderMarkdown(reportModel(world(), { audience: "team", since, now: NOW }), "demo");
   assert.match(md, /Hush-hush parser refactor \(DEMO-0031\)/);
-  assert.match(md, /task 5 \(DEMO-0005, box:b, stacked on DEMO-0010\)/);
+  assert.match(md, /task 5 \(DEMO-0005, srv:b, stacked on DEMO-0010\)/);
   assert.match(md, /^- user: Which vendor do we pick\? \(DEMO-0020\)$/m);
-  assert.match(md, /## Needs attention\n\n- Claim older than 24h: DEMO-0005 \(box:b, 30h\)/);
+  assert.match(md, /## Needs attention\n\n- Claim older than 24h: DEMO-0005 \(srv:b, 30h\)/);
   assert.match(md, /Quarterly credential rotation \(secret\)/);
   assert.match(md, /^# demo progress report/);
 });
@@ -78,7 +78,7 @@ test("html report is self-contained, escaped, themed and client-safe", () => {
   }
   const clientHtml = renderHtml(reportModel(state, { audience: "client", since, now: NOW }), "demo");
   assert.match(clientHtml, /&lt;script&gt;alert\(1\)&lt;\/script&gt; &amp; more/);
-  assert.doesNotMatch(clientHtml, /DEMO-\d|box:|vault keys/);
+  assert.doesNotMatch(clientHtml, /DEMO-\d|srv:|vault keys/);
 });
 
 test("lk report writes a file with --out and rejects bad options", () => {

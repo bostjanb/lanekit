@@ -151,7 +151,7 @@ test("a usage limit pauses the machine without counting an attempt, and resume c
 test("a pause written by another machine stops this runner before it claims anything", () => {
   const w = world({ steps: [done] });
   const other = path.join(w.env.root, "other-machine.json");
-  fs.writeFileSync(other, JSON.stringify({ machine: "boss", actor: "boss" }));
+  fs.writeFileSync(other, JSON.stringify({ machine: "other", actor: "other" }));
   const env2 = { ...w.env, machine: other };
   lkOk(env2, ["pause", "--machine", "m", "--reason", "maintenance"], "b");
   assert.match(tick(w), /tick: paused \(maintenance\)/);
@@ -341,7 +341,7 @@ test("a changed item text prefixes the next prompt with a note", () => {
 });
 
 test("a task whose stamp maps to no model is not taken when there is no default", () => {
-  const w = world({ steps: [done], run: { models: { opus: "o" } } });
+  const w = world({ steps: [done], run: { models: { deep: "o" } } });
   assert.match(tick(w), /tick: idle/);
   assert.equal(state(w), "open");
   assert.equal(calls(w).length, 0);
