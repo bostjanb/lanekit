@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { loadProject } from "../src/config.mjs";
+import { run as apply } from "../src/commands/plan-apply.mjs";
+import { createStore } from "../src/store.mjs";
 import { git, lk, lkOk, lkOkIn, setup, storeDir } from "./helpers.mjs";
 
 const FENCE = "```";
@@ -342,6 +345,20 @@ test("plan apply allocates different ids for two checkouts of the same store", (
   assert.deepEqual([...fs.readFileSync(a, "utf8").matchAll(/= (DEMO-\d+)/g)].map((m) => m[1]), ["DEMO-0001", "DEMO-0002", "DEMO-0003"]);
   assert.deepEqual([...fs.readFileSync(path.join(other, "beta.md"), "utf8").matchAll(/= (DEMO-\d+)/g)].map((m) => m[1]), ["DEMO-0004", "DEMO-0005", "DEMO-0006"]);
   assert.equal(read(env, "items/DEMO-0006.md", "b").includes("plan: beta"), true);
+  assert.deepEqual(JSON.parse(git(env.remote, "show", "main:counters.json")), { DEMO: 6 });
+});
+
+test("a checkout that read the store before another one applied retries and allocates fresh ids", () => {
+  const env = setup();
+  const project = loadProject(env.proj, env.proj);
+  const store = createStore(project, path.join(env.root, "home-b"));
+  store.sync();
+  doc(env, BASE, "a.md");
+  lkOk(env, ["plan", "apply", "a.md"]);
+  const file = doc(env, BASE.replace("key: launch", "key: beta"), "b.md");
+  const out = apply({ project, store, values: {}, positionals: [file] });
+  assert.deepEqual(out.json.created.map((c) => c.id), ["DEMO-0004", "DEMO-0005", "DEMO-0006"]);
+  assert.match(fs.readFileSync(file, "utf8"), /task: reader-csv = DEMO-0004/);
   assert.deepEqual(JSON.parse(git(env.remote, "show", "main:counters.json")), { DEMO: 6 });
 });
 

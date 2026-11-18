@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { loadProject } from "../src/config.mjs";
+import { run as newGap } from "../src/commands/gap-new.mjs";
 import { today } from "../src/items.mjs";
+import { createStore } from "../src/store.mjs";
 import { git, lk, lkIn, lkOk, lkOkIn, projectRepo, setup, storeDir } from "./helpers.mjs";
 
 const DEFAULT_SECTIONS = "\n## Gap\n\nThe parser skips rows. It is slow.\n\n## Safe to do anyway\n\nBuild past it.\n\n## Closed by\n\nA fixed parser.\n";
@@ -233,7 +236,7 @@ test("gap new reserves the id in the store, writes a valid file and does not com
   assert.equal(git(env.proj, "rev-list", "--count", "HEAD").trim(), commits);
   assert.match(git(env.proj, "status", "--porcelain", "-uall"), /docs\/gaps\//);
   assert.deepEqual(JSON.parse(git(env.remote, "show", "main:counters.json")), { DEMO: 0, GAP: 1 });
-  assert.equal(git(env.remote, "log", "-1", "--format=%s", "main").trim(), "gap(GAP-0001): reserve id");
+  assert.match(git(env.remote, "log", "-1", "--format=%s", "main").trim(), /^gap\(GAP-0001\): reserve id [0-9a-f]{8}$/);
   assert.equal(check(env).status, 0);
   const second = gapJson(env, ["gap", "new", "--sev", "watch", "--surface", "src/a.js", "--title", "Second."]);
   assert.equal(second.id, "GAP-0002");
@@ -283,6 +286,22 @@ test("id race: two checkouts of one store allocate different gap ids", () => {
   const c = JSON.parse(lkOkIn(env, env.proj, [...args, "--json"], "a")).id;
   assert.deepEqual([a, b, c], ["GAP-0001", "GAP-0002", "GAP-0003"]);
   assert.deepEqual(JSON.parse(git(env.remote, "show", "main:counters.json")), { DEMO: 0, GAP: 3 });
+});
+
+test("id race: a checkout that read the store before another lane reserved an id retries on the new counter", () => {
+  const env = gapsEnv({}, true);
+  const other = path.join(env.root, "proj-b");
+  fs.mkdirSync(path.join(other, "src"), { recursive: true });
+  fs.copyFileSync(path.join(env.proj, "lanekit.json"), path.join(other, "lanekit.json"));
+  fs.writeFileSync(path.join(other, "src/a.js"), "x\n");
+  const project = loadProject(other, other);
+  const store = createStore(project, path.join(env.root, "home-b"));
+  store.sync();
+  assert.equal(gapJson(env, ["gap", "new", "--sev", "watch", "--surface", "src/a.js", "--title", "x"]).id, "GAP-0001");
+  const second = newGap({ project, store, values: { sev: "watch", surface: "src/a.js", title: "y" }, positionals: [] });
+  assert.equal(second.json.id, "GAP-0002");
+  assert.ok(fs.existsSync(path.join(other, "docs/gaps/GAP-0002.md")));
+  assert.deepEqual(JSON.parse(git(env.remote, "show", "main:counters.json")), { DEMO: 0, GAP: 2 });
 });
 
 test("lk check warns when a landed task closes a gap that is still open, or one that does not exist", () => {

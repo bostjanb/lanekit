@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { loadProject } from "../src/config.mjs";
 import { run as claim } from "../src/commands/claim.mjs";
+import { run as allocateIds } from "../src/commands/id.mjs";
 import { run as newItem } from "../src/commands/new.mjs";
 import { createStore } from "../src/store.mjs";
 import { git, lk, lkOk, remoteLog, setup, storeDir } from "./helpers.mjs";
@@ -57,6 +58,15 @@ test("lk id race: allocated ranges never overlap across checkouts", () => {
   assert.deepEqual(a, ["GAP-0001", "GAP-0002", "GAP-0003"]);
   assert.deepEqual(b, ["GAP-0004", "GAP-0005"]);
   assert.deepEqual(JSON.parse(git(env.remote, "show", "main:counters.json")), { DEMO: 0, GAP: 5 });
+});
+
+test("lk id race: a stale checkout in the same second still gets different ids", () => {
+  const env = setup();
+  const b = checkout(env, "b");
+  lkOk(env, ["id", "GAP"]);
+  const second = allocateIds({ ...b, values: {}, positionals: ["GAP"] });
+  assert.equal(second.text, "GAP-0002");
+  assert.deepEqual(JSON.parse(git(env.remote, "show", "main:counters.json")), { DEMO: 0, GAP: 2 });
 });
 
 test("sync commits manual edits and survives a remote that moved", () => {

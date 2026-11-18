@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { UsageError } from "../errors.mjs";
 import { allocate, countersText } from "../items.mjs";
 
@@ -17,7 +18,7 @@ export function run(ctx) {
     const { ids, counters } = allocate(state, prefix, count);
     return {
       writes: { "counters.json": countersText(counters) },
-      message: `id(${ids[0]}): allocated ${count}`,
+      message: `id(${ids[0]}): allocated ${count} ${randomUUID().slice(0, 8)}`,
       result: ids,
     };
   });

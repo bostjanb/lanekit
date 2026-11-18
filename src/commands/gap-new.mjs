@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { UsageError } from "../errors.mjs";
@@ -41,7 +42,7 @@ export function run(ctx) {
     const rel = path.relative(config.root, file).split(path.sep).join("/");
     const issues = checkGapText(config, text, rel, id);
     if (issues.some((i) => i.level === "error")) throw new UsageError(issues.filter((i) => i.level === "error").map((i) => `${i.msg}`).join("\n"));
-    return { writes: { "counters.json": countersText({ ...state.counters, [prefix]: number }) }, message: `gap(${id}): reserve id`, result: { id, file, rel, text, issues } };
+    return { writes: { "counters.json": countersText({ ...state.counters, [prefix]: number }) }, message: `gap(${id}): reserve id ${randomUUID().slice(0, 8)}`, result: { id, file, rel, text, issues } };
   });
   fs.mkdirSync(path.dirname(made.file), { recursive: true });
   try {
