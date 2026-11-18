@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Refused, UsageError } from "../errors.mjs";
-import { closedText, findGap, gapsDir, requireGaps } from "../gaps.mjs";
+import { closedText, findGap, gapsDir, missingForClosed, requireGaps } from "../gaps.mjs";
 import { today } from "../items.mjs";
 
 export const meta = {
@@ -20,6 +20,9 @@ export function run(ctx) {
   if (Object.hasOwn(gap.fm, "closed") || gap.sections["What proved it"]) throw new Refused(`${id} already has closing data; run lk gap check`);
   const note = ctx.values.note?.trim();
   if (ctx.values.note !== undefined && !note) throw new UsageError("--note is empty");
+  const missing = missingForClosed(config, note === undefined ? gap.sections : { ...gap.sections, "What proved it": true });
+  if (missing.includes("What proved it")) throw new UsageError('--note is required: gaps.closedRequires names "What proved it"');
+  if (missing.length) throw new Refused(`${id} has no ${missing.map((n) => `## ${n}`).join(", ")} section, which gaps.closedRequires needs on a closed gap; add it first`);
   const target = path.join(gapsDir(config), "closed", `${id}.md`);
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(target, closedText(fs.readFileSync(gap.file, "utf8"), today(), note), { flag: "wx" });

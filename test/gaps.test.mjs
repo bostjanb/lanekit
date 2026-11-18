@@ -475,3 +475,149 @@ test("gap check on a project in another directory reads that project's register"
   const r = lkIn(env, env.root, ["gap", "check", "--project", env.proj]);
   assert.equal(r.status, 0, r.stderr);
 });
+
+const errorsOf = (env) => JSON.parse(lk(env, ["gap", "check", "--json"]).stdout).errors.map((e) => `${e.file}: ${e.msg}`);
+const warningsOf = (env) => JSON.parse(lk(env, ["gap", "check", "--json"]).stdout).warnings.map((e) => `${e.file}: ${e.msg}`);
+const newArgs = (surface) => ["gap", "new", "--sev", "watch", "--surface", surface, "--title", "x"];
+const counter = (env) => JSON.parse(fs.readFileSync(path.join(storeDir(env), "counters.json"), "utf8")).GAP;
+
+test("surfaceMustExist makes a missing surface path an error; tags, globs and closed gaps stay exempt", () => {
+  const files = (env) => {
+    put(env, "docs/gaps/GAP-0001.md", build({ surface: '[src/missing.js, src/a.js, decision:client, "src/*.none"]' }));
+    put(env, "docs/gaps/closed/GAP-0002.md", build({ id: "GAP-0002", closed: "2026-01-01", surface: "[gone.js]" }));
+  };
+  const off = gapsEnv();
+  files(off);
+  assert.deepEqual(errorsOf(off), []);
+  assert.deepEqual(warningsOf(off), ["docs/gaps/GAP-0001.md: surface path src/missing.js does not exist"]);
+  const on = gapsEnv({ surfaceMustExist: true }, true);
+  files(on);
+  assert.equal(check(on).status, 1);
+  assert.deepEqual(errorsOf(on), ["docs/gaps/GAP-0001.md: surface path src/missing.js does not exist"]);
+  assert.deepEqual(warningsOf(on), []);
+  const r = lk(on, newArgs("src/missing.js"));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /surface path src\/missing\.js does not exist/);
+  assert.equal(counter(on), 0);
+  assert.equal(gapJson(on, newArgs("src/a.js,decision:client")).id, "GAP-0003");
+});
+
+test("surfaceNotIgnored makes a surface path git ignores an error, and says so outside a repository", () => {
+  const files = (env) => {
+    put(env, ".gitignore", "build/\n*.log\n");
+    put(env, "build/out.js", "x\n");
+    put(env, "build/kept.js", "x\n");
+    put(env, "docs/gaps/GAP-0001.md", build({ surface: "[build/out.js, build/kept.js, src/a.js, run.log, café.log, decision:client]" }));
+    git(env.proj, "init", "-q", "-b", "main");
+    git(env.proj, "add", "-f", "build/kept.js");
+  };
+  const off = gapsEnv();
+  files(off);
+  assert.deepEqual(errorsOf(off), []);
+  const on = gapsEnv({ surfaceNotIgnored: true }, true);
+  files(on);
+  assert.equal(check(on).status, 1);
+  assert.deepEqual(errorsOf(on), [
+    "docs/gaps/GAP-0001.md: surface path build/out.js is ignored by git, so CI cannot see it",
+    "docs/gaps/GAP-0001.md: surface path run.log is ignored by git, so CI cannot see it",
+    "docs/gaps/GAP-0001.md: surface path café.log is ignored by git, so CI cannot see it",
+  ]);
+  const r = lk(on, newArgs("build/out.js"));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /build\/out\.js is ignored by git/);
+  assert.equal(counter(on), 0);
+  assert.equal(gapJson(on, newArgs("src/a.js")).id, "GAP-0002");
+  const bare = gapsEnv({ surfaceNotIgnored: true });
+  put(bare, "docs/gaps/GAP-0001.md", build());
+  assert.equal(check(bare).status, 1);
+  assert.match(errorsOf(bare).join("\n"), /^docs\/gaps: gaps\.surfaceNotIgnored: git check-ignore failed: fatal: not a git repository/);
+});
+
+test("idMinDigits refuses a short gap number, open or closed, and gap new pads to it", () => {
+  const files = (env) => {
+    put(env, "docs/gaps/GAP-7.md", build({ id: "GAP-7" }));
+    put(env, "docs/gaps/GAP-0008.md", build({ id: "GAP-0008" }));
+    put(env, "docs/gaps/closed/GAP-12.md", build({ id: "GAP-12", closed: "2026-01-01" }));
+  };
+  const off = gapsEnv();
+  files(off);
+  assert.deepEqual(errorsOf(off), []);
+  const on = gapsEnv({ idMinDigits: 4 });
+  files(on);
+  assert.equal(check(on).status, 1);
+  assert.deepEqual(errorsOf(on), ["docs/gaps/GAP-7.md: GAP-7 has 1 digit(s); gaps.idMinDigits is 4", "docs/gaps/closed/GAP-12.md: GAP-12 has 2 digit(s); gaps.idMinDigits is 4"]);
+  const empty = gapsEnv({ idMinDigits: 5 }, true);
+  const made = gapJson(empty, newArgs("src/a.js"));
+  assert.equal(made.id, "GAP-00001");
+  assert.equal(check(empty).status, 0);
+  const narrow = gapsEnv({ idMinDigits: 3 }, true);
+  put(narrow, "docs/gaps/GAP-7.md", build({ id: "GAP-7" }));
+  assert.equal(gapJson(narrow, newArgs("src/a.js")).id, "GAP-008");
+});
+
+test("closedRequires needs the named sections on a closed gap, and gap close refuses without them", () => {
+  const files = (env) => {
+    put(env, "docs/gaps/closed/GAP-0001.md", build({ closed: "2026-01-01" }));
+    put(env, "docs/gaps/closed/GAP-0002.md", build({ id: "GAP-0002", closed: "2026-01-01" }, `${DEFAULT_SECTIONS}\n## What proved it\n\nA test.\n`));
+    put(env, "docs/gaps/GAP-0003.md", build({ id: "GAP-0003" }));
+  };
+  const off = gapsEnv();
+  files(off);
+  assert.deepEqual(errorsOf(off), []);
+  const on = gapsEnv({ closedRequires: ["What proved it"] });
+  files(on);
+  assert.deepEqual(errorsOf(on), ["docs/gaps/closed/GAP-0001.md: missing section ## What proved it (gaps.closedRequires)"]);
+  const bare = lk(on, ["gap", "close", "GAP-0003"]);
+  assert.equal(bare.status, 1);
+  assert.match(bare.stderr, /--note is required: gaps.closedRequires names "What proved it"/);
+  assert.ok(fs.existsSync(path.join(on.proj, "docs/gaps/GAP-0003.md")));
+  lkOk(on, ["gap", "close", "GAP-0003", "--note", "A test went red, then green."]);
+  assert.deepEqual(errorsOf(on), ["docs/gaps/closed/GAP-0001.md: missing section ## What proved it (gaps.closedRequires)"]);
+  const detail = gapsEnv({ closedRequires: ["What proved it", "Detail"] });
+  put(detail, "docs/gaps/GAP-0001.md", build());
+  const r = lk(detail, ["gap", "close", "GAP-0001", "--note", "Proved."]);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /GAP-0001 has no ## Detail section, which gaps.closedRequires needs on a closed gap/);
+  assert.ok(fs.existsSync(path.join(detail.proj, "docs/gaps/GAP-0001.md")));
+});
+
+test("strictFiles makes any file in the register that is not a gap file an error, except the allow list", () => {
+  const files = (env) => {
+    put(env, "docs/gaps/GAP-0001.md", build());
+    put(env, "docs/gaps/README.md", "# register\n");
+    put(env, "docs/gaps/notes.txt", "x\n");
+    put(env, "docs/gaps/index.json", "{}\n");
+    put(env, "docs/gaps/closed/GAP-0002.txt", "x\n");
+    put(env, "docs/gaps/closed/readme.md", "x\n");
+  };
+  const off = gapsEnv();
+  files(off);
+  assert.deepEqual(errorsOf(off), []);
+  const on = gapsEnv({ strictFiles: true });
+  files(on);
+  assert.equal(check(on).status, 1);
+  const stray = (rel) => `docs/gaps/${rel}: not a GAP-<number>.md gap file`;
+  assert.deepEqual(errorsOf(on), [stray("index.json"), stray("notes.txt"), stray("closed/GAP-0002.txt"), stray("closed/readme.md")]);
+  const allowed = gapsEnv({ strictFiles: true, allow: ["README.md", "index.json", "notes.txt", "readme.md"] });
+  files(allowed);
+  assert.deepEqual(errorsOf(allowed), [stray("closed/GAP-0002.txt")]);
+});
+
+test("configuration of the optional gap rules is validated", () => {
+  const cases = [
+    [{ surfaceMustExist: "yes" }, /"gaps.surfaceMustExist" must be true or false/],
+    [{ surfaceNotIgnored: 1 }, /"gaps.surfaceNotIgnored" must be true or false/],
+    [{ idMinDigits: 0 }, /"gaps.idMinDigits" must be an integer >= 1/],
+    [{ idMinDigits: 2.5 }, /"gaps.idMinDigits" must be an integer >= 1/],
+    [{ closedRequires: ["Proof"] }, /"gaps.closedRequires" names Proof, which is not a section/],
+    [{ closedRequires: "What proved it" }, /"gaps.closedRequires" must be a list/],
+    [{ strictFiles: "true" }, /"gaps.strictFiles" must be true or false/],
+    [{ allow: ["README.md"] }, /"gaps.allow" needs "gaps.strictFiles": true/],
+    [{ strictFiles: true, allow: ["sub/README.md"] }, /"gaps.allow" lists file names, not paths/],
+  ];
+  for (const [extra, pattern] of cases) {
+    const r = lk(gapsEnv(extra), ["gap", "check"]);
+    assert.equal(r.status, 1, JSON.stringify(extra));
+    assert.match(r.stderr, pattern, JSON.stringify(extra));
+  }
+});

@@ -72,6 +72,12 @@ and command behaviour may change between minor versions.
   `usage`, and the team report has a Cost of delivered work table per tier and per role. A
   missing cost is never shown as 0. See SPEC 13.7 and docs/agents.md.
 
+- Optional gap register rules in `gaps`, all off by default: `surfaceMustExist`,
+  `surfaceNotIgnored` (through `git check-ignore`), `idMinDigits`, `closedRequires` and
+  `strictFiles` with `allow`. `lk gap new` pads ids to `idMinDigits` and refuses a surface
+  the rules reject; `lk gap close` needs `--note` when `What proved it` is required. See
+  SPEC 12.1 and 12.3.
+
 ### Fixed
 
 - `lk plan apply` no longer loses the allocated ids when writing the document fails: the

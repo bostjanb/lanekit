@@ -1,12 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
-import { GAP_LIMIT_KEYS } from "./config.mjs";
+import { GAP_LIMIT_KEYS, GAP_SECTIONS } from "./config.mjs";
 import { UsageError } from "./errors.mjs";
 import { FrontmatterError, parse, serialise } from "./frontmatter.mjs";
 import { gitTry } from "./git.mjs";
 import { asList, gapIdPattern, overlaps } from "./items.mjs";
 
-export const SECTIONS = ["Gap", "Safe to do anyway", "Closed by", "What proved it", "Detail"];
+export const SECTIONS = GAP_SECTIONS;
 export const PLACEHOLDER = "TODO:";
 export const TREND_DAYS = 14;
 const LIMIT_KEY = Object.fromEntries(SECTIONS.map((name, i) => [name, GAP_LIMIT_KEYS[i]]));
@@ -114,12 +114,15 @@ export function readRegister(config, { closed = true } = {}) {
     const dir = path.join(gapsDir(config), sub);
     let names = [];
     try {
-      names = fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isFile() && d.name.endsWith(".md")).map((d) => d.name).sort();
+      names = fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isFile()).map((d) => d.name).sort();
     } catch {}
     for (const name of names) {
       const file = path.join(dir, name);
-      if (pattern.test(name.slice(0, -3))) gaps.push(loadGap(config, file, status));
-      else if (name.toLowerCase() !== "readme.md") stray.push(path.relative(config.root, file).split(path.sep).join("/"));
+      const md = name.endsWith(".md");
+      if (md && pattern.test(name.slice(0, -3))) gaps.push(loadGap(config, file, status));
+      else if (config.gaps.strictFiles ? !config.gaps.allow.includes(name) : md && name.toLowerCase() !== "readme.md") {
+        stray.push(path.relative(config.root, file).split(path.sep).join("/"));
+      }
     }
   }
   return { gaps, stray };
@@ -172,7 +175,21 @@ export function queryPath(config, cwd, p) {
   return rel.split(path.sep).join("/");
 }
 
-function validate(config, gap, now) {
+const isPath = (t) => !isTag(t) && !isGlob(t);
+
+function ignoredPaths(config, tokens) {
+  const paths = [...new Set(tokens.filter((t) => isPath(t) && !/\s/.test(t)))];
+  if (!config.gaps.surfaceNotIgnored || paths.length === 0) return { paths: new Set(), failed: null };
+  const r = gitTry(["-c", "core.quotePath=false", "check-ignore", "--", ...paths], { cwd: config.root });
+  if (r.code > 1) return { paths: new Set(), failed: r.stderr.trim().split("\n")[0] };
+  return { paths: new Set(r.stdout.split("\n").filter(Boolean)), failed: null };
+}
+
+function surfaceTokens(gaps) {
+  return gaps.filter((g) => g.status === "open" && Array.isArray(g.fm?.surface)).flatMap((g) => g.fm.surface);
+}
+
+function validate(config, gap, now, ignored) {
   const issues = [];
   const err = (line, msg) => issues.push({ level: "error", line, msg });
   const warn = (line, msg) => issues.push({ level: "warning", line, msg });
@@ -182,6 +199,8 @@ function validate(config, gap, now) {
   const g = config.gaps;
   for (const k of Object.keys(fm)) if (!KEYS.includes(k)) err(at(k), `unknown key ${k}`);
   for (const [k, v] of Object.entries(fm)) if (k !== "surface" && Array.isArray(v)) err(at(k), `${k} must be a single value`);
+  const digits = /-(\d+)$/.exec(gap.id)?.[1] ?? "";
+  if (g.idMinDigits !== null && digits.length < g.idMinDigits) err(at("id"), `${gap.id} has ${digits.length} digit(s); gaps.idMinDigits is ${g.idMinDigits}`);
   if (!Object.hasOwn(fm, "id")) err(1, "missing key id");
   else if (fm.id !== gap.id) err(at("id"), `id ${fm.id} does not match the file name ${gap.id}.md`);
   const required = open ? ["sev", "surface", "verified"] : ["closed"];
@@ -203,12 +222,16 @@ function validate(config, gap, now) {
       if (/\s/.test(t)) err(at("surface"), `surface token "${t}" contains a space; separate tokens with commas`);
       else if (isTag(t)) {
         if (g.tags && !g.tags.includes(t)) err(at("surface"), `unknown surface tag ${t}`);
-      } else if (open && !isGlob(t) && !fs.existsSync(path.resolve(config.root, t))) warn(at("surface"), `surface path ${t} does not exist`);
+      } else if (open && !isGlob(t)) {
+        if (!fs.existsSync(path.resolve(config.root, t))) (g.surfaceMustExist ? err : warn)(at("surface"), `surface path ${t} does not exist`);
+        if (ignored.paths.has(t)) err(at("surface"), `surface path ${t} is ignored by git, so CI cannot see it`);
+      }
     }
   }
   for (const name of open ? ["Gap", "Safe to do anyway", "Closed by"] : ["Gap"]) {
     if (!sections[name]) err(1, `missing section ## ${name}`);
   }
+  if (!open) for (const name of missingForClosed(config, sections)) if (name !== "Gap") err(1, `missing section ## ${name} (gaps.closedRequires)`);
   for (const s of Object.values(sections)) {
     if (s.text === "") err(s.line, `empty section ## ${s.name}`);
     else if (s.text.startsWith(PLACEHOLDER)) warn(s.line, `section ## ${s.name} still has the ${PLACEHOLDER} placeholder`);
@@ -221,19 +244,29 @@ function validate(config, gap, now) {
   return issues;
 }
 
+export function missingForClosed(config, sections) {
+  return config.gaps.closedRequires.filter((name) => !sections[name]);
+}
+
+const checkFailed = (ignored) => (ignored.failed === null ? [] : [{ level: "error", line: 1, msg: `gaps.surfaceNotIgnored: git check-ignore failed: ${ignored.failed}` }]);
+
 export function checkGapText(config, text, rel, id, now = new Date()) {
   const gap = gapFrom(config, text, rel, id, "open");
-  return [...gap.issues.map((i) => ({ level: "error", ...i })), ...(gap.unreadable ? [] : validate(config, gap, now))];
+  if (gap.unreadable) return gap.issues.map((i) => ({ level: "error", ...i }));
+  const ignored = ignoredPaths(config, surfaceTokens([gap]));
+  return [...gap.issues.map((i) => ({ level: "error", ...i })), ...checkFailed(ignored), ...validate(config, gap, now, ignored)];
 }
 
 export function checkRegister(config, now = new Date()) {
   const { gaps, stray } = readRegister(config);
   const issues = [];
+  const ignored = ignoredPaths(config, surfaceTokens(gaps));
+  for (const i of checkFailed(ignored)) issues.push({ ...i, file: config.gaps.dir });
   for (const rel of stray) issues.push({ level: "error", file: rel, line: 1, msg: `not a ${config.gaps.prefix}-<number>.md gap file` });
   const byNumber = new Map();
   for (const gap of gaps) {
     for (const i of gap.issues) issues.push({ level: "error", file: gap.rel, ...i });
-    if (!gap.unreadable) for (const i of validate(config, gap, now)) issues.push({ file: gap.rel, ...i });
+    if (!gap.unreadable) for (const i of validate(config, gap, now, ignored)) issues.push({ file: gap.rel, ...i });
     byNumber.set(gap.number, [...(byNumber.get(gap.number) ?? []), gap]);
   }
   for (const same of byNumber.values()) {

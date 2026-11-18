@@ -39,6 +39,12 @@ function int(file, name, v, fallback, min) {
   return v;
 }
 
+function bool(file, name, v, fallback) {
+  if (v === undefined) return fallback;
+  if (typeof v !== "boolean") throw new UsageError(`${file}: "${name}" must be true or false`);
+  return v;
+}
+
 function number(file, name, v, fallback) {
   if (v === undefined) return fallback;
   if (typeof v !== "number" || !Number.isFinite(v) || v < 0) throw new UsageError(`${file}: "${name}" must be a number >= 0`);
@@ -121,6 +127,7 @@ function parseAgent(file, v, root) {
   return { tiers, efforts, models, rules, configured: v !== undefined };
 }
 
+export const GAP_SECTIONS = ["Gap", "Safe to do anyway", "Closed by", "What proved it", "Detail"];
 export const GAP_LIMIT_KEYS = ["gap", "safeToDoAnyway", "closedBy", "whatProvedIt", "detail"];
 const GAP_DEFAULT_SEVERITIES = ["blocking", "deferred", "watch"];
 
@@ -128,7 +135,7 @@ function parseGaps(file, v) {
   if (v === undefined) return null;
   const g = plainObject(file, "gaps", v);
   if (!nonEmptyString(g.dir) || !nonEmptyString(g.prefix)) throw new UsageError(`${file}: "gaps" needs "dir" and "prefix"`);
-  onlyKeys(file, "gaps", g, ["dir", "prefix", "severities", "blocking", "limits", "staleDays", "tags"]);
+  onlyKeys(file, "gaps", g, ["dir", "prefix", "severities", "blocking", "limits", "staleDays", "tags", "surfaceMustExist", "surfaceNotIgnored", "idMinDigits", "closedRequires", "strictFiles", "allow"]);
   const severities = g.severities === undefined ? GAP_DEFAULT_SEVERITIES : stringList(file, "gaps.severities", g.severities);
   if (severities.length === 0 || new Set(severities).size !== severities.length || severities.some((x) => !/^[a-z][a-z0-9-]*$/.test(x))) {
     throw new UsageError(`${file}: "gaps.severities" must be a non-empty list of distinct lowercase names`);
@@ -138,6 +145,14 @@ function parseGaps(file, v) {
   const limits = plainObject(file, "gaps.limits", g.limits);
   onlyKeys(file, "gaps.limits", limits, GAP_LIMIT_KEYS);
   for (const [name, n] of Object.entries(limits)) int(file, `gaps.limits.${name}`, n, 0, 1);
+  const closedRequires = stringList(file, "gaps.closedRequires", g.closedRequires);
+  for (const name of closedRequires) {
+    if (!GAP_SECTIONS.includes(name)) throw new UsageError(`${file}: "gaps.closedRequires" names ${name}, which is not a section (${GAP_SECTIONS.join(", ")})`);
+  }
+  const strictFiles = bool(file, "gaps.strictFiles", g.strictFiles, false);
+  if (g.allow !== undefined && !strictFiles) throw new UsageError(`${file}: "gaps.allow" needs "gaps.strictFiles": true`);
+  const allow = g.allow === undefined ? ["README.md"] : stringList(file, "gaps.allow", g.allow);
+  if (allow.some((n) => n.includes("/"))) throw new UsageError(`${file}: "gaps.allow" lists file names, not paths`);
   return {
     dir: g.dir,
     prefix: g.prefix,
@@ -146,6 +161,12 @@ function parseGaps(file, v) {
     limits,
     staleDays: int(file, "gaps.staleDays", g.staleDays, 60, 1),
     tags: g.tags === undefined ? null : stringList(file, "gaps.tags", g.tags),
+    surfaceMustExist: bool(file, "gaps.surfaceMustExist", g.surfaceMustExist, false),
+    surfaceNotIgnored: bool(file, "gaps.surfaceNotIgnored", g.surfaceNotIgnored, false),
+    idMinDigits: int(file, "gaps.idMinDigits", g.idMinDigits, null, 1),
+    closedRequires,
+    strictFiles,
+    allow: strictFiles ? allow : [],
   };
 }
 

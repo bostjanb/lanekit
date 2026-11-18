@@ -887,8 +887,16 @@ commit: the gap file belongs to the change being made. `new` also writes the sto
 | `limits` | object: section to maximum characters. Sections: `gap`, `safeToDoAnyway`, `closedBy`, `whatProvedIt`, `detail`. No limit by default |
 | `staleDays` | integer >= 1, default 60: an open gap whose `verified` is older is `not re-verified` |
 | `tags` | optional list of allowed surface tags; absent: any tag is allowed |
+| `surfaceMustExist` | `true` or `false` (default): a surface path of an open gap that does not exist in the working tree is an error instead of a warning |
+| `surfaceNotIgnored` | `true` or `false` (default): a surface path of an open gap that git ignores is an error |
+| `idMinDigits` | optional integer >= 1: the number in a gap's file name has at least this many digits |
+| `closedRequires` | optional list of section names (from 12.2) that a closed gap must have; default none |
+| `strictFiles` | `true` or `false` (default): every file in `dir` and `dir/closed` must be a gap file or named in `allow` |
+| `allow` | list of file names, only with `strictFiles`; default `["README.md"]`. Matched exactly |
 
-An unknown key in `gaps` or `gaps.limits` is an error. Without `gaps`, no command or view
+The five rules are off by default; with all of them off the checks are the ones in 12.3.
+An unknown key in `gaps` or `gaps.limits` is an error, and so is `allow` without
+`strictFiles`. Without `gaps`, no command or view
 mentions gaps, and `lk gap ...` fails with a message that says how to configure it.
 
 ### 12.2 File format
@@ -942,18 +950,34 @@ outside `gaps.tags`; a missing, empty, unknown or repeated section; an open gap 
 `both open and closed` when one is open and one closed. Warnings, which keep exit code 0: a
 surface path that does not exist in the working tree (not for tags, globs or closed gaps); an
 open gap not re-verified for more than `staleDays`; a section that starts with `TODO:`, the
-placeholder `lk gap new` writes. Exit code 1 when there is an error. Output ends with
+placeholder `lk gap new` writes.
+
+The optional rules of 12.1 add errors. `surfaceMustExist`: the missing surface path warning
+above becomes an error (tags, globs and closed gaps stay exempt). `surfaceNotIgnored`: each
+surface path of an open gap that is not a tag or glob is passed to `git check-ignore` in
+the project directory, once for the register; a path it prints is `ignored by git, so CI
+cannot see it`. Tracked files are never reported, as `check-ignore` skips them. When
+`check-ignore` itself fails, for example outside a git repository, that is one error on
+`dir`. `idMinDigits`: a file, open or closed, whose number has fewer digits. `closedRequires`:
+a closed gap without one of the named sections (an empty one is already an error).
+`strictFiles` replaces the `.md` rule above: any file in `dir` or `dir/closed`, of any
+extension, that is not a gap file and not in `allow` is an error, so `readme.md` is one
+unless listed. Subdirectories other than `closed` are not read.
+
+Exit code 1 when there is an error. Output ends with
 `ok: N open and M closed gaps, W warning(s)` or `checked ...: E error(s), W warning(s)`.
 JSON: `{ ok, open, closed, errors, warnings }`, each entry `{ level, file, line, msg }`.
 
 ### 12.4 Commands
 
 - `lk gap new --sev <s> --surface a,b --title <text> [--safe <text>] [--closed-by <text>]`.
-  Validates the input and the resulting file first. Then, in one store commit that is pushed
-  before the gap file exists, sets `counters.json[<prefix>]` to the next number:
-  `max(counter, highest id in the register, open and closed) + 1`. Two lanes or machines
-  therefore never get the same id. The number is padded to the width of the highest existing
-  id (4 for an empty register). The file `<dir>/<id>.md` is created, never overwritten, with
+  Validates the input and the resulting file first, with the rules of 12.3 including the
+  optional ones, so a surface path that `surfaceMustExist` or `surfaceNotIgnored` rejects
+  reserves no id. Then, in one store commit that is pushed before the gap file exists, sets
+  `counters.json[<prefix>]` to the next number: `max(counter, highest id in the register,
+  open and closed) + 1`. Two lanes or machines therefore never get the same id. The number
+  is padded to the width of the highest existing id (4 for an empty register), and to at
+  least `idMinDigits` digits. The file `<dir>/<id>.md` is created, never overwritten, with
   `verified` today; a missing `--safe` or `--closed-by` gets `TODO: ...` placeholder text.
   Prints the path, warnings (such as a surface path that does not exist) and a reminder that
   the file is not committed. A failure after the commit leaves the id unused.
@@ -973,7 +997,10 @@ JSON: `{ ok, open, closed, errors, warnings }`, each entry `{ level, file, line,
 - `lk gap close <id> [--note <text>]` writes `<dir>/closed/<id>.md` and removes the open
   file. The text is the old file with `closed: <today>` added as the last key and, when
   `--note` is given, a `## What proved it` section before `## Detail` (or at the end).
-  Refused (exit 2) for a gap that is closed or already has closing data.
+  Refused (exit 2) for a gap that is closed or already has closing data. With
+  `closedRequires`: a missing `--note` is a usage error (exit 1) when `What proved it` is
+  required, and a gap that lacks another required section is refused (exit 2) and left in
+  place.
 
 ### 12.5 Integration
 

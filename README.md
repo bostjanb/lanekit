@@ -562,6 +562,8 @@ ok: 1 open and 0 closed gaps, 0 warning(s)
 
 When the work is done, `lk gap close GAP-0001 --note "tests/parser.test.js reads a row with a trailing comma."` moves the file to `closed/`, adds `closed: <date>` and a `## What proved it` section. `lk gap verify GAP-0001` sets `verified` to today.
 
+A project that wants a stricter register turns on any of five rules in `gaps`: `surfaceMustExist` (a surface path missing from the working tree is an error, not a warning), `surfaceNotIgnored` (a surface path that git ignores is an error, since CI cannot see it), `idMinDigits` (the number in an id has at least that many digits; `lk gap new` pads to it), `closedRequires` (sections a closed gap must have, such as `["What proved it"]`; `lk gap close` then needs `--note`) and `strictFiles` (any other file in the gaps directories is an error, except the names in `allow`, default `["README.md"]`). Without them the register behaves as described above.
+
 The dashboard shows a Gaps section: open gaps by severity, the blocking ones by name, how many were not re-verified, and how many were opened and closed in the last 14 days. The trend comes from the git history of the gaps directory, so it is left out when no history is available. `lk report` adds the gap counts and blocking gaps, `lk portfolio` the number of blocking gaps per project, and `lk check` warns when a landed task `closes` a gap that is still open. `lk done --landed`, `lk land` and `lk accept` remind you of every gap the task closes that is still open. A project without a `gaps` block sees none of this.
 
 ## Agents
@@ -618,7 +620,7 @@ This file sits in the project repo. lanekit finds it by walking up from the work
 | `idPrefix` | Required. Uppercase letters and digits. Ids are `<idPrefix>-<number>`. |
 | `store.remote` | Required. Git URL or path of the store. |
 | `store.branch` | Store branch. Default `main`. |
-| `gaps` | Optional. `dir` and `prefix` of the gap files, and optionally `severities`, `blocking`, `limits`, `staleDays` and `tags`. See Gaps and SPEC.md 12. |
+| `gaps` | Optional. `dir` and `prefix` of the gap files, and optionally `severities`, `blocking`, `limits`, `staleDays`, `tags` and the rules `surfaceMustExist`, `surfaceNotIgnored`, `idMinDigits`, `closedRequires`, `strictFiles` and `allow`. See Gaps and SPEC.md 12. |
 | `integrationBranch` | The branch that `landBranch` is merged into. Default for `landBranch`. |
 | `landBranch` | The branch all landing goes through. Default `integrationBranch`. `lk start` cuts lanes from it; `lk land` and `lk accept` push to it. When it differs from `integrationBranch`, nothing in lanekit pushes to `integrationBranch`. Bare `lk` shows how far `landBranch` is ahead. |
 | `lane.setup` | Commands that `lk lane create` runs in the new clone. |

@@ -33,7 +33,7 @@ export function run(ctx) {
   if (typeof title !== "string" || title.trim() === "" || title.includes("\n")) throw new UsageError("--title is the gap in one line");
   const made = ctx.store.write((state) => {
     const number = Math.max(Number(state.counters[prefix] ?? 0), highest(state, prefix)) + 1;
-    const id = `${prefix}-${String(number).padStart(widthOf(state, prefix), "0")}`;
+    const id = `${prefix}-${String(number).padStart(Math.max(widthOf(state, prefix), config.gaps.idMinDigits ?? 0), "0")}`;
     const text = newGapText(
       { id, sev, surface: tokens, verified: today() },
       [["Gap", title.trim()], ["Safe to do anyway", safe ?? `${PLACEHOLDER} say what can proceed regardless.`], ["Closed by", closedBy ?? `${PLACEHOLDER} say what closes it.`]],
