@@ -1,0 +1,49 @@
+## The loop
+
+You work in a lane: a persistent clone of the project. The plan lives in a store that
+only `lk` may change. One task at a time:
+
+1. Pick: `lk next` lists what may start. `lk next -n 3`
+2. Read: `lk brief DEMO-0003` prints everything you need for the task, in one document.
+   If it says what was dropped, ask for more with `--budget`. `lk brief DEMO-0003 --budget 20000`
+3. Take it: `lk start DEMO-0003` claims the task and cuts the lane branch. Pass your own
+   tier, so that you never take work meant for a stronger session. `lk start DEMO-0003 --tier standard`
+   Outside a lane, `lk claim DEMO-0003 --tier standard` only claims.
+4. Work: commit in the lane with conventional messages. Keep to the paths of the task.
+5. Hand back: write a result file, then `lk done DEMO-0003 --result-file result.txt`.
+   The task moves to review. A reviewer reads your result, so be exact.
+6. Go to step 1.
+
+## The result file
+
+One `section: value` per line. Sections: `built`, `checks`, `proven`, `gaps`,
+`questions`, `attack`, `unverified`. A section may repeat.
+
+```
+built: the CSV reader and its header check
+checks: unit: 12/12
+proven: header guard -> removed the check, saw test reader_header fail
+attack: the empty-file path
+questions: Is the limit 5 or 10?
+```
+
+`checks` entries are `name: passed/total`. A check that does not pass marks the result
+red, and a red result cannot be landed without `--force`. Under `proven`, write each guard,
+what you broke to test it and that you saw it fail. Under `unverified`, write what you
+did not check. Never leave out a failing check.
+
+## When you are stuck
+
+Do not guess. Ask.
+
+- A decision belongs to a person: `lk block DEMO-0003 --question "Is the limit 5 or 10?" --who user`
+  (the task goes to needs-input and you stop).
+- You found a shortcoming that is not yours to fix: `lk gap new --sev deferred --surface src/reader/ --title "Header check ignores BOM"`
+- You want to give the task back: `lk release DEMO-0003`
+
+## Never
+
+- Never edit a store file by hand, and never edit an item file in the project tree.
+- Never push to the integration branch or the land branch. `lk land` and `lk accept` are not yours.
+- Never change another lane's claim, and never claim a second task while you hold one.
+- Never report green when a check failed. Put it in `checks`.
