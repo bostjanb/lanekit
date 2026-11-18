@@ -1,89 +1,374 @@
 # lanekit
 
-lanekit coordinates work on a project across lanes (persistent clones) and machines. It keeps a planning store in its own git repository: tasks, questions and plans as small Markdown files. Every command syncs the store first, and every write is one commit pushed at once. It also manages lanes, the project services and landing on the integration branch.
+lanekit plans and coordinates work on a software project that is worked in several places at once. The places are persistent clones of the repository, called lanes, on one machine or on several. People and coding agents use the same commands.
+
+The plan lives in a plain git repository, the store. It holds tasks, questions and plans as small Markdown files. There is no server and no database. Every command syncs the store first. Every change is one commit, pushed at once.
+
+lanekit is a command line tool, `lk`. It needs Node 22 or newer and has no dependencies.
+
+## The problem
+
+Say you work on one project in three clones at the same time, and some of them are on another machine. Or some of the work is done by coding agents. Then you need answers to simple questions:
+
+- What is each clone working on right now?
+- What may be started next, given what depends on what?
+- Which two tasks would edit the same files?
+- What is waiting for a decision from a person?
+- How far along is the project, and when will it be done?
+
+A plain task list does not answer these, and a hosted tracker needs an account and a network for every small change. lanekit keeps the answers in git, next to your code, and works offline for reading.
 
 ## Install
 
-Node 22 or newer. There are no dependencies.
+Clone this repository and link the entry file:
 
 ```
+git clone <this repository> lanekit
+cd lanekit
 npm link
 ```
 
-Or link the entry file yourself:
+Or link it by hand:
 
 ```
 ln -s "$PWD/bin/lk.mjs" ~/bin/lk
 ```
 
-## Configuration
+Check it with `lk help`.
 
-**`lanekit.json`** sits in the project repo. lanekit finds it by walking up from the working directory. `--project <dir>` starts the walk in another directory.
+## Quick start
 
-```json
-{
-  "project": "demo",
-  "idPrefix": "DEMO",
-  "store": { "remote": "git@example.com:me/demo-planning.git", "branch": "main" },
-  "gaps": { "dir": "docs/gaps", "prefix": "GAP" },
-  "integrationBranch": "main",
-  "landBranch": "land",
-  "lane": { "setup": ["npm ci"], "copy": [".env"] },
-  "gate": ["npm test"],
-  "services": { "up": ["docker compose up -d"], "down": ["docker compose stop"] }
-}
-```
+This takes about five minutes. It uses a demo project and a local bare repository as the store, so nothing needs hosting. The outputs below are real; ids and times differ on your machine.
 
-`project`, `idPrefix` and `store.remote` are required. `store.branch` defaults to `main`. `gaps` is optional. Any other top-level key is an error. `stamps` is accepted and ignored.
-
-The other keys are optional until a command needs them. A missing key then gives a usage error that names it:
-
-- `integrationBranch`: the branch that `landBranch` is merged into. It is the default for `landBranch`.
-- `landBranch`: the branch all landing goes through (default: `integrationBranch`). `lk start` cuts lanes from it, `lk land` and `lk accept` push to it. When it differs from `integrationBranch`, nothing in lanekit pushes to `integrationBranch`; a human merges `landBranch` into it by merge request. Bare `lk` shows how far `landBranch` is ahead.
-- `run`: the runner settings (see Unattended runner).
-- `lane.setup`: commands that `lk lane create` runs in the new clone.
-- `lane.copy`: files that `lk lane create` copies from the project directory, if they exist there.
-- `gate`: commands that `lk land` runs before it pushes. The first failure stops the landing.
-- `services.up`, `services.down`: commands for `lk up` and `lk down`.
-
-Every command string runs through `sh -c` with the lane directory as the working directory. Output goes to your terminal. `{lane}` is replaced by the lane name. In `gate` commands `{base}` is replaced by `origin/<landBranch>`.
-
-**`~/.config/lanekit/machine.json`** is optional. Set `LANEKIT_MACHINE` to use another path. lanekit rewrites this file when you add or remove a lane. It keeps unknown keys.
-
-```json
-{ "machine": "laptop", "actor": "laptop", "user": "user", "maxActiveLanes": 2,
-  "projects": [ { "name": "demo", "path": "~/dev/demo" } ],
-  "lanes": [ { "project": "demo", "name": "a", "path": "~/dev/demo-lane-a", "kind": "dev" } ] }
-```
-
-- `machine`: the machine name. The default is the host name. The actor of a lane is `<machine>:<lane>`.
-- `actor`: the default for `--as`, outside a lane. The default is the host name.
-- `user`: the name whose inbox the bare `lk` shows. The default is `user`.
-- `maxActiveLanes`: the most tasks that `<machine>:*` may hold claimed at once. No limit if absent.
-- `projects`: the projects on this machine, `{ "name", "path", "priority"?, "group"? }`. `priority` is an integer, lower is more important (default 100). `group` is a free label such as an organisation. `lk up`, `lk portfolio` and the runner use the list. Names must be unique.
-- `runner`: settings of the unattended runner (see Unattended runner).
-- `lanes`: the registered lanes. `kind` is `dev` or `server`. A lane name matches `^[a-z0-9]+$`.
-
-The current lane is the registered lane of the project whose path equals or contains the working directory. Inside a lane, the actor is `<machine>:<lane>` and replaces the default for `--as`.
-
-`$LANEKIT_HOME/state.json` records which project has its services up on this machine.
-
-The store is checked out in `$LANEKIT_HOME/stores/<project>`. `LANEKIT_HOME` defaults to `~/.local/share/lanekit`.
-
-Gaps live in the project repo. `<gaps.dir>/<id>.md` is an open gap. `<gaps.dir>/closed/<id>.md` is a closed one. lanekit only reads their ids.
-
-## Store layout
+Create a demo project with a remote for the code. The remote is needed because lanes clone from `origin`:
 
 ```
-items/DEMO-0001.md   tasks and questions
-plans/<key>.md       plans
-counters.json        last number allocated per prefix
-archive/             ignored by lanekit
+mkdir -p ~/dev && cd ~/dev
+mkdir demo && cd demo
+git init -b main && echo hi > README.md && git add . && git commit -m init
+git init --bare ../demo-origin.git
+git remote add origin ../demo-origin.git && git push origin main
 ```
+
+Tell lanekit the name of this machine and who you are. This step is optional. Without it, lanekit uses the host name and the user name `user`:
+
+```
+mkdir -p ~/.config/lanekit
+echo '{ "machine": "laptop", "user": "sam" }' > ~/.config/lanekit/machine.json
+```
+
+Set the project up. `lk init` writes `lanekit.json`, creates the store (a bare repository, because the path is not a URL) and registers the project in the machine file:
+
+```
+$ lk init --project demo --prefix DEMO --store ~/dev/demo-planning.git --integration main --priority 10
+initialised demo: wrote ~/dev/demo/lanekit.json, store at ~/dev/demo-planning.git, registered in machine.json
+```
+
+Commit `lanekit.json` so that every clone has it:
+
+```
+git add lanekit.json && git commit -m "add lanekit.json" && git push origin main
+```
+
+Register this checkout as a lane called `a`:
+
+```
+$ lk lane add a
+added lane a at ~/dev/demo
+```
+
+Make a plan with two phases, two tasks and a question that blocks the second task:
+
+```
+$ lk new plan --id launch --title "Launch the demo" --phases build,ship
+launch
+$ lk new task --title "Write the parser" --plan launch --phase build --estimate 3 --summary "Read instrument files"
+DEMO-0001
+$ lk new task --title "Add the report page" --plan launch --phase ship --depends DEMO-0001
+DEMO-0002
+$ lk ask --title "Which vendor do we pick?" --who sam --blocks DEMO-0002
+DEMO-0003
+```
+
+See what may be started:
+
+```
+$ lk next
+DEMO-0001  p50  stamp=-  paths=-  Write the parser
+```
+
+Start it. `lk start` claims the task, puts the lane on a branch `lane/a` cut from the land branch and prints the task:
+
+```
+$ lk start
+---
+id: DEMO-0001
+kind: task
+title: Write the parser
+state: claimed
+plan: launch
+phase: build
+estimate: 3
+summary: Read instrument files
+created: 2026-11-18
+claimed_by: laptop:a
+claimed_at: 2026-11-18T01:49:51.181Z
+---
+```
+
+Do the work and commit it. Then land it. `lk land` rebases onto the land branch, runs the gate commands (none here), pushes without force and marks the task landed:
+
+```
+$ echo parser > parser.txt && git add . && git commit -m "feat: parser"
+$ lk land
+landed ccadc1e191d4cb99ad35cebac5ba790e9ed97a4c..79fab2fce18251aa1529eb13562af8ac5cc58abd on main
+```
+
+Look at the plan:
+
+```
+$ lk status
+plan launch [proposed] Launch the demo  ████████░░ 75%
+  build: landed 1  ██████████ 100%
+  ship: open 1  ░░░░░░░░░░ 0%
+    DEMO-0002 open Add the report page  needs=DEMO-0003
+(no plan)  ░░░░░░░░░░ nothing planned
+  (no phase): open 1  ░░░░░░░░░░ nothing planned
+    DEMO-0003 open Which vendor do we pick?  waits_on=sam
+```
+
+The second task is blocked by the open question. Answer it with `lk answer DEMO-0003 "Vendor A"` and the task becomes eligible. Run `lk` with no arguments to see the dashboard.
+
+## Concepts
+
+**Store.** A git repository that holds the plan. It has `items/`, `plans/` and `counters.json`. The checkout lives under `~/.local/share/lanekit/stores/<project>` (set `LANEKIT_HOME` to move it). You can edit the files by hand; the next command commits manual changes as `edit: manual changes`. `lk check` validates everything.
+
+**Items, questions and plans.** An item is a Markdown file with a frontmatter block. There are three kinds. A *task* is work to do. A *question* is something a person must decide; a question can block tasks. A *plan* groups tasks and questions and may split them into ordered *phases*. Ids look like `DEMO-0003` and stay unique across machines. Tasks, questions and plans can depend on each other with `depends_on`. A task is *eligible* when it is `open`, all its dependencies are resolved, it waits on nobody, it fits the lane kind and it does not touch the same `paths` as a task that is claimed or in review.
+
+**Task states.** `open`, `claimed`, `needs-input`, `review`, `landed`, `dropped`. A question is `open`, `answered` or `dropped`. A plan is `proposed`, `active`, `waiting`, `done` or `dropped`.
+
+**Lanes.** A lane is a persistent clone of the project with a name, a kind (`dev` or `server`) and an actor name, `<machine>:<lane>`. A lane works on one task at a time. Machines know their lanes from `machine.json`.
+
+**Claim and land.** `lk claim` marks a task as yours; two machines that claim the same task cannot both win, because the store is a git remote and the second push is rejected. `lk start` claims for the current lane and prepares the branch. `lk land` integrates the work and marks the task landed. A *gate* is a list of commands, such as `npm test`, that must pass before anything is pushed. A task may also go to `review` first with `lk done`, and be landed later.
+
+**Land branch.** All landing goes through one branch, `landBranch`. By default it is `integrationBranch`. If you set it to a different branch, lanekit never pushes to `integrationBranch`; a person merges `landBranch` into it.
+
+**Stacking.** Task B depends on task A, and A is in `review`, not yet landed. `lk claim B --stacked` lets work on B start anyway. B records `stacked_on: [A]`, and `lk start B --stacked` cuts the lane from A's review branch. `lk check` warns if A is later rejected.
+
+**Questions and the inbox.** `lk ask` creates a question and makes tasks depend on it. `lk block` moves a claimed task to `needs-input` with a question. `lk inbox` lists what is waiting, most-blocking first. `lk answer` resolves it.
+
+**Dashboard.** `lk` with no arguments shows who holds what, plan progress, what needs you and what is next. See the samples below.
+
+**Progress and forecast.** Every task has a weight: its `estimate`, or a weight derived from how long similar landed tasks took, or 1. Plans report percent done by weight. The forecast divides the remaining weight by the speed of the last 14 days and shows a range of dates. With fewer than 3 landings in that window it says "no forecast yet". Nothing is written back to the store.
+
+**Reports.** `lk report` writes a progress report as Markdown or as one HTML file, for the team or for a client. The client version has no ids, no names of people or machines, and hides internal work.
+
+**Portfolio and priority.** A machine can host several projects. `machine.json` lists them with an integer `priority` (lower is more important) and an optional `group` label. `lk portfolio` shows all of them by priority. The unattended runner yields to a project with a smaller priority number when the machine is at its lane limit.
+
+**Isolation rule.** One store per project, each with its own remote. lanekit never copies item text from one store to another. Cross-project views are computed and printed locally; `lk portfolio` only reads.
+
+**The unattended runner.** `lk run` works a `server` lane without a person: it takes a task, runs an agent to implement it, optionally runs a review agent, runs the gate and publishes the commits for a person to accept. See Unattended runner.
+
+## Sample output
+
+All samples come from a demo project with invented data. Colour is used only on a terminal; these are plain.
+
+`lk`, the dashboard. Lane `laptop:a` holds a task, `laptop:b` has one in review and a second stacked on it:
+
+```
+demo
+
+Now
+laptop:a  DEMO-0004  Add the summary table  0m
+laptop:b  DEMO-0007  Invite the first testers  review 0m
+laptop:b  DEMO-0008  Collect feedback  stacked on DEMO-0007  0m
+
+Plans
+alpha    ████████████▓▓▓░░░░░   61%  8/13 pts  1 in flight  ETA 2026-11-24 to 2026-11-30
+         Alpha release
+         waiting on client (1); 3 of the remaining 5 wait on answers
+beta     ▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░    0%  0/3  2 in flight  ETA 2026-11-22 to 2026-11-25
+         Beta programme
+         waiting on sam (1); 1 of the remaining 3 wait on answers
+overall  ██████████▓▓▓▓▓░░░░░   50%  ETA 2026-11-28 to 2026-12-08
+         4 of the remaining 8 wait on answers
+
+Needs you (1)
+Which vendor do we pick for the audit?                                           DEMO-0011  blocks 1
+
+Next up
+no eligible tasks
+```
+
+`█` is landed work, `▓` is work in flight and `░` is the rest. Times in "Now" show how long the task has been held; a `stale?` mark appears after 24 hours.
+
+`lk status`:
+
+```
+plan alpha [proposed] Alpha release  ██████▓▓░░ 61%
+  build: landed 3, claimed 1  ████████▓▓ 80%
+    DEMO-0004 claimed Add the summary table
+  ship: open 2  ░░░░░░░░░░ 0%
+    DEMO-0005 open Export results to CSV  needs=DEMO-0010
+    DEMO-0006 open Write the user guide  needs=DEMO-0005
+plan beta [proposed] Beta programme  ▓▓▓▓▓▓▓░░░ 0%
+  (no phase): review 1, claimed 1, open 1  ▓▓▓▓▓▓▓░░░ 0%
+    DEMO-0007 review Invite the first testers
+    DEMO-0008 claimed Collect feedback  needs=DEMO-0007
+    DEMO-0009 open Plan the licence audit  needs=DEMO-0011
+(no plan)  ░░░░░░░░░░ nothing planned
+  (no phase): open 2  ░░░░░░░░░░ nothing planned
+    DEMO-0010 open Which export format does the client want?  waits_on=client
+    DEMO-0011 open Which vendor do we pick for the audit?  waits_on=sam
+```
+
+`lk portfolio`, with two projects on the machine:
+
+```
+demo       ██████████▓▓▓▓▓░░░░░   50%  3 in flight  1 item waiting on you
+           next: nothing eligible
+site  web  ░░░░░░░░░░░░░░░░░░░░  nothing planned  0 in flight  0 items waiting on you
+           next: Draft the landing page
+```
+
+`lk report --audience client`:
+
+```
+# demo progress report
+
+Generated 2026-11-18. Changes since 2026-11-11.
+
+## Overall
+
+`██████████▓▓▓▓▓░░░░░` 50% (3 of 9 items)
+
+Forecast: expected 2026-11-28 to 2026-12-08 (4 of the remaining 8 wait on answers)
+
+## Alpha release
+
+`████████████▓▓▓░░░░░` 61% (3 of 6 items)
+
+Forecast: expected 2026-11-24 to 2026-11-30 (3 of the remaining 5 wait on answers)
+
+**Delivered since 2026-11-11**
+
+- Automated builds
+- Read instrument files
+- Show bad rows
+
+**In progress**
+
+- Summary table
+
+**Waiting on**
+
+- Waiting on client: Which export format does the client want?
+
+## Beta programme
+
+`▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░` 0% (0 of 3 items)
+
+Forecast: expected 2026-11-22 to 2026-11-25 (1 of the remaining 3 wait on answers)
+
+**In progress**
+
+- Tester onboarding
+- Feedback form
+
+**Waiting on**
+
+- Waiting on sam: Which vendor do we pick for the audit?
+
+---
+
+The forecast divides the remaining work by the average work landed per day over the last 14 days and shows a range from 1.3 times to 0.7 times that speed; with fewer than three recent landings no date is shown.
+```
+
+The `team` report adds item ids, actors, blockers and stale claims, for example `Read the instrument file format (DEMO-0002, laptop:a)`.
+
+## Command reference
+
+Every command accepts `--json` for machine-readable output and `--project <dir>` to start the search for `lanekit.json` in another directory. Read commands also accept `--offline`, which skips the sync. Exit codes: 0 ok, 1 usage or validation error, 2 operation refused (for example a lost claim race). `lk <command> --help` prints the usage of one command.
+
+This table is generated from the `meta` block of each command.
+
+**Store and items**
+
+| Command | What it does |
+| --- | --- |
+| `lk store init` | Create the store layout in an empty remote |
+| `lk sync` | Sync the store checkout with its remote |
+| `lk new <task\|question\|plan> --title <text> [--id <slug>] [--plan <key>] [--phase <p>] [--phases a,b] [--depends a,b] [--waits-on <who>] [--lane dev\|server\|any] [--stamp <s>] [--paths a,b] [--closes a,b] [--exit <s>] [--priority <n>] [--estimate <points>] [--summary <text>] [--internal] [--body <text>]`<br>`lk new --batch <file.json>` | Create an item, or many with --batch |
+| `lk id <PREFIX> [-n N]` | Allocate N ids for a prefix |
+| `lk show <id>` | Print an item file |
+| `lk set <id> <key>=<value>...` | Edit frontmatter keys; an empty value removes the key |
+| `lk check` | Validate the whole store; warn about stale claims and reviews |
+
+**Finding and doing work**
+
+| Command | What it does |
+| --- | --- |
+| `lk next [--lane dev\|server] [-n N]` | The first N eligible tasks |
+| `lk claim <id> [--as <actor>] [--stacked]` | Claim an eligible task |
+| `lk release <id>` | Give a claimed task back |
+| `lk done <id> [--landed] [--commits <range>] [--result <text>] [--note <text>]` | Move a task to review, or to landed with --landed |
+| `lk block <id> --question <text> [--who <name>]` | Move a claimed task to needs-input |
+| `lk ask --title <text> --who <name> [--blocks a,b] [--body <text>]` | Create a question and make the listed items depend on it |
+| `lk answer <id> <text>` | Answer a question or a needs-input task |
+| `lk inbox [--who <name>]` | Open questions and needs-input tasks, most-blocking first |
+
+**Seeing progress**
+
+| Command | What it does |
+| --- | --- |
+| `lk` | Dashboard: who is working on what, plan progress, what needs you, what is next |
+| `lk status [--plan <key>]` | Per plan and phase: counts by state and every open item |
+| `lk graph [--plan <key>]` | Mermaid flowchart of items and dependencies |
+| `lk report [--audience team\|client] [--format md\|html] [--out <file>] [--since <YYYY-MM-DD>] [--plan <key>]` | Progress report for colleagues or a client, as Markdown or one HTML file |
+| `lk portfolio [--group <g>]` | Every registered project on this machine by priority: progress, what waits on you, what is next |
+
+**Setup, lanes and services**
+
+| Command | What it does |
+| --- | --- |
+| `lk init --project <name> --prefix <PFX> --store <git remote or local path> [--integration <branch>] [--priority <n>] [--group <label>]` | Write lanekit.json in this repo, initialise its store and register it in machine.json |
+| `lk lane add <name> [--path <dir>] [--kind dev\|server]` | Register an existing checkout as a lane |
+| `lk lane create <name> [--kind dev\|server] [--path <dir>]` | Clone the project, run lane setup, register the lane |
+| `lk lane list` | List the lanes of this project |
+| `lk lane remove <name>` | Unregister a lane (the directory stays) |
+| `lk up` | Run services.up and record the active project |
+| `lk down` | Run services.down and clear the active project |
+
+**Starting and landing**
+
+| Command | What it does |
+| --- | --- |
+| `lk start [<id>] [--stacked]` | Inside a lane: claim a task and reset the lane branch |
+| `lk land [--no-item] [--to <branch>]` | Inside a lane: rebase, gate, push, mark the task landed |
+
+**Unattended runner**
+
+| Command | What it does |
+| --- | --- |
+| `lk run [--once] [--lane <name>]` | Unattended runner for one server lane: take, implement, review, gate, publish for review |
+| `lk pause [--machine <name>] [--until <ISO time>] [--reason <text>]` | Pause the runner of a machine (default: this one) until resumed or the given time |
+| `lk resume [--machine <name>]` | Resume the runner of a machine (default: this one) |
+| `lk accept <id>` | Inside a dev lane: land the work the runner published for review |
+| `lk reject <id> --note <text>` | Send a task in review back to open with a note |
+
+
+Notes on a few commands:
+
+- `lk new --batch <file.json>` reads a JSON array of entries with the same keys as the item file. An entry may have a `ref`; `depends_on` and `plan` in other entries may name it, and lanekit replaces it with the allocated id. It prints the `ref -> id` map.
+- `lk set <id> <key>=<value>...` validates like `lk check`. An empty value removes the key. `id` and `kind` cannot be changed.
+- `lk claim <id> --stacked` also accepts a task whose open dependencies are all tasks in `review`.
+- `lk done <id>` moves a claimed task to `review`. With `--landed` it moves to `landed` and records the commit range.
+- `lk land --to <branch>` pushes to another branch. `lk land --no-item` lands without a task.
+- `lk up` first stops another active project on this machine, unless that project has a task claimed from this machine.
 
 ## Item format
 
-A file has a frontmatter block between `---` lines, then a free body. The frontmatter is not YAML. Each line is `key: value`. A value is a bare scalar, a double-quoted string, or an inline list such as `[a, "b, c", d]`.
+An item is a file with a frontmatter block between `---` lines, then a free body. The frontmatter is not YAML. Each line is `key: value`. A value is a bare scalar, a double-quoted string, or an inline list such as `[a, "b, c", d]`.
 
 ```
 ---
@@ -103,147 +388,104 @@ created: 2026-01-15
 Free text.
 ```
 
-Keys: `id`, `kind` (`task`, `question`, `plan`), `title`, `state`, `plan`, `phase`, `phases` (plans), `depends_on`, `waits_on`, `lane` (`dev`, `server`, `any`), `stamp`, `paths`, `closes`, `exit`, `priority` (lower runs first, default 50; on a plan it orders plans in views), `estimate` (positive number, optional), `summary` (one plain sentence for reports, no ids), `internal` (`true` hides the item or plan from client reports), `claimed_by`, `claimed_at`, `landed_at` and `answered_at` (stamped by lanekit when a task lands or a question is answered), `stacked_on` (set by `lk claim --stacked`), `created`. Unknown keys are errors in `lk check`.
-
-States: task `open claimed needs-input review landed dropped`; question `open answered dropped`; plan `proposed active waiting done dropped`.
+Keys: `id`, `kind`, `title`, `state`, `plan`, `phase`, `phases` (plans), `depends_on`, `waits_on`, `lane` (`dev`, `server`, `any`), `stamp`, `paths`, `closes`, `exit`, `priority` (lower runs first, default 50; on a plan it orders plans in views), `estimate` (a positive number), `summary` (one plain sentence for reports, no ids), `internal` (`true` hides the item or plan from client reports), `claimed_by`, `claimed_at`, `landed_at`, `answered_at`, `stacked_on` and `created`. lanekit sets the last six. An unknown key is an error in `lk check`. SPEC.md has the full rules.
 
 An id is resolved when its task is `landed`, its question `answered`, its plan `done`, or its gap closed. `dropped` is not resolved.
 
-## Commands
+A *gap* is an optional notion: a known problem tracked as a file in the project repo, `<gaps.dir>/<id>.md` (open) or `<gaps.dir>/closed/<id>.md` (closed). lanekit only reads their ids, so tasks can depend on them.
 
-All commands accept `--json` and `--project <dir>`. Read commands also accept `--offline`, which skips the sync. Exit codes: 0 ok, 1 usage or validation error, 2 operation refused.
+## Configuration
 
-| Command | Does |
-| --- | --- |
-| `lk store init` | Create the layout in an empty remote. Refuses if `items/` exists. |
-| `lk sync` | Run sync only. |
-| `lk status [--plan <key>]` | Per plan and phase: counts by state and every open item. |
-| `lk next [--lane dev\|server] [-n N]` | The first N eligible tasks (default 5). |
-| `lk inbox [--who <name>]` | Open questions and `needs-input` tasks, most-blocking first. |
-| `lk graph [--plan <key>]` | Mermaid flowchart of items and dependencies. |
-| `lk show <id>` | Print the file. |
-| `lk new <task\|question\|plan> --title ...` | Create an item. Flags: `--id` (plans), `--plan`, `--phase`, `--phases`, `--depends a,b`, `--waits-on`, `--lane`, `--stamp`, `--paths a,b`, `--closes a,b`, `--exit`, `--priority`, `--estimate`, `--summary`, `--internal`, `--body`. |
-| `lk new --batch <file.json>` | Create many items in one commit. `depends_on` and `plan` may name another entry's `ref`. |
-| `lk id <PREFIX> [-n N]` | Allocate N ids for a prefix (used for gap ids). |
-| `lk claim <id> [--as <actor>] [--stacked]` | Claim an eligible task. `--stacked` also accepts a task whose open dependencies are all tasks in `review`. |
-| `lk release <id>` | Give a claimed task back. |
-| `lk done <id> [--landed] [--commits <range>] [--result <text>] [--note <text>]` | Move to `review`, or to `landed` with `--landed`. Appends a run record. |
-| `lk block <id> --question <text> [--who <name>]` | Move a claimed task to `needs-input`. |
-| `lk ask --title ... --who <name> [--blocks a,b] [--body ...]` | Create a question and make the listed items depend on it. |
-| `lk answer <id> <text>` | Answer a question, or a `needs-input` task. |
-| `lk set <id> <key>=<value>...` | Edit frontmatter keys. An empty value removes the key. |
-| `lk check` | Validate everything. Exit 1 if any defect. Also prints warnings (exit code unaffected): claims older than 24 h, reviews older than 48 h, tasks with all dependencies resolved that still carry `waits_on`, stacked items whose base was rejected or dropped. |
-| `lk` | The dashboard: who holds what, plan progress, what needs you, what is next (see Dashboard). |
-| `lk report [--audience team\|client] [--format md\|html] [--out <file>] [--since <YYYY-MM-DD>] [--plan <key>]` | Progress report for colleagues or a client (see Reports). |
-| `lk portfolio [--group <g>]` | All projects of this machine by priority. Works from any directory. |
-| `lk init --project <name> --prefix <PFX> --store <remote or path> [--integration <branch>] [--priority <n>] [--group <g>]` | In a repo without `lanekit.json`: write it, initialise the store, register the project. |
-| `lk lane add <name> [--path <dir>] [--kind dev\|server]` | Register an existing checkout (default: the project directory) as a lane. |
-| `lk lane create <name> [--kind ...] [--path <dir>]` | Clone `origin` to `<project dir>-lane-<name>`, copy `lane.copy` files, run `lane.setup`, register the lane. A failed setup leaves the clone unregistered. |
-| `lk lane list` | Lanes of this project: name, kind, path, branch, claimed item. |
-| `lk lane remove <name>` | Unregister a lane. Refused while it has a claimed task. Never deletes the directory. |
-| `lk up`, `lk down` | Run `services.up` or `services.down`. `up` first stops another active project, unless that project has a task claimed from this machine. |
-| `lk start [<id>] [--stacked]` | Inside a lane: pick a task, run `lk up`, reset `lane/<name>` to `origin/<landBranch>`, then claim the task and print it. The claim comes last, so a failing `up` leaves nothing claimed. |
-| `lk land [--no-item] [--to <branch>]` | Inside a lane: rebase, run the gate, push without force, mark the task landed. |
-| `lk run [--once] [--lane <name>]` | The unattended runner for a server lane. |
-| `lk pause [--machine <m>] [--until <ISO>] [--reason <text>]`, `lk resume [--machine <m>]` | Pause or resume the runner of a machine. |
-| `lk accept <id>` | Inside a dev lane: land the work the runner published for review. |
-| `lk reject <id> --note <text>` | Send a task in review back to open. |
-| `lk help`, `lk <command> --help` | Print usage. |
+### `lanekit.json`
 
-## Estimates, progress and forecast
-
-The weight of a task is its `estimate` when it has one. Without one, lanekit derives the weight from the history in the store, with no network and no model call, and writes nothing back:
-
-1. If at least 3 landed tasks share the task's size class (its `stamp`, or `none`) and have both `claimed_at` and `landed_at`, the weight is the median working time of that class in hours (each time capped at 48 h, so parked items do not count), divided by the median of all such landed tasks. The project-wide median task weighs 1.
-2. Otherwise the weight is 1.
-
-A group (a plan, a phase, a project) reports `done` (landed), `inFlight` (claimed, review, needs-input), `todo` and `blocked` (open, with an unresolved dependency or a `waits_on`), by weight and by count, with how many weights are explicit, calibrated or default. Dropped items and questions are not counted. Open questions that block a group appear as "waiting on <who>". The percent is rounded down, so 100% means everything has landed. When more than half of the weights are default, the dashboard and the reports say "estimates are rough".
-
-The forecast uses the landed weight of the last 14 days (by `landed_at`) divided by 14 as the speed. The date range for the remaining weight runs from speed x 1.3 to speed x 0.7. With fewer than 3 dated landings in that window, or a speed of 0, lanekit prints "no forecast yet". The weight that waits on answers is shown next to the date, because the date assumes those answers arrive.
-
-## Dashboard
-
-Bare `lk` prints the dashboard. It uses colour only on a terminal with `NO_COLOR` unset, fits the terminal width and truncates titles with `…`. Plans that are done are left out; plans with nothing eligible and everything waiting go under "Waiting".
-
-```
-demo  ·  12 commits waiting to be merged into main
-
-Now
-box:a  DEMO-0004  Parse the instrument file and report every row that fails the checksum  3h
-box:a  DEMO-0010  task 10  review 5h
-box:b  DEMO-0005  task 5  stacked on DEMO-0010  30h  stale?
-
-Plans
-alpha    ███████▓▓▓▓▓░░░░░░░░   33%  5/15 pts  2 in flight  ETA 2026-07-07 to 2026-07-25
-         waiting on user (1); 1 of the remaining 10 wait on answers
-gamma    ▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░    0%  0/2  1 in flight  ETA 2026-06-19 to 2026-06-23
-
-Waiting
-  beta     0%  waiting on client (1), user (1)
-overall  █████▓▓▓▓▓▓░░░░░░░░░   26%  ETA 2026-07-15 to 2026-08-10
-         3 of the remaining 14 wait on answers
-estimates are rough: 7 of 11 items have no size yet
-
-Needs you (1)
-Which vendor do we pick?                                                         DEMO-0020  blocks 2
-
-Next up
-task 6                                                                                     DEMO-0006
-task 11                                                                                    DEMO-0011
-```
-
-## Reports
-
-`lk report` prints a report to stdout, or to `--out <file>`. `--since` (default: 7 days ago) sets the "delivered" window by `landed_at`. `--plan` limits it to one plan.
-
-- `team` (default): item ids, actors, blockers, stale claims (24 h) and stale reviews (48 h).
-- `client`: no ids, no lane, machine or actor names, no stamps, no paths. It uses `summary` and falls back to the title. Plans with `internal: true` are left out. Internal items of a visible plan count in the progress but are not listed. "Waiting on" lists only `waits_on` values other than `user`, as "Waiting on <who>: <title>".
-- `--format html` is one self-contained file with CSS bars, light and dark colours, an A4 print layout and escaped text.
-
-## Several projects on one machine
-
-Each project has its own store with its own remote. `lk init` sets a project up; a local bare repository path works as the store, so a private project needs no hosting. `lk portfolio` loads every project in `machine.json` from its own path, reads its own store checkout and prints the projects by priority with progress, in-flight count, items waiting on you and the next task. A store that cannot be read is listed with the reason.
-
-**Isolation rule.** One store per project, each with its own remote. lanekit never copies item text from one store to another. Cross-project views are computed locally and printed locally; `lk portfolio` only reads.
-
-The unattended runner respects the priority. A tick that would take the machine to `maxActiveLanes` (counting claims in all registered projects) yields, with the log line "yielding to <project>", when a registered project with a smaller priority number has an eligible task the runner could take and a free server lane. When the cap is already reached, the tick waits. A project whose store cannot be read is neither counted nor yielded to.
-
-## Stacked claims
-
-A task whose open dependencies are all tasks in `review` can be claimed with `lk claim <id> --stacked`. lanekit records `stacked_on: [ids]`. The paths rule does not block a stacked claim on its own base. `lk start <id> --stacked` cuts the lane from `origin/review/<base>` (one base only). `lk check` warns when the base was rejected, released or dropped.
-
-## Lane setup
-
-A lane is a persistent clone of the project. Each lane works on one task at a time.
-
-1. Add `integrationBranch`, `lane` and `gate` to `lanekit.json`, and commit it, so every clone has it.
-2. Create a lane: `lk lane create a`. To use a checkout you already have, run `lk lane add a --path <dir>` instead.
-3. List the lanes with `lk lane list`. Remove one with `lk lane remove a`. The directory stays.
-
-## Daily flow
-
-Run these inside a lane.
-
-1. `lk` shows the lane, the plans and your inbox.
-2. `lk start` claims the next eligible task for the lane kind (or the id you give) and puts `lane/<name>` on the land branch (`landBranch`, default `integrationBranch`). It refuses when the lane already has a task, when `maxActiveLanes` is reached, when the working tree is dirty, or when the lane branch holds commits that are not in `origin/<landBranch>`.
-3. Work and commit in the lane. When you need a decision, run `lk ask --title ... --who user --blocks <id>`.
-4. `lk land` runs under a machine-wide lock. It fetches, rebases onto `origin/<target>` (it aborts and names the files on a conflict), runs each `gate` command, and pushes with no force. If the target moved, it starts again, at most 3 rounds in all, and the gate runs again each round. Then it marks the task `landed` with the range of commits. When no task of this machine is claimed any more, it runs `lk down`.
-
-`lk land --to <branch>` pushes to another branch. `lk land --no-item` lands without a task.
-
-## Unattended runner
-
-`lk run` works a `server` lane without a person. One tick takes the next eligible task, runs the agent (`claude -p`) to implement it, optionally runs a review agent, runs the `gate`, and publishes the commits to `refs/heads/review/<id>` with the item in state `review`. It never pushes to `landBranch` or `integrationBranch`. A person lands the work with `lk accept <id>` in a dev lane, or sends it back with `lk reject <id> --note ...`. A rejected review branch is kept under `refs/wip/rejected/<id>`.
-
-Project file:
+This file sits in the project repo. lanekit finds it by walking up from the working directory.
 
 ```json
 {
+  "project": "demo",
+  "idPrefix": "DEMO",
+  "store": { "remote": "git@example.com:me/demo-planning.git", "branch": "main" },
+  "gaps": { "dir": "docs/gaps", "prefix": "GAP" },
   "integrationBranch": "main",
   "landBranch": "land",
+  "lane": { "setup": ["npm ci"], "copy": [".env"] },
   "gate": ["npm test"],
+  "services": { "up": ["docker compose up -d"], "down": ["docker compose stop"] },
+  "run": { "models": { "default": "sonnet" } }
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `project` | Required. The project name. |
+| `idPrefix` | Required. Uppercase letters and digits. Ids are `<idPrefix>-<number>`. |
+| `store.remote` | Required. Git URL or path of the store. |
+| `store.branch` | Store branch. Default `main`. |
+| `gaps` | Optional. `dir` and `prefix` of the gap files. |
+| `integrationBranch` | The branch that `landBranch` is merged into. Default for `landBranch`. |
+| `landBranch` | The branch all landing goes through. Default `integrationBranch`. `lk start` cuts lanes from it; `lk land` and `lk accept` push to it. When it differs from `integrationBranch`, nothing in lanekit pushes to `integrationBranch`. Bare `lk` shows how far `landBranch` is ahead. |
+| `lane.setup` | Commands that `lk lane create` runs in the new clone. |
+| `lane.copy` | Files that `lk lane create` copies from the project directory, if they exist. |
+| `gate` | Commands that `lk land` runs before it pushes. The first failure stops the landing. |
+| `services.up`, `services.down` | Commands for `lk up` and `lk down`. |
+| `run` | Settings of the unattended runner. See below. |
+| `stamps` | Accepted and ignored. |
+
+Any other top-level key is an error. A missing optional key gives a usage error that names the key only when a command needs it. Every command string runs through `sh -c` with the lane directory as the working directory. `{lane}` is replaced by the lane name. In `gate` commands `{base}` is replaced by `origin/<landBranch>`.
+
+### `machine.json`
+
+The machine file is `~/.config/lanekit/machine.json`. Set `LANEKIT_MACHINE` to use another path. It is optional. lanekit rewrites it when you add or remove a lane or a project, and keeps unknown keys.
+
+```json
+{ "machine": "laptop", "actor": "laptop", "user": "sam", "maxActiveLanes": 2,
+  "projects": [ { "name": "demo", "path": "~/dev/demo", "priority": 10, "group": "web" } ],
+  "lanes": [ { "project": "demo", "name": "a", "path": "~/dev/demo-lane-a", "kind": "dev" } ] }
+```
+
+| Key | Meaning |
+| --- | --- |
+| `machine` | The machine name. Default: the host name. The actor of a lane is `<machine>:<lane>`. |
+| `actor` | The default for `--as` outside a lane. Default: the host name. |
+| `user` | The name whose inbox the bare `lk` shows as "Needs you". Default `user`. |
+| `maxActiveLanes` | The most tasks that `<machine>:*` may hold claimed at once. No limit if absent. |
+| `projects` | The projects on this machine: `name`, `path`, optional `priority` (an integer, lower is more important, default 100) and optional `group` (a free label). Names must be unique. `lk up`, `lk portfolio` and the runner use the list. |
+| `runner` | Settings of the unattended runner. See below. |
+| `lanes` | The registered lanes: `project`, `name`, `path`, `kind` (`dev` or `server`). A lane name matches `^[a-z0-9]+$`. |
+
+The current lane is the registered lane of the project whose path equals or contains the working directory. Inside a lane, the actor is `<machine>:<lane>` and replaces the default for `--as`.
+
+### Environment
+
+| Variable | Meaning |
+| --- | --- |
+| `LANEKIT_HOME` | Where lanekit keeps store checkouts, locks, run journals and `state.json`. Default `~/.local/share/lanekit`. |
+| `LANEKIT_MACHINE` | Path of the machine file. Default `~/.config/lanekit/machine.json`. |
+| `NO_COLOR` | Turns colour off in the dashboard. |
+
+## Lane setup and daily flow
+
+Add `integrationBranch`, `lane` and `gate` to `lanekit.json` and commit it. Create a lane with `lk lane create a`: it clones `origin` to `<project dir>-lane-a`, copies the `lane.copy` files, runs `lane.setup` and registers the lane. To use a checkout you already have, run `lk lane add a --path <dir>`. `lk lane list` shows the lanes. `lk lane remove a` unregisters one and leaves the directory.
+
+Run these inside a lane:
+
+1. `lk` shows the lane, the plans and your inbox.
+2. `lk start` claims the next eligible task for the lane kind (or the id you give) and puts `lane/<name>` on the land branch. It refuses when the lane already has a task, when `maxActiveLanes` is reached, when the working tree is dirty, or when the lane branch holds commits that are not in `origin/<landBranch>`. The claim comes last, so a failing `lk up` leaves nothing claimed.
+3. Work and commit. When you need a decision, run `lk ask --title ... --who <name> --blocks <id>`.
+4. `lk land` runs under a machine-wide lock. It fetches, rebases onto `origin/<target>` (on a conflict it aborts and names the files), runs each `gate` command and pushes without force. If the target moved, it starts again, at most 3 rounds in all, and the gate runs again each round. Then it marks the task `landed` with the range of commits. When no task of this machine is claimed any more, it runs `lk down`.
+
+## Unattended runner
+
+`lk run` works a `server` lane without a person. One tick takes the next eligible task, runs the agent command to implement it, optionally runs a review agent, runs the `gate`, and publishes the commits to `refs/heads/review/<id>` with the item in state `review`. It never pushes to `landBranch` or `integrationBranch`. A person lands the work with `lk accept <id>` in a dev lane, or sends it back with `lk reject <id> --note ...`. A rejected review branch is kept under `refs/wip/rejected/<id>`.
+
+The runner currently drives the Claude Code CLI; other agents are not supported yet. The setting `runner.claude` names the executable.
+
+Project file, `run` block (every key optional):
+
+```json
+{
   "run": {
-    "models": { "default": "sonnet", "assay-engineer": "opus" },
+    "models": { "default": "sonnet", "deep": "opus" },
     "maxTurns": 250,
     "implementPrompt": ".lanekit/implement.md",
     "reviewPrompt": ".lanekit/review.md",
@@ -254,19 +496,21 @@ Project file:
 }
 ```
 
-Machine file (`runner` is optional, every key has a default):
+`models` maps the first word of a task's `stamp` (the stamp `deep @ high` gives `deep`) to a model name. A task with no match uses `default`; with no `default` the runner does not take it. `implementPrompt` and `reviewPrompt` are files read from the lane. They may use `{id}`, `{item}`, `{lane}`, `{target}`, `{outcome}` and `{findings}`. Without `reviewPrompt` the review step is skipped. `reviewRounds` bounds the review loop; `attempts` bounds failed runs of one task before it is blocked with a question.
+
+Machine file, `runner` block (every key optional):
 
 ```json
 {
-  "machine": "server1",
+  "machine": "server",
   "runner": { "claude": "claude", "wrap": "systemd-run --user --scope -q -p MemoryMax=3500M --", "minFreeMemMb": 1500, "minFreeDiskGb": 5, "idleSleepSec": 300, "limitSleepSec": 1800 },
   "lanes": [ { "project": "demo", "name": "s", "path": "~/dev/demo-lane-s", "kind": "server" } ]
 }
 ```
 
-Register the lane with `lk lane create s --kind server`. Prompt files are read from the lane and may use `{id}`, `{item}`, `{lane}`, `{target}`, `{outcome}`, `{findings}`. Without `reviewPrompt` the review step is skipped.
+`claude` is the agent executable. `wrap` is put in front of every agent and gate command line, split on spaces, with no shell; use it to limit memory. `minFreeMemMb` and `minFreeDiskGb` stop the runner from taking work when the machine is short. `idleSleepSec` is the wait after a tick that did nothing. `limitSleepSec` is the pause after a usage limit when the error gives no reset time.
 
-Run it as a systemd user service, `~/.config/systemd/user/lanekit-runner.service`:
+Register the lane with `lk lane create s --kind server`. Run the runner under a supervisor, for example a systemd user service, `~/.config/systemd/user/lanekit-runner.service`:
 
 ```
 [Unit]
@@ -288,37 +532,44 @@ systemctl --user enable --now lanekit-runner
 loginctl enable-linger "$USER"
 ```
 
-Lingering keeps the user service running after logout and starts it at boot. `Restart=always` restarts it after a crash. When systemd stops the service, the whole process tree is killed; a runner killed by SIGKILL outside systemd leaves its agent child running, so always use the service.
+Lingering keeps the user service running after logout and starts it at boot. `Restart=always` restarts it after a crash. When systemd stops the service, the whole process tree is killed. A runner killed by SIGKILL outside a supervisor leaves its agent child running, so always use one.
 
-`lk pause [--until <ISO>] [--reason ...]` stops the runner from starting work on this machine; `--machine <name>` pauses another machine. `lk resume` lifts it. A usage limit pauses the machine by itself until the reset time the error names, or `limitSleepSec` later. The running agent is not interrupted by a pause: it takes effect at the next tick.
+`lk pause [--until <ISO>] [--reason ...]` stops the runner from starting work on this machine; `--machine <name>` pauses another machine. `lk resume` lifts it. A usage limit pauses the machine by itself until the reset time the error names, or `limitSleepSec` later. A pause does not interrupt the running agent; it takes effect at the next tick.
 
-What survives a power cut: every claim and item state is a pushed commit in the store. The runner writes a journal (`$LANEKIT_HOME/runs/<project>/<lane>.json`) atomically before each step and pushes the lane head to `refs/wip/<machine>/<lane>/<id>` after every agent run. After a reboot the service starts, the next tick finds the journal and the claimed task and continues at the recorded phase with the same agent session. It never claims a second task. At most the last agent run is lost, and only if the disk is lost too. If a task is re-planned meanwhile, the work is parked on its `wip` ref and the lane is reset.
+Recovery after a power cut: every claim and item state is a pushed commit in the store. The runner writes a journal (`$LANEKIT_HOME/runs/<project>/<lane>.json`) atomically before each step and pushes the lane head to `refs/wip/<machine>/<lane>/<id>` after every agent run. After a reboot the next tick finds the journal and the claimed task and continues at the recorded phase with the same agent session. It never claims a second task. At most the last agent run is lost, and only if the disk is lost too. If a task is re-planned meanwhile, the work is parked on its `wip` ref and the lane is reset.
 
 ## Sync and claim rules
 
-Every command starts with sync, except `store init`:
+Every command that reads a store starts with a sync:
 
 1. If the checkout is dirty, commit everything as `edit: manual changes`.
 2. Fetch and rebase on the remote. On a conflict, abort the rebase and fail, naming the files.
 3. Push if ahead.
 
-Every write is one commit, pushed at once. If the push is rejected, lanekit resets to the remote branch, reads the store again, checks the operation again and retries, at most 3 times. An operation that is no longer valid fails with exit code 2. Ids come from `counters.json`, which is bumped in the same commit as the new files, so ids stay unique across machines.
+Every write is one commit, pushed at once. If the push is rejected, lanekit resets to the remote branch, reads the store again, checks the operation again and retries, at most 3 times. An operation that is no longer valid fails with exit code 2. Ids come from `counters.json`, which is bumped in the same commit as the new files, so ids stay unique across machines. `lk claim` on a task that another actor claimed first fails with `lost race: <id> is claimed by <actor>`.
 
-A task is eligible for a lane when all of these hold:
+Eligible tasks are ordered by `priority`, then plan phase order, then id number. Paths overlap when they are equal or one is a directory prefix of the other on a path segment boundary: `src/a/` overlaps `src/a/b.ts`, but `src/a` does not overlap `src/ab`.
 
-- its state is `open`;
-- every `depends_on` id is resolved;
-- `waits_on` is empty;
-- its `lane` is `any` or the requested lane;
-- its `paths` do not overlap the `paths` of any `claimed` or `review` task.
+## Estimates and progress
 
-With `--stacked`, an open dependency that is a task in `review` does not block, and that task is skipped in the paths rule.
+The weight of a task is its `estimate` when it has one. Without one, lanekit derives it from the history in the store, with no network and no model call: if at least 3 landed tasks share the task's size class (its `stamp`, or `none`) and have both `claimed_at` and `landed_at`, the weight is the median working time of that class in hours (each time capped at 48 h), divided by the median of all such tasks. Otherwise it is 1. When more than half of the weights are defaults, the dashboard and the reports say "estimates are rough".
 
-Paths overlap when they are equal or one is a directory prefix of the other on a path segment boundary: `src/a/` overlaps `src/a/b.ts`, but `src/a` does not overlap `src/ab`.
+The percent is rounded down, so 100% means everything has landed. Dropped items and questions are not counted. The forecast range for the remaining weight runs from speed x 1.3 to speed x 0.7, where speed is the weight landed in the last 14 days divided by 14.
 
-Order: `priority`, then plan phase order inside one plan, then id number.
+## Status
 
-`lk claim` on a task that another actor claimed first fails with `lost race: <id> is claimed by <actor>` and exit code 2.
+lanekit is pre-1.0. Command names, flags, configuration keys and file formats may change between minor versions, and `CHANGELOG.md` will say when they do. Treat the store format as stable only within one minor version.
+
+Parts that are least proven:
+
+- The unattended runner and the recovery rules around it have unit tests, including kill-and-resume tests with a fake agent, but little use in real projects.
+- Cross-project priority (`lk portfolio` and the runner yielding to a higher-priority project) has unit tests and little field use.
+
+CI runs on Linux with Node 22 and 24. Windows is not supported: lane, gate and service commands run through `sh -c`.
+
+## Contributing
+
+Issues are welcome. Please include the output of `lk <command>` and the version from `package.json`. There is no support promise and no fixed response time. See CONTRIBUTING.md for how to run the tests and the code style.
 
 ## Tests
 
@@ -327,3 +578,7 @@ npm test
 ```
 
 Tests use temp directories and local bare repositories. They never read your real config or store.
+
+## Licence
+
+MIT. See LICENSE.
