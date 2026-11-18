@@ -9,7 +9,7 @@ export const STATES = {
   plan: ["proposed", "active", "waiting", "done", "dropped"],
 };
 const RESOLVED = { task: "landed", question: "answered", plan: "done" };
-const COMMON = ["id", "kind", "title", "state", "waits_on", "created", "depends_on"];
+const COMMON = ["id", "kind", "title", "state", "waits_on", "created", "depends_on", "summary", "internal"];
 const KEYS = {
   task: [
     ...COMMON,
@@ -23,9 +23,11 @@ const KEYS = {
     "priority",
     "claimed_by",
     "claimed_at",
+    "estimate",
+    "landed_at",
   ],
-  question: [...COMMON, "plan", "phase"],
-  plan: [...COMMON, "phases", "exit"],
+  question: [...COMMON, "plan", "phase", "answered_at"],
+  plan: [...COMMON, "phases", "exit", "priority"],
 };
 const ORDER = [
   "id",
@@ -43,9 +45,12 @@ const ORDER = [
   "closes",
   "exit",
   "priority",
+  "estimate",
+  "summary",
+  "internal",
   "created",
 ];
-const ALL_KEYS = new Set([...ORDER, "claimed_by", "claimed_at"]);
+const ALL_KEYS = new Set([...ORDER, "claimed_by", "claimed_at", "landed_at", "answered_at"]);
 export const LIST_KEYS = ["phases", "depends_on", "paths", "closes"];
 const REQUIRED = ["id", "kind", "title", "state", "created"];
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -239,6 +244,13 @@ export function findDefects(state) {
     }
     if (fm.lane !== undefined && !["dev", "server", "any"].includes(fm.lane)) at(`lane ${fm.lane} is not dev, server or any`);
     if (fm.priority !== undefined && !/^-?\d+$/.test(String(fm.priority))) at(`priority ${fm.priority} is not an integer`);
+    if (fm.estimate !== undefined && !(/^\d+(\.\d+)?$/.test(String(fm.estimate)) && Number(fm.estimate) > 0)) {
+      at(`estimate ${fm.estimate} is not a positive number`);
+    }
+    if (fm.internal !== undefined && !["true", "false"].includes(fm.internal)) at(`internal ${fm.internal} is not true or false`);
+    for (const k of ["claimed_at", "landed_at", "answered_at"]) {
+      if (fm[k] !== undefined && !isDateTime(fm[k])) at(`${k} ${fm[k]} is not an ISO date-time`);
+    }
     if (fm.plan !== undefined) {
       const plan = state.byId.get(fm.plan);
       if (!plan || plan.fm.kind !== "plan") at(`unknown plan ${fm.plan}`);
@@ -291,6 +303,10 @@ export function findDefects(state) {
   return defects;
 }
 
+function isDateTime(v) {
+  return typeof v === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v) && Number.isFinite(Date.parse(v));
+}
+
 function findCycles(state) {
   const cycles = [];
   const colour = new Map();
@@ -332,6 +348,9 @@ const ENTRY_FIELDS = new Set([
   "closes",
   "exit",
   "priority",
+  "estimate",
+  "summary",
+  "internal",
   "body",
   "ref",
 ]);
@@ -389,6 +408,9 @@ export function buildEntries(state, entries) {
       closes: nonEmpty(asList(e.closes)),
       exit: e.exit,
       priority: e.priority === undefined ? undefined : String(e.priority),
+      estimate: e.estimate === undefined ? undefined : String(e.estimate),
+      summary: e.summary,
+      internal: e.internal === undefined ? undefined : String(e.internal),
       created,
     };
     const fm = {};
@@ -465,8 +487,14 @@ export function getRecord(state, id, kind) {
   return rec;
 }
 
+const RESOLVED_STAMP = { task: ["landed", "landed_at"], question: ["answered", "answered_at"] };
+
 export function updated(rec, change, body = rec.body) {
   const fm = { ...rec.fm };
+  const [resolved, stamp] = RESOLVED_STAMP[rec.fm.kind] ?? [];
+  if (resolved && change.state === resolved && rec.fm.state !== resolved && !Object.hasOwn(change, stamp)) {
+    fm[stamp] = new Date().toISOString();
+  }
   for (const [k, v] of Object.entries(change)) {
     if (v === undefined) delete fm[k];
     else fm[k] = v;
