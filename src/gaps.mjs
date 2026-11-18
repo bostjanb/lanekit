@@ -18,7 +18,7 @@ export function requireGaps(project) {
   if (!project.gaps) {
     throw new UsageError('this project has no gap register: add "gaps": { "dir": "docs/gaps", "prefix": "GAP" } to lanekit.json');
   }
-  return project.gaps;
+  return project;
 }
 
 export const isTag = (t) => t.includes(":") && !t.includes("/");
