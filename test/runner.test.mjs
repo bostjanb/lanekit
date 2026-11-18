@@ -574,12 +574,22 @@ test("precheck rounds are bounded at two, then the item needs input with the out
 
 test("a gate command of the runner that matches runner.heavy waits for the machine lock and logs it", async () => {
   const w = world({ steps: [done], gate: ["echo heavy-gate"], runner: { heavy: ["echo heavy"] } });
-  const hold = lkSpawn(w.env, w.env.proj, ["exclusive", "--", "sh", "-c", `echo held > ${w.env.root}/held; sleep 2`]);
+  const release = path.join(w.env.root, "release");
+  const hold = lkSpawn(w.env, w.env.proj, ["exclusive", "--", "sh", "-c", `echo held > ${w.env.root}/held; while [ ! -e ${release} ]; do sleep 0.05; done`]);
   await waitFor(() => fs.existsSync(path.join(w.env.root, "held")), "holder");
-  const began = Date.now();
-  assert.match(tick(w), /tick: finished DEMO-0001/);
-  assert.ok(Date.now() - began > 800);
-  assert.match(fs.readFileSync(path.join(w.home, "runs", "demo", "s.log"), "utf8"), /waiting for tester \(sh -c echo held/);
+  const waiter = lkSpawn(w.env, w.lane, ["run", "--once"]);
+  let exited = false;
+  waiter.child.on("exit", () => (exited = true));
+  const log = path.join(w.home, "runs", "demo", "s.log");
+  try {
+    await waitFor(() => fs.existsSync(log) && /waiting for tester \(sh -c echo held/.test(fs.readFileSync(log, "utf8")), "the waiting line in the log");
+    assert.equal(exited, false);
+  } finally {
+    fs.writeFileSync(release, "");
+  }
+  const r = await waiter.done;
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /tick: finished DEMO-0001/);
   await hold.done;
 });
 

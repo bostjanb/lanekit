@@ -91,12 +91,20 @@ test("check rejects a malformed precheck record", () => {
 
 test("a precheck command that matches runner.heavy waits for the machine lock", async () => {
   const { env, dir } = started(["echo heavy-precheck"], { machine: { runner: { heavy: ["echo heavy"] } } });
-  const hold = lkSpawn(env, env.proj, ["exclusive", "--", "sh", "-c", `echo held > ${env.root}/held; sleep 1.5`]);
+  const release = path.join(env.root, "release");
+  const hold = lkSpawn(env, env.proj, ["exclusive", "--", "sh", "-c", `echo held > ${env.root}/held; while [ ! -e ${release} ]; do sleep 0.05; done`]);
   await waitFor(() => fs.existsSync(path.join(env.root, "held")), "holder");
-  const started0 = Date.now();
-  const r = lkIn(env, dir, ["precheck"]);
+  const waiter = lkSpawn(env, dir, ["precheck"]);
+  let exited = false;
+  waiter.child.on("exit", () => (exited = true));
+  try {
+    await waitFor(() => /^waiting for tester/.test(waiter.stderr()), "the waiting line");
+    assert.equal(exited, false);
+  } finally {
+    fs.writeFileSync(release, "");
+  }
+  const r = await waiter.done;
   assert.equal(r.status, 0, r.stderr);
-  assert.ok(Date.now() - started0 > 500);
   assert.match(r.stderr, /^waiting for tester \(sh -c echo held/);
   await hold.done;
 });
