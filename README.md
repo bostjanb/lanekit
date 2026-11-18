@@ -317,7 +317,7 @@ This table is generated from the `meta` block of each command.
 | Command | What it does |
 | --- | --- |
 | `lk plan check <file>` | Validate a plan document against the store without writing |
-| `lk plan apply <file> [--dry-run]` | Create or update the plan and its items from a plan document in one commit |
+| `lk plan apply <file> [--dry-run] [--drop-dependency <id>]...` | Create or update the plan and its items from a plan document in one commit |
 | `lk plan show <key> [--format md]` | A plan with live state: per phase a bar, percent, forecast and each item |
 | `lk plan export <key> [--out <file>]` | Write a plan document from a plan in the store |
 | `lk gap new --sev <s> --surface a,b --title <text> [--safe <text>] [--closed-by <text>]` | Allocate a gap id in the store and write the gap file in the working tree |
@@ -411,7 +411,7 @@ created: 2026-01-15
 Free text.
 ```
 
-Keys: `id`, `kind`, `title`, `state`, `plan`, `phase`, `phases` (plans), `depends_on`, `waits_on`, `lane` (`dev`, `server`, `any`), `stamp`, `paths`, `closes`, `exit`, `priority` (lower runs first, default 50; on a plan it orders plans in views), `estimate` (a positive number), `summary` (one plain sentence for reports, no ids), `internal` (`true` hides the item or plan from client reports), `claimed_by`, `claimed_at`, `landed_at`, `answered_at`, `stacked_on` and `created`. lanekit sets the last six. An unknown key is an error in `lk check`. SPEC.md has the full rules.
+Keys: `id`, `kind`, `title`, `handle`, `state`, `plan`, `phase`, `phases` (plans), `depends_on`, `waits_on`, `lane` (`dev`, `server`, `any`), `stamp`, `paths`, `closes`, `exit`, `priority` (lower runs first, default 50; on a plan it orders plans in views), `estimate` (a positive number), `summary` (one plain sentence for reports, no ids), `internal` (`true` hides the item or plan from client reports), `claimed_by`, `claimed_at`, `landed_at`, `answered_at`, `stacked_on` and `created`. lanekit sets the last six. An unknown key is an error in `lk check`. SPEC.md has the full rules.
 
 An id is resolved when its task is `landed`, its question `answered`, its plan `done`, or its gap closed. `dropped` is not resolved.
 

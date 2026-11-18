@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import test from "node:test";
+import test, { mock } from "node:test";
 import { loadProject } from "../src/config.mjs";
 import { run as apply } from "../src/commands/plan-apply.mjs";
 import { createStore } from "../src/store.mjs";
@@ -213,7 +213,7 @@ test("plan apply creates the plan and items in one commit and writes the ids int
   assert.equal(out, ['new plan launch: "Launch the demo"', 'new task reader-csv: "Read CSV"', 'new task report-page: "Add the report page"', 'new question vendor: "Which vendor?"', "applied in one commit; wrote 3 id(s) into plan.md"].join("\n"));
   const expected = BASE.replace("task: reader-csv", "task: reader-csv = DEMO-0001").replace("task: report-page", "task: report-page = DEMO-0002").replace("question: vendor", "question: vendor = DEMO-0003");
   assert.equal(fs.readFileSync(file, "utf8"), expected);
-  assert.equal(read(env, "items/DEMO-0002.md"), "---\nid: DEMO-0002\nkind: task\ntitle: Add the report page\nstate: open\nplan: launch\nphase: ship\ndepends_on: [DEMO-0001]\npaths: [src/report/]\nexit: page renders\ncreated: " + new Date().toISOString().slice(0, 10) + "\n---\n");
+  assert.equal(read(env, "items/DEMO-0002.md"), "---\nid: DEMO-0002\nkind: task\ntitle: Add the report page\nhandle: report-page\nstate: open\nplan: launch\nphase: ship\ndepends_on: [DEMO-0001]\npaths: [src/report/]\nexit: page renders\ncreated: " + new Date().toISOString().slice(0, 10) + "\n---\n");
   assert.equal(read(env, "plans/launch.md"), `---\nid: launch\nkind: plan\ntitle: Launch the demo\nstate: proposed\nphases: [build, ship]\npriority: 10\nsummary: First release\ncreated: ${new Date().toISOString().slice(0, 10)}\n---\n\nProse here.\n`);
   assert.doesNotMatch(read(env, "plans/launch.md"), /lanekit/);
   assert.deepEqual(JSON.parse(git(env.remote, "show", "main:counters.json")), { DEMO: 3 });
@@ -468,4 +468,92 @@ test("plan show --format md is a document and --json carries the structure", () 
   assert.deepEqual(json.phases[1].items.map((i) => [i.id, i.waitsOn]), [["DEMO-0002", []], ["DEMO-0003", ["sam"]]]);
   assert.equal(lk(env, ["plan", "show", "launch", "--format", "html"]).status, 1);
   assert.equal(lk(env, ["plan", "show", "nope"]).status, 1);
+});
+
+const items = (env) => fs.readdirSync(path.join(storeDir(env), "items")).filter((n) => n.endsWith(".md")).sort();
+
+test("a failed write of the document after the push leaves no duplicates: the mapping is printed and apply again links by handle", () => {
+  const env = setup();
+  const file = doc(env);
+  const project = loadProject(env.proj, env.proj);
+  const store = createStore(project, path.join(env.root, "home-a"));
+  const rename = mock.method(fs, "renameSync", () => {
+    throw new Error("disk full");
+  });
+  let out;
+  try {
+    out = apply({ project, store, values: {}, positionals: [file] });
+  } finally {
+    rename.mock.restore();
+  }
+  assert.equal(out.exit, 1);
+  assert.match(out.text, /applied in one commit, but could not update .*plan\.md: disk full\n {2}reader-csv = DEMO-0001\n {2}report-page = DEMO-0002\n {2}vendor = DEMO-0003\nthe rewritten document is .*plan\.md\.lanekit-tmp/);
+  assert.equal(fs.readFileSync(file, "utf8"), BASE);
+  assert.match(fs.readFileSync(`${file}.lanekit-tmp`, "utf8"), /task: reader-csv = DEMO-0001/);
+  const before = commits(env);
+  assert.equal(items(env).length, 3);
+  const again = lkOk(env, ["plan", "apply", "plan.md"]);
+  assert.equal(again, ["linked reader-csv to DEMO-0001 by its recorded handle", "linked report-page to DEMO-0002 by its recorded handle", "linked vendor to DEMO-0003 by its recorded handle", "no store changes; wrote 3 id(s) into plan.md"].join("\n"));
+  assert.equal(commits(env), before);
+  assert.equal(items(env).length, 3);
+  assert.deepEqual(JSON.parse(git(env.remote, "show", "main:counters.json")), { DEMO: 3 });
+  assert.match(fs.readFileSync(file, "utf8"), /task: report-page = DEMO-0002/);
+  assert.equal(lkOk(env, ["plan", "apply", "plan.md"]), "no changes");
+});
+
+test("a failed write of the temporary document stops apply before anything is pushed", () => {
+  const env = setup();
+  const file = doc(env);
+  fs.mkdirSync(`${file}.lanekit-tmp`);
+  const before = commits(env);
+  const r = lk(env, ["plan", "apply", "plan.md"]);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /cannot write .*plan\.md\.lanekit-tmp, nothing was applied/);
+  assert.equal(commits(env), before);
+  assert.equal(fs.readFileSync(file, "utf8"), BASE);
+  assert.equal(exists(env, "plans/launch.md"), false);
+});
+
+test("the recorded handle is written for new items only and lk check validates it", () => {
+  const { env } = applied();
+  assert.match(read(env, "items/DEMO-0001.md"), /^handle: reader-csv$/m);
+  const dup = lk(env, ["set", "DEMO-0002", "handle=reader-csv"]);
+  assert.equal(dup.status, 1);
+  assert.match(dup.stderr, /handle reader-csv is used twice in plan launch: items\/DEMO-0001\.md, items\/DEMO-0002\.md/);
+  assert.equal(lk(env, ["set", "DEMO-0002", "handle=Not A Slug"]).status, 1);
+});
+
+test("apply keeps a dependency that is not part of the document, lists it as kept, and --drop-dependency removes it", () => {
+  const { env } = applied();
+  const q = lkOk(env, ["ask", "--title", "Is it safe?", "--who", "sam", "--blocks", "DEMO-0002"]);
+  assert.equal(q, "DEMO-0004");
+  assert.match(read(env, "items/DEMO-0002.md"), /^depends_on: \[DEMO-0001, DEMO-0004\]$/m);
+  const before = commits(env);
+  const out = lkOk(env, ["plan", "apply", "plan.md"]);
+  assert.equal(out, "kept: DEMO-0002 depends on DEMO-0004, which is not part of the document; --drop-dependency DEMO-0004 removes it\nno changes");
+  assert.equal(commits(env), before);
+  assert.match(read(env, "items/DEMO-0002.md"), /^depends_on: \[DEMO-0001, DEMO-0004\]$/m);
+  const json = JSON.parse(lkOk(env, ["plan", "apply", "plan.md", "--json"]));
+  assert.deepEqual(json.kept, [{ id: "DEMO-0002", depends_on: "DEMO-0004" }]);
+  assert.match(lkOk(env, ["plan", "apply", "plan.md", "--dry-run"]), /^kept: DEMO-0002 depends on DEMO-0004/m);
+  const dropped = lkOk(env, ["plan", "apply", "plan.md", "--drop-dependency", "DEMO-0004"]);
+  assert.equal(dropped, "DEMO-0002 depends_on: [DEMO-0001, DEMO-0004] -> [DEMO-0001]\napplied in one commit");
+  assert.match(read(env, "items/DEMO-0002.md"), /^depends_on: \[DEMO-0001\]$/m);
+  assert.equal(lkOk(env, ["plan", "apply", "plan.md"]), "no changes");
+});
+
+test("--drop-dependency conflicts with a depends entry and warns when it matches nothing", () => {
+  const { env } = applied();
+  const r = lk(env, ["plan", "apply", "plan.md", "--drop-dependency", "DEMO-0001"]);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /report-page lists DEMO-0001 in depends, and --drop-dependency DEMO-0001 was given/);
+  const w = lkOk(env, ["plan", "apply", "plan.md", "--drop-dependency", "DEMO-0009"]);
+  assert.match(w, /warning: .*--drop-dependency DEMO-0009: no item of the document depends on it outside the document/);
+});
+
+test("a dependency on an item of the document that the document no longer lists is still removed", () => {
+  const { env, file } = applied();
+  fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("depends: [reader-csv]\n", ""));
+  assert.match(lkOk(env, ["plan", "apply", "plan.md"]), /^DEMO-0002 depends_on: \[DEMO-0001\] -> \(none\)/);
+  assert.doesNotMatch(read(env, "items/DEMO-0002.md"), /depends_on/);
 });

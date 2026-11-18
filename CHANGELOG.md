@@ -30,6 +30,12 @@ and command behaviour may change between minor versions.
 
 ### Fixed
 
+- `lk plan apply` no longer loses the allocated ids when writing the document fails: the
+  document is prepared before the push and renamed after it, new items record a `handle`, and
+  applying again links items by that handle instead of creating duplicates.
+- `lk plan apply` no longer removes a dependency that is not part of the plan document (for
+  example a question added with `lk ask --blocks`). It keeps and lists it; `--drop-dependency
+  <id>` removes one on purpose.
 - `lk status` no longer lists resolved items under "(no plan)".
 - A file in the gaps directory is a gap only when its name matches `<prefix>-<number>.md`.
 - `gaps` in `lanekit.json` rejects unknown keys, like the other blocks.

@@ -151,6 +151,7 @@ byte for byte. A malformed line is an error with file and line number.
 | `kind` | all | `task`, `question` or `plan` |
 | `title` | all | required, non-empty |
 | `state` | all | see 2.3 |
+| `handle` | task, question | optional lowercase slug; written by `lk plan apply` on items it creates, unique within a plan (11.4) |
 | `plan` | task, question | optional; must name an existing plan |
 | `phase` | task, question | optional string; if the plan lists `phases`, must be one of them |
 | `phases` | plan | optional list of phase keys, in order |
@@ -759,12 +760,25 @@ Exit code 1 when there is an error, else 0. The JSON is `{ ok, errors, warnings 
 
 ### 11.4 Apply
 
-`lk plan apply <file> [--dry-run]` checks, then changes the store in one commit.
+`lk plan apply <file> [--dry-run] [--drop-dependency <id>]...` checks, then changes the store in one commit.
 
 - **Identity.** An entry with an id is matched to that item. An entry without one is new:
   ids are allocated from `counters.json` in document order, bumped in the same commit.
-  After the push the document is rewritten: each new header line gets ` = <id>` appended and
-  no other byte of the file changes.
+  A new item records its stanza handle in `handle`. An entry without an id whose handle
+  equals the `handle` of an item of the same plan and kind is that item (no duplicate is
+  created; the output says `linked <handle> to <id> by its recorded handle`). The document is
+  rewritten so that each such header line gets ` = <id>` appended and no other byte changes.
+  The rewritten text is first written to `<file>.lanekit-tmp` inside the store write, so a
+  failure there changes nothing. After the push it is renamed over the document. If the
+  rename fails, apply exits 1, prints `<handle> = <id>` for every new item and the path of the
+  rewritten document, and applying again links the items by handle.
+- **Dependencies outside the document.** For an existing item, the ids in `depends_on` that
+  are not the id of an entry of the document and that `depends` does not list are kept, and
+  printed as `kept: <id> depends on <dep>, which is not part of the document`. This protects
+  questions added with `lk ask --blocks`. `--drop-dependency <id>` (repeatable) removes that
+  id from the items that carry it; it is an error when an entry lists the id in `depends`,
+  and a warning when no item carries it. A dependency on an entry of the document that the
+  entry no longer lists is removed, as before. JSON gains `relinked` and `kept`.
 - **Plan.** A new plan has state `proposed` and `created` today. The plan's `title`,
   `summary`, `priority`, `phases`, `exit`, `internal` and body follow the document; its other
   keys (state, `depends_on`, ...) are untouched.

@@ -13,6 +13,7 @@ const COMMON = ["id", "kind", "title", "state", "waits_on", "created", "depends_
 const KEYS = {
   task: [
     ...COMMON,
+    "handle",
     "plan",
     "phase",
     "lane",
@@ -27,13 +28,14 @@ const KEYS = {
     "landed_at",
     "stacked_on",
   ],
-  question: [...COMMON, "plan", "phase", "answered_at"],
+  question: [...COMMON, "handle", "plan", "phase", "answered_at"],
   plan: [...COMMON, "phases", "exit", "priority"],
 };
 export const ORDER = [
   "id",
   "kind",
   "title",
+  "handle",
   "state",
   "plan",
   "phase",
@@ -243,6 +245,7 @@ export function findDefects(state) {
       at(`id ${stem} does not match ${prefix}-NNNN`);
     }
     if (Object.hasOwn(fm, "title") && (typeof fm.title !== "string" || fm.title === "")) at("title is empty");
+    if (fm.handle !== undefined && !SLUG.test(String(fm.handle))) at(`handle ${fm.handle} is not a lowercase slug`);
     if (kind && Object.hasOwn(fm, "state") && !STATES[kind].includes(fm.state)) {
       at(`state ${fm.state} is not valid for ${kind}`);
     }
@@ -283,6 +286,15 @@ export function findDefects(state) {
   }
   for (const [id, files] of seen) {
     if (files.length > 1) add(files, `duplicate id ${id}: ${files.join(", ")}`);
+  }
+  const handles = new Map();
+  for (const rec of state.records) {
+    if (rec.fm.handle === undefined || rec.fm.plan === undefined) continue;
+    const at = `${rec.fm.plan}/${rec.fm.handle}`;
+    handles.set(at, [...(handles.get(at) ?? []), rec.file]);
+  }
+  for (const [at, files] of handles) {
+    if (files.length > 1) add(files, `handle ${at.split("/")[1]} is used twice in plan ${at.split("/")[0]}: ${files.join(", ")}`);
   }
   for (const cycle of findCycles(state)) {
     add(cycle.slice(0, -1).map((id) => state.byId.get(id).file), `dependency cycle: ${cycle.join(" -> ")}`);

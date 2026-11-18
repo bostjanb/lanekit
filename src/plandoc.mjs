@@ -117,13 +117,26 @@ function reaches(from, to, deps) {
   return false;
 }
 
-export function planDoc(state, doc) {
+function relink(state, key, entries) {
+  const named = new Set(entries.map((e) => e.id).filter(Boolean));
+  const byHandle = new Map();
+  for (const r of state.records) {
+    if (r.dir === "items" && r.fm.plan === key && r.fm.handle !== undefined && !named.has(r.stem)) byHandle.set(`${r.fm.kind}/${r.fm.handle}`, r.stem);
+  }
+  return entries.map((e) => {
+    const id = e.id === null ? byHandle.get(`${e.kind}/${e.handle}`) : undefined;
+    return id === undefined ? e : { ...e, id, relinked: true };
+  });
+}
+
+export function planDoc(state, doc, { dropDependencies = [] } = {}) {
   const issues = [];
   const warnings = [];
   const err = (line, msg) => issues.push(`${doc.file}:${line}: ${msg}`);
   const warn = (line, msg) => warnings.push(`${doc.file}:${line}: ${msg}`);
-  const { fm, entries } = doc;
+  const { fm } = doc;
   const key = fm.key;
+  const entries = relink(state, key, doc.entries);
   const prefix = state.config.idPrefix;
   const idRe = new RegExp(`^${prefix}-\\d{4,}$`);
   const phases = asList(fm.phases);
@@ -151,6 +164,10 @@ export function planDoc(state, doc) {
 
   const deps = new Map();
   const wanted = new Map();
+  const kept = [];
+  const inDocument = new Set(idOf.values());
+  const dropping = new Set(dropDependencies);
+  const dropped = new Set();
   for (const e of entries) {
     const f = (n) => e.fields[n]?.value;
     const at = (n) => e.fields[n]?.line ?? e.line;
@@ -161,12 +178,21 @@ export function planDoc(state, doc) {
       else warn(e.line, `task ${e.handle} has no exit`);
     }
     if (f("phase") !== undefined && phases.length && !phases.includes(f("phase"))) err(at("phase"), `phase ${f("phase")} is not in phases of plan ${key}`);
-    const dependsOn = (f("depends") ?? []).map((t) => {
+    const listed = (f("depends") ?? []).map((t) => {
       if (idOf.has(t)) return idOf.get(t);
       if (state.byId.has(t) || state.gaps.has(t)) return t;
       err(at("depends"), `unknown dependency ${t}: not a handle of this plan, nor an item or gap id`);
       return t;
     });
+    for (const d of listed) if (dropping.has(d)) err(at("depends"), `${e.handle} lists ${d} in depends, and --drop-dependency ${d} was given`);
+    const outside = stored ? asList(stored.fm.depends_on).filter((d) => !inDocument.has(d) && !listed.includes(d)) : [];
+    for (const d of outside) {
+      if (dropping.has(d)) dropped.add(d);
+      else kept.push({ id: stored.stem, depends_on: d });
+    }
+    const merged = [...new Set([...listed, ...outside.filter((d) => !dropping.has(d))])];
+    const old = asList(stored?.fm.depends_on);
+    const dependsOn = merged.length === old.length && merged.every((d) => old.includes(d)) ? old : merged;
     if (state.config.gaps) {
       for (const g of f("closes") ?? []) {
         const status = state.gaps.get(g);
@@ -202,10 +228,11 @@ export function planDoc(state, doc) {
       if (!reaches(ia, ib, deps) && !reaches(ib, ia, deps)) warn(b.line, `tasks ${a.handle} and ${b.handle} have overlapping paths and no dependency between them, so they cannot run in parallel`);
     }
   }
+  for (const d of dropping) if (!dropped.has(d)) warn(1, `--drop-dependency ${d}: no item of the document depends on it outside the document`);
   const removed = state.records
     .filter((r) => r.dir === "items" && r.fm.plan === key && !given.has(r.stem) && r.fm.state !== "dropped")
     .map((r) => ({ id: r.stem, title: r.fm.title, state: r.fm.state, kind: r.fm.kind }));
-  const result = { issues, warnings, changes: [], assigned: [], removed, writes: {}, message: "" };
+  const result = { issues, warnings, changes: [], assigned: [], relinked: [], kept, removed, writes: {}, message: "" };
   if (issues.length) return result;
 
   const records = [];
@@ -235,13 +262,17 @@ export function planDoc(state, doc) {
     const want = wanted.get(e.handle);
     const id = idOf.get(e.handle);
     if (e.id === null) {
-      records.push({ file: `items/${id}.md`, stem: id, dir: "items", fm: orderedFm({ id, kind: e.kind, state: "open", ...want, created }), body: "" });
+      records.push({ file: `items/${id}.md`, stem: id, dir: "items", fm: orderedFm({ id, kind: e.kind, state: "open", ...want, handle: e.handle, created }), body: "" });
       result.changes.push({ new: e.kind, id: null, handle: e.handle, title: want.title });
       result.assigned.push({ line: e.line, handle: e.handle, id });
       owner.set(`items/${id}.md`, e);
       continue;
     }
     const rec = state.byId.get(e.id);
+    if (e.relinked) {
+      result.changes.push({ relinked: id, handle: e.handle });
+      result.relinked.push({ line: e.line, handle: e.handle, id });
+    }
     const change = {};
     for (const k of OWNED) {
       if (!same(rec.fm[k], want[k])) {
