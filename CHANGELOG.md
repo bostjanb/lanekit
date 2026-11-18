@@ -43,6 +43,15 @@ and command behaviour may change between minor versions.
   refuse it without `--force`. Used by `lk show --json`, the dashboard Now rows and the team
   report. See SPEC 13.1.
 
+- `lk brief <id> [--budget <chars>] [--format md|json]`: one document for one task, or for
+  reviewing it, within a character budget. `lk agent-guide`: the short guide for an agent
+  working in a lane, from `docs/agent-guide.md`. Project key `agent.rules`. See SPEC 13.2.
+
+- Lanes and hosts in the dashboard and the team report: per actor and per machine the current
+  item or idle time, landings in 7 and 14 days, median claim-to-review and claim-to-landed
+  times and the share of landed weight, with `no history yet` below three landed tasks. New
+  stamp `review_at`. See SPEC 9.6.
+
 ### Fixed
 
 - `lk plan apply` no longer loses the allocated ids when writing the document fails: the

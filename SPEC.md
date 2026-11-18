@@ -31,6 +31,9 @@ src/gaps.mjs          gap files: parse, validate, query, trend (see 12)
 src/eligibility.mjs   which items a lane may take
 src/progress.mjs      weights, progress, forecast, bars
 src/report.mjs        team and client reports
+src/tiers.mjs         roles, tiers, efforts, model selection (see 13)
+src/result.mjs        the structured result (see 13.1)
+src/brief.mjs         the brief (see 13.2)
 src/portfolio.mjs     cross-project reading and the runner's yield decision
 src/runner.mjs        the unattended runner
 test/*.test.mjs
@@ -621,7 +624,11 @@ fits the terminal width and truncates titles with `…`. Sections:
   days: A opened, C closed` when the trend is known (12.5); then the blocking gaps, `<id>
   <first sentence>`, the first 5 and `and N more blocking`. With no open gaps: `no open
   gaps`;
-- **Next up**: the first 3 eligible tasks.
+- **Next up**: the first 3 eligible tasks, each with its `tier` when set and, when `run` is
+  configured and the runner has no model for it, `not startable by the runner: no model
+  for tier <t>` (8.1);
+- **Lanes and hosts** (last): per machine, then per actor `<machine>:<lane>`, computed from
+  `claimed_by`, `claimed_at`, `review_at` and `landed_at`; see 9.6.
 
 JSON output keeps the keys `project`, `paused`, `landAhead`, `runs`, `lane`, `plans`,
 `inbox` and adds `working`, `overall`, `velocity`, `needsYou`, `waitingOnOthers`
@@ -637,7 +644,7 @@ days ago) sets the "delivered" window by `landed_at`. Per plan: summary, percent
 delivered since the date, in progress, next (3), forecast, waiting by who.
 
 - `team` (default): item ids, actors, blockers, stale claims (24 hours) and stale reviews
-  (48 hours) under "Needs attention". Each delivered item with a result also shows its
+  (48 hours) under "Needs attention", and the Lanes and hosts table (9.6). Each delivered item with a result also shows its
   `built` entries and the sum of its `checks`.
 - `client`: no ids, no lane, machine or actor names, no stamps, no paths, nothing from results. It uses `summary`
   and falls back to the title. Internal plans and internal items are left out of the lists,
@@ -653,6 +660,26 @@ delivered since the date, in progress, next (3), forecast, waiting by who.
   no ids and no paths, in Markdown, HTML and JSON alike. The JSON holds `gaps`.
 
 A footer states how the forecast is computed.
+
+### 9.6 Lanes and hosts
+
+For each actor (a `claimed_by` value; the machine is the part before the first `:`) and, summed,
+for each machine:
+
+- the current item and its age since `claimed_at`, or `idle since <UTC date time>` when the
+  actor holds no `claimed` task (the time of its latest `review_at` or `landed_at`; plain
+  `idle` when it has none; a task in `review` is not a claim);
+- the tasks landed in the last 7 and 14 days (`landed_at`);
+- the median time from `claimed_at` to `review_at` and from `claimed_at` to `landed_at`;
+- the share of the landed weight (9.1) of the last 14 days.
+
+An actor or machine with fewer than three landed tasks with a `landed_at` shows `no history
+yet` instead of the counts, medians and share, and a median with fewer than three samples
+of its own is `n/a`. A machine's figures pool the tasks of its lanes. The dashboard prints
+the section last; the team report has a table `Machine or lane | Now | History` in Markdown
+and a list in HTML; JSON holds `lanesAndHosts: { machines: [{ machine, working, history,
+landed7, landed14, claimToReview, claimToLanded, share, actors: [...] }] }`, durations in
+milliseconds. The client report has none. No per-task progress percentage is shown anywhere.
 
 ## 10. Portfolio and priority
 
@@ -996,4 +1023,54 @@ refuse an item with `result_red` (exit 2, `DEMO-0001 has a red result (failing c
 Readers: the dashboard **Now** row of a `review` task shows `red`, the number of open
 questions and `unverified` when the `unverified` section is not empty; the team report adds
 `built` and `checks` to each delivered item; the client report shows nothing from results.
+
+### 13.2 `lk brief`
+
+`lk brief <id> [--budget <chars>] [--format md|json]` is a read command (it works with
+`--offline`) that prints one document for one task. The id must be a task. Sections, in this
+order; an empty section is left out:
+
+1. **Task**: `# <id>: <title>`, the state, lane, priority and estimate, `Exit criterion:`,
+   the stamp fields (`role`, `tier`, `effort`, or the legacy stamp), `Paths:` and the item
+   body without its `## Runs` and `## Result` sections.
+2. **Where to start** (`Where to look` for a `review` task). `Cut from: origin/<landBranch>`
+   (`integrationBranch` when no `landBranch`), or `origin/review/<base>` when the task is
+   stacked; an open task whose open dependencies are all in review also names the stacked
+   base. A review task shows `origin/review/<id>` and the last recorded commit range.
+3. **Result of the builder**, only for a `review` task: the stored result (13.1) with the
+   `attack` entries first, then `unverified`, `built`, `checks` (failing ones marked `red`),
+   `proven`, `questions` with their current state, `gaps`. Without a structured result:
+   `No structured result. Run line: <result=...>`.
+4. **Plan context**: plan id, title, `summary`, `exit`; the task's phase and its position;
+   the other tasks of that phase (not dropped, at most 15).
+5. **Plan text for this task**: the sections of the plan body whose heading mentions the
+   task's `handle`, its id or its phase (a whole word, ignoring case). A section runs to the
+   next heading of the same or a higher level. Never the whole body.
+6. **Dependencies**: each `depends_on` task with its state and its recorded result line: its
+   first three `built` entries, else the `result=` of its last run record, else `no result
+   recorded`. A gap id shows its status.
+7. **Waiting on this task**: the items that depend on it.
+8. **Questions**: the questions in `depends_on`; an open one with its `waits_on`, an answered
+   one with its answer.
+9. **Gaps**, when `gaps` is configured: the gaps the task `closes`, then the open gaps whose
+   `surface` overlaps the task's `paths` (12.4): `<id> [<severity>] <first sentence>` and the
+   `Safe to do anyway` line. A task without `paths` overlaps no gap.
+10. **Rules for agents**: the content of the file `agent.rules` (1.3), verbatim. A configured
+    file that cannot be read is an error.
+
+`--budget` (default 8000) is the most characters the document should have. Over it, whole
+sections are dropped in this order until it fits: Plan text, Waiting on this task, Gaps,
+Plan context, Dependencies, Questions. The task, the start section, the builder's result and
+the rules are never dropped; if they alone exceed the budget the last line says so. When
+something was dropped the last line is `Dropped to fit <budget> characters: <sections>. To
+see them: lk brief <id> --budget <n>`. `--format json` and `--json` print `{ id, state,
+review, budget, chars, task, sections: [{ key, title, text }], dropped, text }`.
+
+### 13.3 `lk agent-guide`
+
+`lk agent-guide [--format md]` needs no project. It prints `lanekit <version> agent guide`, a
+blank line and the file `docs/agent-guide.md` verbatim (at most 70 lines): the loop, the
+result file, what to do when stuck and what never to do. The test suite checks that every
+command and flag the guide names exists. A project refers to the command instead of
+copying the text. JSON: `{ version, text }`.
 

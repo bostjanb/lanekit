@@ -369,6 +369,13 @@ This table is generated from the `meta` block of each command.
 | `lk start [<id>] [--stacked] [--tier <t>]` | Inside a lane: claim a task and reset the lane branch |
 | `lk land [--no-item] [--to <branch>] [--force]` | Inside a lane: rebase, gate, push, mark the task landed |
 
+**Agents**
+
+| Command | What it does |
+| --- | --- |
+| `lk brief <id> [--budget <chars>] [--format md\|json]` | One document with everything needed to do one task, or to review it |
+| `lk agent-guide [--format md]` | Print the guide for an agent working in a lane |
+
 **Unattended runner**
 
 | Command | What it does |
