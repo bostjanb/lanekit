@@ -3,6 +3,7 @@ import { eligibleTasks } from "../eligibility.mjs";
 import { gitTry } from "../git.mjs";
 import { gapSummary } from "../gaps.mjs";
 import { holders } from "../hygiene.mjs";
+import { hostsLines, lanesAndHosts } from "../hosts.mjs";
 import { readJournal, runFiles } from "../journal.mjs";
 import { bar, calloutText, comparePlans, fmt, forecastText, isLive, overall, percentText, planProgress, roughNote } from "../progress.mjs";
 import { ago, colourWanted, fit, pad, paintBar, plural, styler, widthOf } from "../term.mjs";
@@ -87,6 +88,7 @@ export function dashboardModel(ctx, now = new Date()) {
     waitingOnOthers: othersWaiting(state, machine.user),
     gaps: project.gaps ? gapSummary(project, now) : null,
     nextUp: next,
+    lanesAndHosts: lanesAndHosts(state, now),
     user: machine.user,
   };
 }
@@ -191,7 +193,16 @@ export function renderDashboard(m, { width = 100, color = false } = {}) {
 
   heading("Next up");
   if (!m.nextUp.length) dimLine("no eligible tasks");
+  const hosts = hostsLines(m.lanesAndHosts, { ago });
   columns(out, m.nextUp.map((t) => [t.title, [t.id, t.tier, t.noModel ? `not startable by the runner: ${t.noModel}` : null].filter(Boolean).join("  ")]), width, s);
+  if (hosts.length) {
+    heading("Lanes and hosts");
+    const w = Math.min(20, Math.max(...hosts.flatMap((h) => [[...h.machine].length, ...h.actors.map((a) => [...a.actor].length + 2)])));
+    for (const h of hosts) {
+      out.push(fit(`${pad(h.machine, w)}  ${h.summary}`, width));
+      for (const a of h.actors) dimLine(`  ${pad(a.actor, w - 2)}  ${a.now}  ${a.stat}`);
+    }
+  }
   return out.join("\n");
 }
 
@@ -224,6 +235,7 @@ export function run(ctx) {
       waitingOnOthers: m.waitingOnOthers,
       gaps: m.gaps,
       nextUp: m.nextUp,
+      lanesAndHosts: m.lanesAndHosts,
     },
   };
 }

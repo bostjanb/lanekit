@@ -61,4 +61,9 @@ const SNAPSHOT = [
   "Next up",
   "task 6                                                                                     DEMO-0006",
   "task 11                                                                                    DEMO-0011",
+  "",
+  "Lanes and hosts",
+  "srv      2 working  no history yet",
+  "  srv:a  DEMO-0004 3h  no history yet",
+  "  srv:b  DEMO-0005 30h  no history yet",
 ].join("\n");

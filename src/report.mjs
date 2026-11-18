@@ -3,6 +3,7 @@ import { gapSummary } from "./gaps.mjs";
 import { holders, staleReviews } from "./hygiene.mjs";
 import { bar, calloutText, comparePlans, overall, planProgress, roughNote } from "./progress.mjs";
 import { checkTotals, readStored } from "./result.mjs";
+import { hostsLines, lanesAndHosts } from "./hosts.mjs";
 import { ago } from "./term.mjs";
 
 const DAY = 86400000;
@@ -75,6 +76,7 @@ export function reportModel(state, { audience = "team", since, planKey, now = ne
     model.gaps = { open: gaps.open, bySeverity: gaps.bySeverity, blocking, ...(client ? {} : { notReverified: gaps.notReverified, trend: gaps.trend }) };
   }
   if (!client) {
+    model.lanesAndHosts = lanesAndHosts(state, now);
     model.stale = holders(state, now).filter((h) => h.stale).map((h) => `${h.id} (${h.actor}, ${ago(h.ageMs)})`);
     model.staleReviews = staleReviews(state, now).map((h) => `${h.id} (${h.actor}, ${ago(h.ageMs)})`);
   }
@@ -127,6 +129,13 @@ export function renderMarkdown(m, project) {
     }
     if (g.blocking.length) out.push("", "**Blocking**", "", ...g.blocking.map((b) => `- ${gapLine(b)}`));
   }
+  if (!client) {
+    out.push("", "## Lanes and hosts", "", "| Machine or lane | Now | History |", "| --- | --- | --- |");
+    for (const h of hostsLines(m.lanesAndHosts, { ago })) {
+      out.push(`| **${h.machine}** | ${h.summary.split("  ")[0]} | ${h.summary.split("  ").slice(1).join("  ")} |`);
+      for (const a of h.actors) out.push(`| ${a.actor} | ${a.now} | ${a.stat} |`);
+    }
+  }
   if (!client && (m.stale.length || m.staleReviews.length)) {
     out.push("", "## Needs attention", "");
     for (const s of m.stale) out.push(`- Claim older than 24h: ${s}`);
@@ -166,11 +175,12 @@ export function renderHtml(m, project) {
   const gaps = m.gaps
     ? `<section><h2>Gaps</h2><p>${esc(client ? `${m.gaps.open} open: ${Object.entries(m.gaps.bySeverity).filter(([, n]) => n > 0).map(([sev, n]) => `${n} ${sev}`).join(", ") || "none"}.` : Object.entries(m.gaps.bySeverity).map(([sev, n]) => `${n} ${sev}`).join(", ") + (gapFacts(m.gaps) ? `. ${gapFacts(m.gaps)}` : "") + ".")}</p>${list("Blocking", m.gaps.blocking, gapLine)}</section>`
     : "";
+  const hosts = client ? "" : `<section><h2>Lanes and hosts</h2><ul>${hostsLines(m.lanesAndHosts, { ago }).map((h) => `<li>${esc(h.machine)}: ${esc(h.summary)}<ul>${h.actors.map((a) => `<li>${esc(a.actor)}: ${esc(a.now)}; ${esc(a.stat)}</li>`).join("")}</ul></li>`).join("")}</ul></section>`;
   const attention = !client && (m.stale.length || m.staleReviews.length) ? `<section><h2>Needs attention</h2><ul>${[...m.stale.map((s) => `Claim older than 24h: ${s}`), ...m.staleReviews.map((s) => `Review older than 48h: ${s}`)].map((s) => `<li>${esc(s)}</li>`).join("")}</ul></section>` : "";
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(project)} progress report</title><style>${STYLE}</style></head>
 <body><main><header><h1>${esc(project)}</h1><p class="meta">Progress report generated ${esc(m.generated)}. Changes since ${esc(m.since)}.</p></header>
 <section><h2>Overall</h2>${cssBar(m.overall)}<p><span class="pct">${esc(pct(m.overall))}</span> <span class="meta">${esc(counts(m.overall))}. Forecast: ${esc(m.overallForecast)}</span></p>${m.rough ? `<p class="note">${esc(m.rough)}</p>` : ""}</section>
-${sections}${gaps}${attention}<footer>${esc(m.sentence)}</footer></main></body></html>
+${sections}${gaps}${hosts}${attention}<footer>${esc(m.sentence)}</footer></main></body></html>
 `;
 }
