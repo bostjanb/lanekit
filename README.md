@@ -196,11 +196,19 @@ overall  ██████████▓▓▓▓▓░░░░░   50%  ETA
 Needs you (1)
 Which vendor do we pick for the audit?                                           DEMO-0011  blocks 1
 
+Waiting on others
+  client  1 item, blocks 2
+
+Gaps
+4 open: 1 blocking, 2 deferred, 1 watch  ·  1 not re-verified
+last 14 days: 2 opened, 1 closed
+  GAP-0003  The summary table rounds half values down.
+
 Next up
 no eligible tasks
 ```
 
-`█` is landed work, `▓` is work in flight and `░` is the rest. Times in "Now" show how long the task has been held; a `stale?` mark appears after 24 hours.
+`█` is landed work, `▓` is work in flight and `░` is the rest. Times in "Now" show how long the task has been held; a `stale?` mark appears after 24 hours. "Waiting on others" groups open questions and needs-input tasks that wait on someone other than you, with the number of items they block. "Gaps" appears when the project has a gap register.
 
 `lk status`:
 
@@ -304,6 +312,21 @@ This table is generated from the `meta` block of each command.
 | `lk set <id> <key>=<value>...` | Edit frontmatter keys; an empty value removes the key |
 | `lk check` | Validate the whole store; warn about stale claims and reviews |
 
+**Plans and gaps**
+
+| Command | What it does |
+| --- | --- |
+| `lk plan check <file>` | Validate a plan document against the store without writing |
+| `lk plan apply <file> [--dry-run]` | Create or update the plan and its items from a plan document in one commit |
+| `lk plan show <key> [--format md]` | A plan with live state: per phase a bar, percent, forecast and each item |
+| `lk plan export <key> [--out <file>]` | Write a plan document from a plan in the store |
+| `lk gap new --sev <s> --surface a,b --title <text> [--safe <text>] [--closed-by <text>]` | Allocate a gap id in the store and write the gap file in the working tree |
+| `lk gap list [<path>...] [--sev <s>] [--all]` | Open gaps whose surface overlaps the paths, most severe first |
+| `lk gap show <id>` | Print a gap file, open or closed |
+| `lk gap close <id> [--note <text>]` | Move an open gap to closed/, stamp closed, record what proved it |
+| `lk gap verify <id>` | Set verified to today: you confirmed the gap against the code |
+| `lk gap check` | Validate every gap file of the project register |
+
 **Finding and doing work**
 
 | Command | What it does |
@@ -392,7 +415,144 @@ Keys: `id`, `kind`, `title`, `state`, `plan`, `phase`, `phases` (plans), `depend
 
 An id is resolved when its task is `landed`, its question `answered`, its plan `done`, or its gap closed. `dropped` is not resolved.
 
-A *gap* is an optional notion: a known problem tracked as a file in the project repo, `<gaps.dir>/<id>.md` (open) or `<gaps.dir>/closed/<id>.md` (closed). lanekit only reads their ids, so tasks can depend on them.
+A *gap* is a known shortcoming recorded as a file in the project repo. Tasks can depend on a gap id or list it in `closes`. See Gaps below.
+
+## Plans
+
+A plan is a Markdown file you write anywhere, usually in the project repo. The front matter holds the plan. One fenced block with the info string `lanekit` holds its work breakdown: the tasks and questions, each with a local handle. `lk plan apply` turns the file into a plan and items in the store, in one commit.
+
+````
+---
+key: launch
+title: Launch the demo
+summary: First release
+priority: 10
+phases: [build, ship]
+---
+
+Free prose here. The store keeps it as the plan body.
+
+```lanekit
+task: reader-csv
+title: Read CSV
+phase: build
+paths: [src/reader/]
+exit: the reader tests pass
+
+task: report-page
+title: Add the report page
+phase: ship
+depends: [reader-csv]
+paths: [src/report/]
+exit: the page renders
+
+question: vendor
+title: Which vendor do we pick?
+phase: ship
+waits_on: sam
+```
+````
+
+Each stanza is a block of `key: value` lines, separated from the next by a blank line. It starts with `task:` or `question:` and a handle. Values use the same grammar as item files: a bare scalar, a quoted string or an inline list. `depends` names handles of this plan or existing item ids.
+
+Check the file against the store. Nothing is written:
+
+```
+$ lk plan check plan.md
+ok: 3 entries, 0 warning(s)
+```
+
+Apply it. `--dry-run` prints the same list and writes nothing:
+
+```
+$ lk plan apply plan.md
+new plan launch: "Launch the demo"
+new task reader-csv: "Read CSV"
+new task report-page: "Add the report page"
+new question vendor: "Which vendor do we pick?"
+applied in one commit; wrote 3 id(s) into plan.md
+```
+
+The first apply allocates an id for every handle and writes it back into the file, so the file stays the single source. Only the header lines change:
+
+```
+task: reader-csv = DEMO-0001
+task: report-page = DEMO-0002
+question: vendor = DEMO-0003
+```
+
+Edit the file and apply again. The document wins for the fields it holds, and each change is printed. State, claims and landing times belong to the workflow and are never touched. A new handle gets a new id. An item you delete from the file is reported, not deleted:
+
+```
+$ lk plan apply plan.md
+DEMO-0001 title: "Read CSV" -> "Read CSVs"
+removed from the plan: DEMO-0003 "Which vendor do we pick?" (open); to drop it run: lk set DEMO-0003 state=dropped
+applied in one commit
+```
+
+Applying a file that has not changed prints `no changes` and makes no commit. `lk plan show launch` prints the plan with live state, and `--format md` prints a document you can paste into a status update:
+
+```
+$ lk plan show launch
+plan launch [proposed] Launch the demo  ▓▓▓▓▓░░░░░ 0%  no forecast yet
+  build  ▓▓▓▓▓▓▓▓▓▓ 0%  no forecast yet
+    DEMO-0001 claimed (laptop:a)  Read CSVs
+  ship  ░░░░░░░░░░ 0%  no forecast yet
+    DEMO-0002 open  Add the report page  waits on DEMO-0001
+    DEMO-0003 open  Which vendor do we pick?  waits on sam
+```
+
+A plan that was made with `lk new` can move to this format. `lk plan export launch --out plan.md` writes the document, with handles such as `task-1`, and applying it is a no-op. SPEC.md has the exact grammar and every check.
+
+## Gaps
+
+A gap is a known shortcoming recorded next to the code it concerns. Gaps live in the project repo, not in the store, one file per gap: `<gaps.dir>/<id>.md` while open and `<gaps.dir>/closed/<id>.md` once closed. Turn them on in `lanekit.json`:
+
+```json
+{ "gaps": { "dir": "docs/gaps", "prefix": "GAP" } }
+```
+
+A gap file:
+
+```
+---
+id: GAP-0001
+sev: deferred
+surface: [src/parser/]
+verified: 2026-11-18
+---
+
+## Gap
+
+The parser skips rows that have a trailing comma.
+
+## Safe to do anyway
+
+Read files without trailing commas.
+
+## Closed by
+
+A parser test with a trailing comma passes.
+```
+
+`sev` is `blocking`, `deferred` or `watch` (configurable; the first is the most severe). `surface` lists the paths or directories the gap concerns. `verified` is the date you last confirmed the gap against the code. The three sections are short summaries; an optional `## Detail` section at the end holds anything else.
+
+The commands work inside the project repo. They change the working tree and never commit: the gap file belongs to the change you are making. `lk gap new` is the exception that talks to the store, because it must hand out an id that no other lane or machine gets:
+
+```
+$ lk gap new --sev deferred --surface src/parser/ --title "The parser skips rows that have a trailing comma." --safe "Read files without trailing commas." --closed-by "A parser test with a trailing comma passes."
+docs/gaps/GAP-0001.md
+GAP-0001 created; lk does not commit it: add it to the change it belongs to
+$ lk gap list src/parser/read.js
+GAP-0001  deferred  The parser skips rows that have a trailing comma.
+  safe: Read files without trailing commas.
+$ lk gap check
+ok: 1 open and 0 closed gaps, 0 warning(s)
+```
+
+When the work is done, `lk gap close GAP-0001 --note "tests/parser.test.js reads a row with a trailing comma."` moves the file to `closed/`, adds `closed: <date>` and a `## What proved it` section. `lk gap verify GAP-0001` sets `verified` to today.
+
+The dashboard shows a Gaps section: open gaps by severity, the blocking ones by name, how many were not re-verified, and how many were opened and closed in the last 14 days. The trend comes from the git history of the gaps directory, so it is left out when no history is available. `lk report` adds the gap counts and blocking gaps, `lk portfolio` the number of blocking gaps per project, and `lk check` warns when a landed task `closes` a gap that is still open. `lk done --landed`, `lk land` and `lk accept` remind you of every gap the task closes that is still open. A project without a `gaps` block sees none of this.
 
 ## Configuration
 
@@ -421,7 +581,7 @@ This file sits in the project repo. lanekit finds it by walking up from the work
 | `idPrefix` | Required. Uppercase letters and digits. Ids are `<idPrefix>-<number>`. |
 | `store.remote` | Required. Git URL or path of the store. |
 | `store.branch` | Store branch. Default `main`. |
-| `gaps` | Optional. `dir` and `prefix` of the gap files. |
+| `gaps` | Optional. `dir` and `prefix` of the gap files, and optionally `severities`, `blocking`, `limits`, `staleDays` and `tags`. See Gaps and SPEC.md 12. |
 | `integrationBranch` | The branch that `landBranch` is merged into. Default for `landBranch`. |
 | `landBranch` | The branch all landing goes through. Default `integrationBranch`. `lk start` cuts lanes from it; `lk land` and `lk accept` push to it. When it differs from `integrationBranch`, nothing in lanekit pushes to `integrationBranch`. Bare `lk` shows how far `landBranch` is ahead. |
 | `lane.setup` | Commands that `lk lane create` runs in the new clone. |

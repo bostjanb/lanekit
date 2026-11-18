@@ -1,6 +1,6 @@
 # lanekit specification
 
-This file specifies the behaviour of lanekit 0.3. It is organised by topic. The README
+This file specifies the behaviour of lanekit 0.4. It is organised by topic. The README
 explains the ideas and shows how to use them; this file states the rules. The history of
 how the rules arrived is in `CHANGELOG.md`.
 
@@ -26,6 +26,8 @@ src/frontmatter.mjs   parse and serialise the restricted frontmatter
 src/git.mjs           thin wrappers over `git` (execFile, never a shell string)
 src/store.mjs         store checkout, sync, commit-and-push with retry
 src/items.mjs         load, validate, graph helpers
+src/plandoc.mjs       plan documents: parse, check, apply, export (see 11)
+src/gaps.mjs          gap files: parse, validate, query, trend (see 12)
 src/eligibility.mjs   which items a lane may take
 src/progress.mjs      weights, progress, forecast, bars
 src/report.mjs        team and client reports
@@ -56,10 +58,11 @@ the layout and `counters.json` in an empty remote and refuses if `items/` exists
 
 ### 1.2 Gaps
 
-When `gaps` is configured, gaps live in the project repo, not the store.
-`<gaps.dir>/<id>.md` is an open gap and `<gaps.dir>/closed/<id>.md` a closed one, for files
-named `<gaps.prefix>-*.md`. lanekit only reads the file names. `lk id <PREFIX>` allocates
-gap ids from `counters.json`.
+When `gaps` is configured, gaps live in the project repo, not in the store:
+`<gaps.dir>/<id>.md` is an open gap and `<gaps.dir>/closed/<id>.md` a closed one, for ids
+matching `^<gaps.prefix>-\d+$`. Their format and commands are in section 12. Item ids that
+other items name (`depends_on`) resolve against the file names. `lk id <PREFIX>` and
+`lk gap new` allocate gap ids from `counters.json`.
 
 ### 1.3 Project file `lanekit.json`
 
@@ -73,7 +76,7 @@ is an error naming the key.
 | `idPrefix` | required; uppercase letters and digits, starting with a letter |
 | `store.remote` | required; a git URL or a path |
 | `store.branch` | optional; default `main` |
-| `gaps` | optional; `{ "dir", "prefix" }`, both required when present |
+| `gaps` | optional; `dir` and `prefix` are required when present; `severities`, `blocking`, `limits`, `staleDays`, `tags` are optional (see 12.1) |
 | `integrationBranch` | optional string |
 | `landBranch` | optional string; default `integrationBranch` |
 | `lane.setup` | optional list of commands run by `lk lane create` |
@@ -156,7 +159,7 @@ byte for byte. A malformed line is an error with file and line number.
 | `lane` | task | `dev`, `server` or `any`; default `any` |
 | `stamp` | task | optional string; the size class for derived weights (see 9.1) and the model key for the runner (see 8.1) |
 | `paths` | task | list of repo paths the task owns; a directory ends in `/` |
-| `closes` | task | list of gap ids, recorded only |
+| `closes` | task | list of gap ids; `lk check` warns about unknown or still-open ones (2.5) and landing prints reminders (7) |
 | `exit` | task, plan | optional string |
 | `priority` | task, plan | integer. Tasks: default 50, lower runs first. Plans: lower is more important; plans without it sort after those with it, then by key |
 | `estimate` | task | optional positive number; always wins over the derived weight |
@@ -203,7 +206,10 @@ is not `true` or `false`; a bad timestamp.
 It also prints warnings, which do not change the exit code: claims older than 24 hours and
 reviews older than 48 hours (both by `claimed_at`); tasks whose dependencies are all
 resolved but that still carry `waits_on`; stacked items whose base was rejected, released,
-dropped or is missing. The JSON output holds the warnings under `warnings`.
+dropped or is missing; and, when `gaps` is configured, a task that is not `dropped` and
+`closes` an id that is no gap (`DEMO-0004 closes GAP-0099, which does not exist`), and a
+`landed` task that `closes` a gap that is still open. The JSON output holds the warnings
+under `warnings`.
 
 ## 3. Eligibility and stacking
 
@@ -272,7 +278,7 @@ is always released on exit, including on failure.
 | --- | --- |
 | `lk store init` | Creates the layout and `counters.json` in an empty remote; refuses if `items/` exists |
 | `lk sync` | Runs sync only |
-| `lk status [--plan <key>]` | Per plan: state, bar and percent; per phase the counts by state, bar and percent, and each non-resolved item (`id state title`, plus `waits_on` and unresolved dependencies). Items with no plan last. JSON gains `progress` |
+| `lk status [--plan <key>]` | Per plan: state, bar and percent; per phase the counts by state, bar and percent, and each non-resolved item (`id state title`, plus `waits_on` and unresolved dependencies). Items with no plan last, and only the unresolved ones. JSON gains `progress` |
 | `lk next [--lane dev\|server] [-n N]` | The first N eligible tasks (default 5) with stamp and paths |
 | `lk inbox [--who <name>]` | Open questions and `needs-input` tasks, filtered by `waits_on` when `--who` is given, each with the count of items that transitively depend on it, most-blocking first |
 | `lk graph [--plan <key>]` | Mermaid `flowchart LR` of items and dependency edges, one class per state, to stdout |
@@ -282,12 +288,14 @@ is always released on exit, including on failure.
 | `lk id <PREFIX> [-n N]` | Allocates N ids (default 1) for a prefix and prints them |
 | `lk claim <id> [--as <actor>] [--stacked]` | Requires eligibility; sets `claimed`, `claimed_by`, `claimed_at` |
 | `lk release <id>` | `claimed` to `open`, clears the claim |
-| `lk done <id> [--landed] [--commits <range>] [--result <text>] [--note <text>]` | `claimed` to `review`, or `claimed`/`review` to `landed` with `--landed`; appends a run record |
+| `lk done <id> [--landed] [--commits <range>] [--result <text>] [--note <text>]` | `claimed` to `review`, or `claimed`/`review` to `landed` with `--landed`; appends a run record. With `--landed` and `gaps` configured it prints `reminder: <id> closes <gap>, which is still open: run lk gap close <gap> and commit it` for each gap the task `closes` that is still open; the JSON holds them as `openGaps` |
 | `lk block <id> --question <text> [--who <name>]` | `claimed` to `needs-input`, sets `waits_on` (default `user`), appends the question to the body |
 | `lk ask --title ... --who <name> [--blocks a,b] [--body ...]` | Creates a question with `waits_on`, and adds it to `depends_on` of each `--blocks` item, in one commit |
 | `lk answer <id> <text>` | Question to `answered` with the answer appended and `waits_on` cleared; or a `needs-input` task to `open` with the answer appended and `waits_on` cleared |
 | `lk set <id> <key>=<value>...` | Edits frontmatter keys, validated like `check`. An empty value removes the key. List keys take `a,b` or `[a, b]`. `id` and `kind` cannot be changed |
 | `lk check` | See 2.5 |
+| `lk plan check\|apply\|show\|export` | See 11 |
+| `lk gap new\|list\|show\|close\|verify\|check` | See 12 |
 | `lk` | The dashboard (see 9.4) |
 | `lk report ...` | See 9.5 |
 | `lk portfolio [--group <g>]` | See 10.2 |
@@ -359,7 +367,9 @@ claimed.
    <old origin/T>..<HEAD>` does (a new branch: just `<HEAD>`).
 7. If no task in this store is claimed by `<machine>:*` any more, run `lk down`.
 
-It prints the landed range and the target branch.
+It prints the landed range and the target branch, then the same gap reminders as
+`lk done --landed` (step 6 reads the gap files of the lane's working tree, after the
+rebase; a gap closed by the landed commits gets no reminder).
 
 `lk accept <id>` lands runner work the same way (see 8.6).
 
@@ -590,11 +600,22 @@ fits the terminal width and truncates titles with `…`. Sections:
   key, and who is waited on. Plans with nothing eligible and everything waiting go under
   **Waiting**. An overall line follows;
 - **Needs you**: the first 5 inbox lines for the machine `user`, with the total;
+- **Waiting on others** (dim, omitted when empty): the inbox items whose `waits_on` is not
+  the machine `user` (no `waits_on` counts as `unassigned`), grouped by who: `<who>  N
+  item(s), blocks M`, where M sums the dependents of the items. The first 5 groups, by M
+  then N then name;
+- **Gaps** (only when `gaps` is configured): `N open: <count> <severity>, ...` in severity
+  order, `K not re-verified` when K > 0 and `U unreadable` when U > 0; a dim line `last 14
+  days: A opened, C closed` when the trend is known (12.5); then the blocking gaps, `<id>
+  <first sentence>`, the first 5 and `and N more blocking`. With no open gaps: `no open
+  gaps`;
 - **Next up**: the first 3 eligible tasks.
 
 JSON output keeps the keys `project`, `paused`, `landAhead`, `runs`, `lane`, `plans`,
-`inbox` and adds `working`, `overall`, `velocity`, `needsYou`, `nextUp` and `progress` per
-plan. The `inbox` holds up to 10 items and the total.
+`inbox` and adds `working`, `overall`, `velocity`, `needsYou`, `waitingOnOthers`
+(`[{ who, count, blocks }]`), `gaps` (`null` without a register; else `{ open, bySeverity,
+blocking: [{ id, sentence, surface }], notReverified, unreadable, trend }`), `nextUp` and
+`progress` per plan. The `inbox` holds up to 10 items and the total.
 
 ### 9.5 Reports
 
@@ -611,6 +632,12 @@ delivered since the date, in progress, next (3), forecast, waiting by who.
   `waits_on` values other than `user`. The JSON of a client report holds no ids either.
 - `html`: one self-contained file with CSS bars, light and dark colours
   (`prefers-color-scheme`), an A4 print layout and escaped text.
+
+- When `gaps` is configured both audiences get a **Gaps** section after the plans. `team`:
+  a table of open counts by severity, a line with the not re-verified count and the 14-day
+  trend, and the blocking gaps as `<id>: <first sentence> (<surface>)`. `client`: one line
+  of counts (`4 open: 1 blocking, ...`) and the blocking gaps as their first sentence only;
+  no ids and no paths, in Markdown, HTML and JSON alike. The JSON holds `gaps`.
 
 A footer states how the forecast is computed.
 
@@ -630,8 +657,9 @@ item text between stores. Cross-project views are computed locally and printed l
 `lk portfolio [--group <g>]` needs no project directory. For each registered project, in
 priority order (then name), it loads the config from its path, syncs (unless `--offline`)
 and reads that project's own store. It prints progress, the in-flight count, the items
-waiting on the user and the next task. A store that cannot be read is listed with the
-reason. It never writes a store.
+waiting on the user and the next task. For a project with `gaps` configured it also prints
+the number of blocking gaps in that project's working tree (JSON `blockingGaps`, `null`
+otherwise). A store that cannot be read is listed with the reason. It never writes a store.
 
 ### 10.3 `lk init`
 
@@ -649,3 +677,253 @@ cap`, the tick yields (status `yielded`, log "yielding to <project>") if a proje
 strictly smaller priority number has an eligible task the runner could take and a free
 server lane; ties go to the name. Otherwise it starts. A project whose store cannot be read
 is neither counted nor yielded to. The decision is a pure function (`decideStart`).
+
+## 11. Plan documents
+
+A plan document is an ordinary Markdown file, kept anywhere (usually in the project repo),
+that describes one plan and its work breakdown. `lk plan apply` turns it into the plan file
+and item files of the store (see 1.1, 2.2). Plan commands read and write only the store and
+the document.
+
+### 11.1 Document
+
+The file starts with a frontmatter block (2.1) whose keys are:
+
+| Key | Rule |
+| --- | --- |
+| `key` | required; a lowercase slug; the plan id |
+| `title` | required, non-empty |
+| `summary`, `priority`, `exit`, `internal` | optional single values, as in 2.2 |
+| `phases` | optional list; a bare scalar is a list of one |
+
+Any other key is an error. The body is Markdown. It holds exactly one block whose opening
+line is the three characters `` ``` `` followed by `lanekit`, and which ends at the next
+line made only of three or more backticks. A fence with another info string, or with more
+than three backticks, is skipped as a unit: a `lanekit` line inside it is text. Zero blocks,
+two blocks and a block that is not closed are errors. The body without the block is the
+plan's prose: the block and one blank line directly before it are removed.
+
+### 11.2 Block grammar
+
+The block is lines. A line that is empty or holds only whitespace ends a stanza; further
+blank lines are ignored. A stanza is:
+
+```
+<kind>: <handle>[ = <id>]
+<field>: <value>
+...
+```
+
+- `kind` is `task` or `question`. `handle` matches `[a-z0-9]+(-[a-z0-9]+)*` and is unique
+  in the document. `id` is the item id, `<idPrefix>-<4+ digits>`; lanekit writes it (11.4).
+- Each further line is `field: value`, parsed by the item frontmatter grammar (2.1): a
+  bare scalar, a quoted string or an inline list. A field appears at most once.
+- Fields of a `task`: `title`, `phase`, `depends`, `waits_on`, `lane`, `stamp`, `paths`,
+  `closes`, `exit`, `estimate`, `priority`, `summary`, `internal`. Fields of a `question`:
+  `title`, `phase`, `depends`, `waits_on`, `summary`, `internal`. `depends`, `paths` and
+  `closes` are lists (a bare scalar is a list of one); every other field is a single value.
+  `depends` becomes `depends_on` and names handles of this document or existing item or gap
+  ids.
+- An unknown field, a field that does not belong to the kind, a duplicate field, a line
+  that is not `key: value`, an unterminated quote or list, and a stanza that does not
+  start with `task:` or `question:` are errors.
+
+Every grammar error is reported as `<file>:<line>: <message>`, all of them in one run.
+
+### 11.3 Checks
+
+`lk plan check <file>` and `lk plan apply <file>` run the same checks against the store
+state; check writes nothing. Only when the grammar is clean do the checks below run. The
+first group are errors and stop the later ones; messages are `<file>:<line>: <message>`.
+
+1. A handle used twice; an id that is badly formed, used twice, not in the store, of
+   another kind than its stanza, or whose item belongs to another plan.
+2. A `depends` entry that is neither a handle of the document nor an existing item or gap
+   id. A `title` that is empty or missing.
+3. A task without `exit`. This is an error for a task without an id and for a task whose
+   stored item has an `exit`; for an existing item that has none it is a warning, so a plan
+   exported from the store (11.5) stays valid.
+4. A `phase` that is not in `phases`, when `phases` is not empty.
+5. When `gaps` is configured: a `closes` entry that names no gap, or a gap already closed.
+
+Then every defect `lk check` (2.5) finds in the plan and in the items that apply would
+create or change, with ids written as handles. A dependency cycle is named, for example
+`dependency cycle: reader-csv -> report-page -> reader-csv`. Defects of items the document
+does not change are not reported.
+
+Warnings, which keep exit code 0: two tasks whose `paths` overlap and that are not connected
+by a chain of `depends` in either direction (`they cannot run in parallel`); an existing task
+without `exit` (item 3).
+
+Exit code 1 when there is an error, else 0. The JSON is `{ ok, errors, warnings }`.
+
+### 11.4 Apply
+
+`lk plan apply <file> [--dry-run]` checks, then changes the store in one commit.
+
+- **Identity.** An entry with an id is matched to that item. An entry without one is new:
+  ids are allocated from `counters.json` in document order, bumped in the same commit.
+  After the push the document is rewritten: each new header line gets ` = <id>` appended and
+  no other byte of the file changes.
+- **Plan.** A new plan has state `proposed` and `created` today. The plan's `title`,
+  `summary`, `priority`, `phases`, `exit`, `internal` and body follow the document; its other
+  keys (state, `depends_on`, ...) are untouched.
+- **Items.** A new item has state `open`, `plan` set to the key and `created` today. For an
+  existing item the document owns `title`, `plan`, `phase`, `depends_on`, `waits_on`, `lane`,
+  `stamp`, `paths`, `closes`, `exit`, `estimate`, `priority`, `summary` and `internal`: a
+  field the entry omits is removed. The workflow owns `id`, `kind`, `state`, `claimed_by`,
+  `claimed_at`, `landed_at`, `answered_at`, `stacked_on`, `created` and the body; apply never
+  writes them for an existing item, and nothing is said when the store differs from what a
+  person might expect there. An existing item without a plan is adopted.
+- **Output.** One line per change: `<id> <field>: <old> -> <new>` (strings quoted, lists as
+  `[a, b]`, an absent value as `(none)`), `<plan> body: changed`, `new <kind> <handle>:
+  "<title>"`. Then the removed items, the warnings and a summary line. JSON:
+  `{ dryRun, changes, created, removed, warnings }`.
+- **No-op.** Only changed records are written. A document equal to the store gives
+  `no changes` and no commit. Differences in trailing newlines of the prose are not changes.
+- **Removed.** An item of the store with `plan: <key>`, not `dropped`, that no entry names
+  is printed as `removed from the plan: <id> "<title>" (<state>)`, with `to drop it run: lk
+  set <id> state=dropped` unless it is already landed or answered. Apply never deletes,
+  drops or edits such an item.
+- **`--dry-run`** prints the same output, ends with `dry run: nothing written`, and changes
+  neither the store nor the file. A dry run reads the synced store; `--offline` is refused
+  for apply, as for every write.
+- The commit message is `plan(<key>): apply <N> new, <M> changed`. If the push is rejected
+  the whole computation, ids included, is repeated on the new state.
+
+### 11.5 Show and export
+
+`lk plan show <key> [--format md]` prints the plan with live state: the plan line with state,
+bar, percent and forecast; per phase (in `phases` order, then items without a known phase) a
+bar, percent and forecast (9.3) and each task and question as `<id> <state> [(<holder>)]
+<title> [waits on <unresolved dependencies and waits_on>]`. The holder is `claimed_by` of a
+claimed or review task. `--format md` prints the same as a Markdown document: a heading, a
+status line, one heading per phase and a list. JSON: `{ key, title, state, percent,
+forecast, phases: [{ phase, percent, bar, forecast, items }] }`.
+
+`lk plan export <key> [--out <file>]` writes a document for a plan of the store to stdout
+or to `--out`. Front matter keys appear in the order of 11.1 when set; the prose is the
+plan body; the block lists every item of the plan by id number. Handles are
+`<kind>-<number>` (`task-42`); a dependency on an item of the plan is written as its handle,
+any other as the id. Fields appear in the order of 11.2. Applying an exported document
+changes nothing.
+
+## 12. Gaps
+
+A gap is a known shortcoming recorded next to the code it concerns, in the project repo.
+These commands work from inside the project, read and write the working tree and never
+commit: the gap file belongs to the change being made. `new` also writes the store.
+
+### 12.1 Configuration
+
+`gaps` in `lanekit.json`:
+
+| Key | Rule |
+| --- | --- |
+| `dir` | required; where open gap files live, relative to `lanekit.json`. Closed ones are in `<dir>/closed/` |
+| `prefix` | required; ids match `^<prefix>-\d+$`, with or without zero padding |
+| `severities` | list of distinct lowercase names, the first the most severe; default `["blocking", "deferred", "watch"]` |
+| `blocking` | the severities that count as blocking, each in `severities`; default `["blocking"]` when that is a severity, else none |
+| `limits` | object: section to maximum characters. Sections: `gap`, `safeToDoAnyway`, `closedBy`, `whatProvedIt`, `detail`. No limit by default |
+| `staleDays` | integer >= 1, default 60: an open gap whose `verified` is older is `not re-verified` |
+| `tags` | optional list of allowed surface tags; absent: any tag is allowed |
+
+An unknown key in `gaps` or `gaps.limits` is an error. Without `gaps`, no command or view
+mentions gaps, and `lk gap ...` fails with a message that says how to configure it.
+
+### 12.2 File format
+
+```
+---
+id: GAP-0007
+sev: deferred
+surface: [src/parser/, decision:client, "*.test.js"]
+verified: 2026-11-18
+---
+
+## Gap
+## Safe to do anyway
+## Closed by
+## Detail
+```
+
+The frontmatter follows 2.1. Keys of an open gap: `id` (the file name without `.md`), `sev`
+(one of `severities`), `surface` (a non-empty list), `verified` (an ISO date, not in the
+future). A closed gap has `id` and `closed` (an ISO date, not in the future); `sev`,
+`surface` and `verified` are optional and validated when present. No other key is allowed.
+
+A surface token is a repo-relative path (a file, or a directory with or without a trailing
+`/`), a glob in which `*` matches any characters including `/`, or a tag: a token with a
+`:` and no `/`, such as `decision:client`. A token has no whitespace; quote a token that
+contains `,` or `]`.
+
+Sections are `## Gap`, `## Safe to do anyway`, `## Closed by` (open gaps; required, in this
+order or any), `## What proved it` (closed gaps only; optional) and `## Detail` (optional,
+always last: everything after it, including further `##` lines, is its text). Text before
+the first section must be blank. A section appears once and is not empty. Sections other
+than `Detail` are summaries: their lines are joined with spaces before a limit is applied.
+The first sentence of `Gap` (up to the first `.`, `!` or `?` followed by white space or the
+end) is the gap's one-line description.
+
+The directory is the state. A closed gap needs a `Gap` section; the other sections are
+optional there, so gaps closed before the register was split into files are valid with
+only `id`, `closed`, `Gap`, `What proved it` and `Detail`.
+
+### 12.3 `lk gap check`
+
+Reads every `<prefix>-<n>.md` in `dir` and `dir/closed`. A `.md` file there that does not
+match, other than `README.md`, is an error. Errors, as `<file>:<line>: <message>`: front
+matter that does not parse; a missing or unknown key; a list where a single value belongs
+and the reverse for `surface`; an `id` that differs from the file name; a severity outside
+`severities`; a bad or future date; an empty `surface`; a token with whitespace; a tag
+outside `gaps.tags`; a missing, empty, unknown or repeated section; an open gap with a
+`closed` key or a `What proved it` section; a closed gap without `closed`; a section over its
+`limits` entry; two files with the same number (`GAP-7` and `GAP-0007` collide), reported as
+`both open and closed` when one is open and one closed. Warnings, which keep exit code 0: a
+surface path that does not exist in the working tree (not for tags, globs or closed gaps); an
+open gap not re-verified for more than `staleDays`; a section that starts with `TODO:`, the
+placeholder `lk gap new` writes. Exit code 1 when there is an error. Output ends with
+`ok: N open and M closed gaps, W warning(s)` or `checked ...: E error(s), W warning(s)`.
+JSON: `{ ok, open, closed, errors, warnings }`, each entry `{ level, file, line, msg }`.
+
+### 12.4 Commands
+
+- `lk gap new --sev <s> --surface a,b --title <text> [--safe <text>] [--closed-by <text>]`.
+  Validates the input and the resulting file first. Then, in one store commit that is pushed
+  before the gap file exists, sets `counters.json[<prefix>]` to the next number:
+  `max(counter, highest id in the register, open and closed) + 1`. Two lanes or machines
+  therefore never get the same id. The number is padded to the width of the highest existing
+  id (4 for an empty register). The file `<dir>/<id>.md` is created, never overwritten, with
+  `verified` today; a missing `--safe` or `--closed-by` gets `TODO: ...` placeholder text.
+  Prints the path, warnings (such as a surface path that does not exist) and a reminder that
+  the file is not committed. A failure after the commit leaves the id unused.
+- `lk gap list [<path>...] [--sev <s>] [--all]`. Open gaps whose `surface` overlaps any
+  path; with no path, all. A path is relative to the working directory and must be inside
+  the project; a tag is passed as it is. Rules: a path token overlaps a path when they are
+  equal or one contains the other on a segment boundary (the rule for item `paths`, 3); a
+  glob matches a path it matches whole, or a directory that contains the glob's literal
+  directory prefix; a tag token matches a tag query by prefix and no path query. Output is
+  sorted by severity rank, then number: `<id>  <sev>  <first sentence>` and below it, dimmed,
+  `  safe: <Safe to do anyway>`. `--all` adds closed gaps after the open ones, as `<id>
+  closed <date>  <sentence>`. JSON: a list of `{ id, status, sev, surface, verified, gap,
+  safe, path }`.
+- `lk gap show <id>` prints the file. JSON: `{ id, status, path, fm, sections }`.
+- `lk gap verify <id>` sets `verified` to today, editing only that line. Closed gaps are
+  refused (exit 2).
+- `lk gap close <id> [--note <text>]` writes `<dir>/closed/<id>.md` and removes the open
+  file. The text is the old file with `closed: <today>` added as the last key and, when
+  `--note` is given, a `## What proved it` section before `## Detail` (or at the end).
+  Refused (exit 2) for a gap that is closed or already has closing data.
+
+### 12.5 Integration
+
+- **Dashboard, report, portfolio, check, done/land/accept:** see 9.4, 9.5, 10.2, 2.5 and 7.
+  The numbers use the open gap files only; a file that does not parse is counted as
+  `unreadable` and skipped.
+- **Trend.** Opened and closed counts for the last 14 days come from
+  `git log --since=<14 days ago> --diff-filter=A --name-only --no-renames --relative -- <dir>`
+  run in the project directory: a gap file added directly under `dir` is opened, one added
+  under `dir/closed` is closed (a moved file is an addition there). Each file counts once.
+  There is no stored state. If the directory is not in a git repository, the repository is
+  shallow or `git log` fails, the trend is `null` and nothing is printed. Uncommitted gap
+  files are not counted.

@@ -8,11 +8,31 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- Plan documents: one Markdown file holds a plan and its work breakdown in a ```lanekit
+  block. `lk plan check`, `lk plan apply [--dry-run]`, `lk plan show [--format md]` and
+  `lk plan export`. Apply allocates ids, writes them back into the document, never changes
+  workflow state and never deletes an item that left the document. See SPEC 11.
+- Gaps as a kit format: `lk gap new|list|show|close|verify|check`. Gap ids come from
+  `counters.json`, so lanes cannot collide. Config keys `gaps.severities`, `gaps.blocking`,
+  `gaps.limits`, `gaps.staleDays` and `gaps.tags`. See SPEC 12.
+- Gaps in the views: a Gaps section in the dashboard (counts by severity, blocking gaps,
+  not re-verified, a 14-day trend from git history), a Gaps section in `lk report` (the
+  client version has no ids or paths), blocking gaps per project in `lk portfolio`, `lk
+  check` warnings for `closes`, and reminders after `lk done --landed`, `lk land` and `lk
+  accept`. JSON keys `gaps`, `waitingOnOthers`, `blockingGaps` and `openGaps` are new.
+- Dashboard: a "Waiting on others" block for questions and needs-input tasks that wait on
+  someone other than the machine user.
 - Agent adapter interface (`src/agents/`, `docs/agents.md`): the runner drives its coding
   agent through an adapter. `claude-code` is the only adapter. Machine file keys
   `runner.agent` and `runner.bin`.
 - The runner journal records the `agent`. A journal written by one agent is refused by
   another; journals without the field are read as `claude-code`.
+
+### Fixed
+
+- `lk status` no longer lists resolved items under "(no plan)".
+- A file in the gaps directory is a gap only when its name matches `<prefix>-<number>.md`.
+- `gaps` in `lanekit.json` rejects unknown keys, like the other blocks.
 
 ### Deprecated
 
