@@ -14,6 +14,7 @@ import { claimedTasks, machineClaims } from "./lanes.mjs";
 import { appendLog, readJournal, runFiles, writeJournal } from "./journal.mjs";
 import { takeLock } from "./lock.mjs";
 import { readActive } from "./machine-state.mjs";
+import { startDecision } from "./portfolio.mjs";
 import { shortOf } from "./resources.mjs";
 import { expandCommand } from "./shell.mjs";
 
@@ -421,6 +422,16 @@ async function locked(t) {
           down(ctx);
         }
         return { status: "idle" };
+      }
+      const decision = startDecision(ctx, state, (run, r) => modelFor(run, r.fm.stamp) !== null);
+      if (decision.action === "wait") {
+        const note = `${decision.active} task(s) already claimed on this machine across projects (maxActiveLanes ${decision.cap})`;
+        t.log(`waiting: ${note}`);
+        return { status: "idle", note };
+      }
+      if (decision.action === "yield") {
+        t.log(`yielding to ${decision.to}`);
+        return { status: "yielded", note: `yielding to ${decision.to}` };
       }
       try {
         startLane({ ...ctx, state }, next.stem);

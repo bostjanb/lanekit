@@ -34,7 +34,7 @@ function delay(machine, r) {
     const left = r.until ? (Date.parse(r.until) - Date.now()) / 1000 : limitSleepSec;
     return Math.max(1, Math.min(limitSleepSec, left));
   }
-  return ["idle", "offline", "resources", "locked", "error"].includes(r.status) ? idleSleepSec : 0;
+  return ["idle", "offline", "resources", "locked", "error", "yielded"].includes(r.status) ? idleSleepSec : 0;
 }
 
 export async function run(ctx) {

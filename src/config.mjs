@@ -87,6 +87,23 @@ function parseRunner(file, v) {
   };
 }
 
+export const DEFAULT_PRIORITY = 100;
+
+function parseProjects(file, v) {
+  if (v === undefined) return [];
+  if (!Array.isArray(v)) throw new UsageError(`${file}: "projects" must be a list`);
+  const names = new Set();
+  return v.map((entry, i) => {
+    const at = `projects[${i}]`;
+    const e = plainObject(file, at, entry);
+    if (!nonEmptyString(e.name)) throw new UsageError(`${file}: "${at}.name" must be a non-empty string`);
+    if (!nonEmptyString(e.path)) throw new UsageError(`${file}: "${at}.path" must be a non-empty string`);
+    if (names.has(e.name)) throw new UsageError(`${file}: project ${e.name} is listed twice`);
+    names.add(e.name);
+    return { ...e, priority: int(file, `${at}.priority`, e.priority, DEFAULT_PRIORITY, Number.MIN_SAFE_INTEGER), group: optionalString(file, `${at}.group`, e.group, null) };
+  });
+}
+
 export function expandHome(p) {
   return p === "~" || p.startsWith("~/") ? path.join(os.homedir(), p.slice(1)) : p;
 }
@@ -180,13 +197,21 @@ export function loadMachine() {
     maxActiveLanes: max ?? null,
     runner: parseRunner(machineFile(), json.runner),
     lanes: Array.isArray(json.lanes) ? json.lanes : [],
-    projects: Array.isArray(json.projects) ? json.projects : [],
+    projects: parseProjects(machineFile(), json.projects),
   };
 }
 
 export function saveLanes(lanes) {
   const json = readMachineJson();
   json.lanes = lanes;
+  const file = machineFile();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(json, null, 2)}\n`);
+}
+
+export function saveProject(entry) {
+  const json = readMachineJson();
+  json.projects = [...(Array.isArray(json.projects) ? json.projects : []), entry];
   const file = machineFile();
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, `${JSON.stringify(json, null, 2)}\n`);

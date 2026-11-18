@@ -38,11 +38,11 @@ async function main(argv) {
     throw new UsageError(e.message);
   }
   const { values, positionals } = parsed;
-  const project = loadProject(values.project, process.cwd());
+  const project = mod.meta.noProject ? null : loadProject(values.project, process.cwd());
   const machine = loadMachine();
   const home = lanekitHome();
-  const store = createStore(project, home);
-  const lane = currentLane(project, machine, process.cwd());
+  const store = project ? createStore(project, home) : null;
+  const lane = project ? currentLane(project, machine, process.cwd()) : null;
   const actor = lane ? laneActor(machine, lane) : machine.actor;
   const ctx = { project, store, home, machine, lane, actor, values, positionals };
   const { mode } = mod.meta;
