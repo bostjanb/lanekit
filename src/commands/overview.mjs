@@ -173,8 +173,8 @@ export function renderDashboard(m, { width = 100, color = false } = {}) {
       const parts = [`${g.open} open: ${Object.entries(g.bySeverity).filter(([, n]) => n > 0).map(([sev, n]) => `${n} ${sev}`).join(", ")}`];
       if (g.notReverified) parts.push(`${g.notReverified} not re-verified`);
       if (g.unreadable) parts.push(`${g.unreadable} unreadable`);
-      if (g.trend) parts.push(`last ${g.trend.days} days: ${g.trend.opened} opened, ${g.trend.closed} closed`);
       out.push(fit(parts.join("  ·  "), width));
+      if (g.trend) dimLine(`last ${g.trend.days} days: ${g.trend.opened} opened, ${g.trend.closed} closed`);
       for (const b of g.blocking.slice(0, BLOCKING_SHOWN)) out.push(fit(`  ${b.id}  ${b.sentence}`, width));
       if (g.blocking.length > BLOCKING_SHOWN) dimLine(`  and ${g.blocking.length - BLOCKING_SHOWN} more blocking`);
     }
