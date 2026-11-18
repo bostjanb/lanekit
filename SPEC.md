@@ -495,3 +495,108 @@ once → one does nothing. Each seen failing once against a broken implementatio
 - SIGKILL of the runner leaves the agent child running; run the runner under systemd, whose
   cgroup kill ends the whole tree. SIGTERM/SIGINT are forwarded and wait for the child.
 - `lk run` needs a `run` block, `landBranch` (or `integrationBranch`) and a `server` lane.
+
+# v3 — progress, reports, several projects
+
+Hard rules unchanged. The kit stays generic: examples use `demo` / `DEMO`.
+
+## Fields added
+
+Optional keys, validated by `findDefects`:
+
+- `estimate` (task): a positive number. Always wins over the derived weight.
+- `summary` (any item or plan): one plain sentence for reports, no ids.
+- `internal` (any item or plan): `true` or `false`, default false. A task of an internal
+  plan is internal. Client reports skip internal plans and do not list internal items.
+- `priority` (plan): integer, lower is more important. Plans without it sort after those
+  with it, then by key.
+- `landed_at` (task) and `answered_at` (question): ISO date-time. They are stamped by
+  `updated()` when the state changes to `landed` or `answered` (so `done --landed`, `land`,
+  `accept`, `answer` and `set state=...` all stamp) unless the change names the key. They
+  are never cleared.
+- `stacked_on` (task, list): set by a stacked claim; cleared by `release`, `reject` and
+  `answer` of a needs-input task.
+
+`lk new` takes `--estimate`, `--summary`, `--internal`; batch entries take the same keys.
+
+## Progress model (src/progress.mjs)
+
+- Weight: `estimate`; else, if at least 3 landed tasks of the same size class (`stamp`, or
+  `none`) have both `claimed_at` and `landed_at`, the median of their durations in hours
+  (each capped at 48) divided by the median over all such tasks; else 1. Computed from the
+  store on every call, never written back.
+- A group has `done`, `inFlight` (claimed, review, needs-input), `todo`, `blocked` (open with
+  an unresolved dependency or `waits_on`), each `{weight, count}`; `blockedOnAnswers`,
+  `unestimated` (tasks with no explicit estimate), `sources` (explicit / calibrated /
+  default counts), `percent` (floored; 100 only when nothing is left; 0 and
+  `nothingPlanned` when empty) and `waiting` (open questions reached through unresolved
+  dependencies or the plan field, needs-input tasks, open tasks with `waits_on`, grouped by
+  `waits_on`, default `unassigned`). Dropped items and questions are not in the totals.
+- Velocity: landed weight with `landed_at` in the last 14 days divided by 14. A forecast
+  needs at least 3 such landings in that window and a speed above 0, else "no forecast
+  yet". The range is remaining / (speed x 1.3) to remaining / (speed x 0.7), as dates.
+  The weight blocked on answers is reported next to it.
+- `bar(done, inFlight, total, width)`: `█` done, `▓` in flight, `░` rest. It is exact at 0
+  and 100 % and shows a full bar only when `done === total`.
+
+## Commands added or changed
+
+- `lk` (bare): dashboard. Header with the commits waiting on the land branch, "Now" (all
+  claimed and review tasks by `claimed_by`, age since `claimed_at`, `stale?` past 24 h,
+  `stacked on`), "Plans" (not done; active first, then plan priority; stuck plans under
+  "Waiting"), "Needs you" (top 5 of the inbox), "Next up" (3 eligible). Colour only on a TTY
+  without `NO_COLOR`. JSON keeps its old keys and adds `working`, `overall`, `velocity`,
+  `needsYou`, `nextUp` and `progress` per plan.
+- `lk status`: bar and percent per plan and per phase; JSON gains `progress`.
+- `lk report`: see below. `lk portfolio`, `lk init`: see below.
+- `lk claim --stacked`, `lk start --stacked`.
+- `lk check`: warnings (exit 0): claims older than 24 h, reviews older than 48 h (by
+  `claimed_at`), tasks whose dependencies are all resolved but carry `waits_on`, stacked
+  items whose base is open again, dropped or missing. JSON gains `warnings`.
+
+## Stacked claims
+
+With `--stacked` a task may be claimed when every unresolved dependency is a task in
+`review`. `stacked_on` records those ids. The paths rule skips a stacked item's own base in
+eligibility and in `findDefects`. `lk start --stacked` needs an id, refuses more than one
+base, and cuts the lane from `origin/review/<base>`.
+
+## Reports
+
+`lk report [--audience team|client] [--format md|html] [--out <file>] [--since <date>]
+[--plan <key>]`, read mode. Per plan: summary, percent, items delivered since the date (by
+`landed_at`), in progress, next (3), forecast, waiting by who. `client`: no ids, actors,
+stamps or paths; `summary` else title; internal plans and items hidden but internal items
+count in totals; waiting lists only `waits_on` other than `user`. `team`: ids, actors,
+blockers, stale claims and reviews. The HTML file is self-contained, escapes all text,
+follows `prefers-color-scheme` and prints on A4. A footer states how the forecast is
+computed. The JSON of a client report holds no ids either.
+
+## Several projects
+
+`machine.json` `projects[]`: `{ name, path, priority?, group? }`; priority is an integer
+(default 100, lower is more important), names are unique, unknown keys are kept.
+
+**Isolation rule.** One store per project, each with its own remote. lanekit never copies
+item text between stores. Cross-project views are computed locally and printed locally.
+
+- `lk portfolio [--group <g>]` (mode none, no project needed): per registered project, in
+  priority order, load its config from its path, sync (unless `--offline`) and read its own
+  store; an unreadable one is listed with the reason. It never writes a store.
+- `lk init --project <name> --prefix <PFX> --store <remote or path> [--integration <b>]
+  [--priority <n>] [--group <g>]`: refuses if `lanekit.json` exists; a store path that is not
+  a URL is created as a bare repository when missing; writes `lanekit.json`, runs the
+  `store init` logic (a failure removes the file again) and registers the project.
+- Runner priority (`decideStart`, pure): with a cap and a registered self, `active` is the
+  machine's claims across all registered projects. `active >= cap` waits. When
+  `active + 1 >= cap`, the tick yields (status `yielded`, log "yielding to <project>") if a
+  project with a strictly smaller priority number has an eligible task the runner could take
+  and a free server lane; ties go to the name. Otherwise it starts. A project whose store
+  cannot be read is neither counted nor yielded to.
+
+## Tests added
+
+Progress model and forecast edge cases, derived weights, bar renderer, dashboard snapshot,
+reports for both audiences in Markdown and HTML, portfolio with an unreadable store, the
+yield decision, `init` with a local bare store, estimate and timestamp validation and
+stamping, stacked claims, check warnings.

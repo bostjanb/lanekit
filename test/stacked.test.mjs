@@ -4,7 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { eligibleTasks, ineligibility } from "../src/eligibility.mjs";
 import { buildState } from "../src/items.mjs";
-import { lk, lkOk, setup, storeDir } from "./helpers.mjs";
+import { commitIn, git, lk, lkIn, lkOk, lkOkIn, makeLane, projectRepo, setup, storeDir } from "./helpers.mjs";
 
 const read = (env, id) => fs.readFileSync(path.join(storeDir(env), "items", `${id}.md`), "utf8");
 
@@ -84,4 +84,24 @@ test("check warns about old claims and reviews, resolved dependencies that still
     `${w} has all dependencies resolved but still waits on user`,
   ]);
   assert.match(lkOk(env, ["check"]), /^ok\nwarning: claim older than 24h/);
+});
+
+test("lk start --stacked cuts the lane from the base's review branch and refuses without it", () => {
+  const env = setup();
+  const origin = projectRepo(env);
+  const a = lkOk(env, ["new", "task", "--title", "base", "--paths", "src/"]);
+  const b = lkOk(env, ["new", "task", "--title", "on top", "--paths", "src/", "--depends", a]);
+  const laneA = makeLane(env, "a");
+  const laneB = makeLane(env, "b");
+  lkOkIn(env, laneA, ["start", a]);
+  commitIn(laneA, "base.txt");
+  lkOkIn(env, laneA, ["done", a]);
+  const refused = lkIn(env, laneB, ["start", b, "--stacked"]);
+  assert.equal(refused.status, 2);
+  assert.match(refused.stderr, /origin\/review\/.* does not exist/);
+  git(laneA, "push", "-q", "origin", `HEAD:refs/heads/review/${a}`);
+  lkOkIn(env, laneB, ["start", b, "--stacked"]);
+  assert.equal(git(laneB, "rev-parse", "HEAD").trim(), git(origin, "rev-parse", `refs/heads/review/${a}`).trim());
+  assert.match(read(env, b), new RegExp(`^stacked_on: \\[${a}\\]$`, "m"));
+  assert.equal(lkIn(env, laneB, ["start", "--stacked"]).status, 2);
 });

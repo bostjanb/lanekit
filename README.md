@@ -60,7 +60,7 @@ Every command string runs through `sh -c` with the lane directory as the working
 - `actor`: the default for `--as`, outside a lane. The default is the host name.
 - `user`: the name whose inbox the bare `lk` shows. The default is `user`.
 - `maxActiveLanes`: the most tasks that `<machine>:*` may hold claimed at once. No limit if absent.
-- `projects`: where each project lives. `lk up` needs it to stop another active project.
+- `projects`: the projects on this machine, `{ "name", "path", "priority"?, "group"? }`. `priority` is an integer, lower is more important (default 100). `group` is a free label such as an organisation. `lk up`, `lk portfolio` and the runner use the list. Names must be unique.
 - `runner`: settings of the unattended runner (see Unattended runner).
 - `lanes`: the registered lanes. `kind` is `dev` or `server`. A lane name matches `^[a-z0-9]+$`.
 
@@ -103,7 +103,7 @@ created: 2026-01-15
 Free text.
 ```
 
-Keys: `id`, `kind` (`task`, `question`, `plan`), `title`, `state`, `plan`, `phase`, `phases` (plans), `depends_on`, `waits_on`, `lane` (`dev`, `server`, `any`), `stamp`, `paths`, `closes`, `exit`, `priority` (lower runs first, default 50), `claimed_by`, `claimed_at`, `created`. Unknown keys are errors in `lk check`.
+Keys: `id`, `kind` (`task`, `question`, `plan`), `title`, `state`, `plan`, `phase`, `phases` (plans), `depends_on`, `waits_on`, `lane` (`dev`, `server`, `any`), `stamp`, `paths`, `closes`, `exit`, `priority` (lower runs first, default 50; on a plan it orders plans in views), `estimate` (positive number, optional), `summary` (one plain sentence for reports, no ids), `internal` (`true` hides the item or plan from client reports), `claimed_by`, `claimed_at`, `landed_at` and `answered_at` (stamped by lanekit when a task lands or a question is answered), `stacked_on` (set by `lk claim --stacked`), `created`. Unknown keys are errors in `lk check`.
 
 States: task `open claimed needs-input review landed dropped`; question `open answered dropped`; plan `proposed active waiting done dropped`.
 
@@ -122,30 +122,95 @@ All commands accept `--json` and `--project <dir>`. Read commands also accept `-
 | `lk inbox [--who <name>]` | Open questions and `needs-input` tasks, most-blocking first. |
 | `lk graph [--plan <key>]` | Mermaid flowchart of items and dependencies. |
 | `lk show <id>` | Print the file. |
-| `lk new <task\|question\|plan> --title ...` | Create an item. Flags: `--id` (plans), `--plan`, `--phase`, `--phases`, `--depends a,b`, `--waits-on`, `--lane`, `--stamp`, `--paths a,b`, `--closes a,b`, `--exit`, `--priority`, `--body`. |
+| `lk new <task\|question\|plan> --title ...` | Create an item. Flags: `--id` (plans), `--plan`, `--phase`, `--phases`, `--depends a,b`, `--waits-on`, `--lane`, `--stamp`, `--paths a,b`, `--closes a,b`, `--exit`, `--priority`, `--estimate`, `--summary`, `--internal`, `--body`. |
 | `lk new --batch <file.json>` | Create many items in one commit. `depends_on` and `plan` may name another entry's `ref`. |
 | `lk id <PREFIX> [-n N]` | Allocate N ids for a prefix (used for gap ids). |
-| `lk claim <id> [--as <actor>]` | Claim an eligible task. |
+| `lk claim <id> [--as <actor>] [--stacked]` | Claim an eligible task. `--stacked` also accepts a task whose open dependencies are all tasks in `review`. |
 | `lk release <id>` | Give a claimed task back. |
 | `lk done <id> [--landed] [--commits <range>] [--result <text>] [--note <text>]` | Move to `review`, or to `landed` with `--landed`. Appends a run record. |
 | `lk block <id> --question <text> [--who <name>]` | Move a claimed task to `needs-input`. |
 | `lk ask --title ... --who <name> [--blocks a,b] [--body ...]` | Create a question and make the listed items depend on it. |
 | `lk answer <id> <text>` | Answer a question, or a `needs-input` task. |
 | `lk set <id> <key>=<value>...` | Edit frontmatter keys. An empty value removes the key. |
-| `lk check` | Validate everything. Exit 1 if any defect. |
-| `lk` | The current lane and its claimed item, one line per plan, and the first 10 inbox lines for `user`. |
+| `lk check` | Validate everything. Exit 1 if any defect. Also prints warnings (exit code unaffected): claims older than 24 h, reviews older than 48 h, tasks with all dependencies resolved that still carry `waits_on`, stacked items whose base was rejected or dropped. |
+| `lk` | The dashboard: who holds what, plan progress, what needs you, what is next (see Dashboard). |
+| `lk report [--audience team\|client] [--format md\|html] [--out <file>] [--since <YYYY-MM-DD>] [--plan <key>]` | Progress report for colleagues or a client (see Reports). |
+| `lk portfolio [--group <g>]` | All projects of this machine by priority. Works from any directory. |
+| `lk init --project <name> --prefix <PFX> --store <remote or path> [--integration <branch>] [--priority <n>] [--group <g>]` | In a repo without `lanekit.json`: write it, initialise the store, register the project. |
 | `lk lane add <name> [--path <dir>] [--kind dev\|server]` | Register an existing checkout (default: the project directory) as a lane. |
 | `lk lane create <name> [--kind ...] [--path <dir>]` | Clone `origin` to `<project dir>-lane-<name>`, copy `lane.copy` files, run `lane.setup`, register the lane. A failed setup leaves the clone unregistered. |
 | `lk lane list` | Lanes of this project: name, kind, path, branch, claimed item. |
 | `lk lane remove <name>` | Unregister a lane. Refused while it has a claimed task. Never deletes the directory. |
 | `lk up`, `lk down` | Run `services.up` or `services.down`. `up` first stops another active project, unless that project has a task claimed from this machine. |
-| `lk start [<id>]` | Inside a lane: pick a task, run `lk up`, reset `lane/<name>` to `origin/<landBranch>`, then claim the task and print it. The claim comes last, so a failing `up` leaves nothing claimed. |
+| `lk start [<id>] [--stacked]` | Inside a lane: pick a task, run `lk up`, reset `lane/<name>` to `origin/<landBranch>`, then claim the task and print it. The claim comes last, so a failing `up` leaves nothing claimed. |
 | `lk land [--no-item] [--to <branch>]` | Inside a lane: rebase, run the gate, push without force, mark the task landed. |
 | `lk run [--once] [--lane <name>]` | The unattended runner for a server lane. |
 | `lk pause [--machine <m>] [--until <ISO>] [--reason <text>]`, `lk resume [--machine <m>]` | Pause or resume the runner of a machine. |
 | `lk accept <id>` | Inside a dev lane: land the work the runner published for review. |
 | `lk reject <id> --note <text>` | Send a task in review back to open. |
 | `lk help`, `lk <command> --help` | Print usage. |
+
+## Estimates, progress and forecast
+
+The weight of a task is its `estimate` when it has one. Without one, lanekit derives the weight from the history in the store, with no network and no model call, and writes nothing back:
+
+1. If at least 3 landed tasks share the task's size class (its `stamp`, or `none`) and have both `claimed_at` and `landed_at`, the weight is the median working time of that class in hours (each time capped at 48 h, so parked items do not count), divided by the median of all such landed tasks. The project-wide median task weighs 1.
+2. Otherwise the weight is 1.
+
+A group (a plan, a phase, a project) reports `done` (landed), `inFlight` (claimed, review, needs-input), `todo` and `blocked` (open, with an unresolved dependency or a `waits_on`), by weight and by count, with how many weights are explicit, calibrated or default. Dropped items and questions are not counted. Open questions that block a group appear as "waiting on <who>". The percent is rounded down, so 100% means everything has landed. When more than half of the weights are default, the dashboard and the reports say "estimates are rough".
+
+The forecast uses the landed weight of the last 14 days (by `landed_at`) divided by 14 as the speed. The date range for the remaining weight runs from speed x 1.3 to speed x 0.7. With fewer than 3 dated landings in that window, or a speed of 0, lanekit prints "no forecast yet". The weight that waits on answers is shown next to the date, because the date assumes those answers arrive.
+
+## Dashboard
+
+Bare `lk` prints the dashboard. It uses colour only on a terminal with `NO_COLOR` unset, fits the terminal width and truncates titles with `…`. Plans that are done are left out; plans with nothing eligible and everything waiting go under "Waiting".
+
+```
+demo  ·  12 commits waiting to be merged into main
+
+Now
+box:a  DEMO-0004  Parse the instrument file and report every row that fails the checksum  3h
+box:a  DEMO-0010  task 10  review 5h
+box:b  DEMO-0005  task 5  stacked on DEMO-0010  30h  stale?
+
+Plans
+alpha    ███████▓▓▓▓▓░░░░░░░░   33%  5/15 pts  2 in flight  ETA 2026-07-07 to 2026-07-25
+         waiting on user (1); 1 of the remaining 10 wait on answers
+gamma    ▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░    0%  0/2  1 in flight  ETA 2026-06-19 to 2026-06-23
+
+Waiting
+  beta     0%  waiting on client (1), user (1)
+overall  █████▓▓▓▓▓▓░░░░░░░░░   26%  ETA 2026-07-15 to 2026-08-10
+         3 of the remaining 14 wait on answers
+estimates are rough: 7 of 11 items have no size yet
+
+Needs you (1)
+Which vendor do we pick?                                                         DEMO-0020  blocks 2
+
+Next up
+task 6                                                                                     DEMO-0006
+task 11                                                                                    DEMO-0011
+```
+
+## Reports
+
+`lk report` prints a report to stdout, or to `--out <file>`. `--since` (default: 7 days ago) sets the "delivered" window by `landed_at`. `--plan` limits it to one plan.
+
+- `team` (default): item ids, actors, blockers, stale claims (24 h) and stale reviews (48 h).
+- `client`: no ids, no lane, machine or actor names, no stamps, no paths. It uses `summary` and falls back to the title. Plans with `internal: true` are left out. Internal items of a visible plan count in the progress but are not listed. "Waiting on" lists only `waits_on` values other than `user`, as "Waiting on <who>: <title>".
+- `--format html` is one self-contained file with CSS bars, light and dark colours, an A4 print layout and escaped text.
+
+## Several projects on one machine
+
+Each project has its own store with its own remote. `lk init` sets a project up; a local bare repository path works as the store, so a private project needs no hosting. `lk portfolio` loads every project in `machine.json` from its own path, reads its own store checkout and prints the projects by priority with progress, in-flight count, items waiting on you and the next task. A store that cannot be read is listed with the reason.
+
+**Isolation rule.** One store per project, each with its own remote. lanekit never copies item text from one store to another. Cross-project views are computed locally and printed locally; `lk portfolio` only reads.
+
+The unattended runner respects the priority. A tick that would take the machine to `maxActiveLanes` (counting claims in all registered projects) yields, with the log line "yielding to <project>", when a registered project with a smaller priority number has an eligible task the runner could take and a free server lane. When the cap is already reached, the tick waits. A project whose store cannot be read is neither counted nor yielded to.
+
+## Stacked claims
+
+A task whose open dependencies are all tasks in `review` can be claimed with `lk claim <id> --stacked`. lanekit records `stacked_on: [ids]`. The paths rule does not block a stacked claim on its own base. `lk start <id> --stacked` cuts the lane from `origin/review/<base>` (one base only). `lk check` warns when the base was rejected, released or dropped.
 
 ## Lane setup
 
@@ -246,6 +311,8 @@ A task is eligible for a lane when all of these hold:
 - `waits_on` is empty;
 - its `lane` is `any` or the requested lane;
 - its `paths` do not overlap the `paths` of any `claimed` or `review` task.
+
+With `--stacked`, an open dependency that is a task in `review` does not block, and that task is skipped in the paths rule.
 
 Paths overlap when they are equal or one is a directory prefix of the other on a path segment boundary: `src/a/` overlaps `src/a/b.ts`, but `src/a` does not overlap `src/ab`.
 
