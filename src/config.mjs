@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DEFAULT_AGENT } from "./agents/index.mjs";
 import { UsageError } from "./errors.mjs";
 
 const KNOWN = ["project", "idPrefix", "store", "gaps", "integrationBranch", "landBranch", "lane", "gate", "services", "stamps", "run"];
@@ -76,9 +77,15 @@ function parseRun(file, v) {
 
 function parseRunner(file, v) {
   const runner = plainObject(file, "runner", v);
-  onlyKeys(file, "runner", runner, ["claude", "wrap", "minFreeMemMb", "minFreeDiskGb", "idleSleepSec", "limitSleepSec"]);
+  onlyKeys(file, "runner", runner, ["agent", "bin", "claude", "wrap", "minFreeMemMb", "minFreeDiskGb", "idleSleepSec", "limitSleepSec"]);
+  const claude = optionalString(file, "runner.claude", runner.claude, null);
+  const bin = optionalString(file, "runner.bin", runner.bin, null);
+  if (claude !== null && bin !== null && claude !== bin) {
+    throw new UsageError(`${file}: "runner.claude" is a deprecated alias of "runner.bin" and the two differ; keep "runner.bin" only`);
+  }
   return {
-    claude: optionalString(file, "runner.claude", runner.claude, "claude"),
+    agent: optionalString(file, "runner.agent", runner.agent, DEFAULT_AGENT),
+    bin: bin ?? claude,
     wrap: optionalString(file, "runner.wrap", runner.wrap, ""),
     minFreeMemMb: number(file, "runner.minFreeMemMb", runner.minFreeMemMb, 1500),
     minFreeDiskGb: number(file, "runner.minFreeDiskGb", runner.minFreeDiskGb, 5),

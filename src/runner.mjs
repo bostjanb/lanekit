@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { agentAdapter, DEFAULT_AGENT } from "./agents/index.mjs";
 import { blockTask } from "./commands/block.mjs";
 import { down } from "./commands/down.mjs";
 import { markDone } from "./commands/done.mjs";
@@ -17,9 +18,6 @@ import { readActive } from "./machine-state.mjs";
 import { startDecision } from "./portfolio.mjs";
 import { shortOf } from "./resources.mjs";
 import { expandCommand } from "./shell.mjs";
-
-const LIMIT = /usage limit|rate limit|limit (will )?reset|overloaded|529|429/i;
-const LOST_SESSION = /no conversation found|session .*not found/i;
 
 const DEFAULT_IMPLEMENT = `You are working in the lane {lane}, on a checkout of origin/{target}. Implement the work item below completely.
 Commit your work in this checkout with conventional commit messages and leave the working tree clean. Do not push and do not edit the item file.
@@ -112,8 +110,8 @@ function fail(t, j, message) {
   return "stop";
 }
 
-function newSession(j) {
-  j.sessionId = crypto.randomUUID();
+function newSession(t, j) {
+  j.sessionId = t.agent.newSession();
   j.sessionStarted = false;
 }
 
@@ -126,7 +124,7 @@ function fixRound(t, j, findings, why) {
   j.phase = "implement";
   j.attempts = 0;
   j.lastError = null;
-  newSession(j);
+  newSession(t, j);
   save(t, j);
   return "next";
 }
@@ -138,17 +136,6 @@ function readOutcome(t) {
   } catch {
     return null;
   }
-}
-
-function limitResume(t, text) {
-  const now = Date.now();
-  const candidates = [];
-  const epoch = /\b(1\d{9})\b/.exec(text);
-  if (epoch) candidates.push(Number(epoch[1]) * 1000);
-  const iso = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?/.exec(text);
-  if (iso) candidates.push(Date.parse(iso[0]));
-  const when = candidates.find((c) => Number.isFinite(c) && c > now);
-  return new Date(when ?? now + t.ctx.machine.runner.limitSleepSec * 1000).toISOString();
 }
 
 async function runAgent(t, j, { model, prompt }) {
@@ -165,44 +152,30 @@ async function runAgent(t, j, { model, prompt }) {
   if (j.bodyChanged) prefix.push("Note: the item text changed since the last run; read it again below.");
   if (j.attempts > 0 && j.lastError) prefix.push(`Note: the previous run failed: ${j.lastError}`);
   const text = prefix.length ? `${prefix.join("\n")}\n\n${prompt}` : prompt;
-  const argv = [
-    ...t.wrap,
-    machine.runner.claude,
-    "-p",
-    text,
-    "--model",
+  const { argv } = t.agent.command({
+    bin: machine.runner.bin ?? t.agent.defaultBin,
+    session: j.sessionId,
+    resume,
+    prompt: text,
     model,
-    "--max-turns",
-    String(t.run.maxTurns),
-    "--output-format",
-    "json",
-    "--permission-mode",
-    "auto",
-    resume ? "--resume" : "--session-id",
-    j.sessionId,
-  ];
+    maxTurns: t.run.maxTurns,
+  });
   t.log(`agent ${resume ? "resume" : "start"} session=${j.sessionId} model=${model}`);
-  const r = await exec(argv, { cwd: lane.path });
-  let obj = null;
-  try {
-    const parsed = JSON.parse(r.stdout);
-    obj = Array.isArray(parsed) ? (parsed.at(-1) ?? null) : parsed;
-  } catch {}
-  const failed = r.code !== 0 || obj?.is_error === true;
-  const errorText = failed ? [obj?.result, obj ? "" : r.stdout, r.stderr].filter(Boolean).join("\n") : "";
-  appendLog(t.files.log, `agent exit ${r.code}${obj?.result ? `: ${String(obj.result).slice(0, 2000)}` : ""}${r.stderr ? `\n${r.stderr}` : ""}`);
-  j.turns += Number(obj?.num_turns ?? 0) || 0;
-  j.cost += Number(obj?.total_cost_usd ?? obj?.cost_usd ?? 0) || 0;
+  const r = await exec([...t.wrap, ...argv], { cwd: lane.path });
+  const c = t.agent.classify(r);
+  appendLog(t.files.log, `agent exit ${r.code}${c.summary ? `: ${c.summary}` : ""}${r.stderr ? `\n${r.stderr}` : ""}`);
+  j.turns += c.turns;
+  j.cost += c.cost;
   j.bodyChanged = false;
-  if (failed && resume && LOST_SESSION.test(errorText)) newSession(j);
+  if (resume && c.lostSession) newSession(t, j);
   save(t, j);
   const wip = lanTry(t, ["push", "--force", "origin", `HEAD:${wipRef(t, j.id)}`]);
   if (wip.code !== 0) t.log(`wip push failed: ${wip.stderr.trim()}`);
-  return { failed, errorText, code: r.code, limit: failed && LIMIT.test(errorText) };
+  return { failed: !c.ok, errorText: c.errorText, code: r.code, limit: c.limit, retryAt: c.retryAt };
 }
 
 function pauseForLimit(t, res) {
-  const until = limitResume(t, res.errorText);
+  const until = res.retryAt ?? new Date(Date.now() + t.ctx.machine.runner.limitSleepSec * 1000).toISOString();
   writeControl(t.ctx.store, t.ctx.machine.machine, { pausedUntil: until, reason: "limit" }, `pause(${t.ctx.machine.machine}): limit`);
   t.log(`usage limit, paused until ${until}`);
   return "stop";
@@ -258,7 +231,7 @@ async function implement(t, j) {
   j.findings = [];
   j.attempts = 0;
   j.lastError = null;
-  newSession(j);
+  newSession(t, j);
   save(t, j);
   return "next";
 }
@@ -354,7 +327,8 @@ function newJournal(t, rec) {
   return {
     id: rec.stem,
     phase: "implement",
-    sessionId: crypto.randomUUID(),
+    agent: t.agent.name,
+    sessionId: t.agent.newSession(),
     sessionStarted: false,
     attempts: 0,
     round: 0,
@@ -398,6 +372,12 @@ async function locked(t) {
   let state = store.load();
   let journal = readJournal(files.journal);
   if (journal) {
+    journal.agent ??= DEFAULT_AGENT;
+    if (journal.agent !== t.agent.name) {
+      throw new Refused(
+        `journal ${files.journal} was written by agent ${journal.agent} but the machine file selects ${t.agent.name}; select ${journal.agent} again to finish it or delete the journal to discard that run`,
+      );
+    }
     const rec = state.byId.get(journal.id);
     if (rec?.fm.state === "claimed" && rec.fm.claimed_by === actor) {
       // the journal and the store agree
@@ -467,6 +447,7 @@ export async function tick(ctx) {
   const files = runFiles(home, project.project, lane.name);
   fs.mkdirSync(files.dir, { recursive: true });
   const t = {
+    agent: agentAdapter(machine.runner.agent),
     ctx,
     files,
     run: project.run,

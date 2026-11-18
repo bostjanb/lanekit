@@ -16,7 +16,7 @@ function world({ steps = [], gate = [], run = {}, runner = {}, tasks = 1, extra 
     run: { models: { default: "m1" }, ...(reviewPrompt ? { reviewPrompt: "review.md", reviewModel: "m2" } : {}), ...run },
     ...extra,
   });
-  writeMachine(env, { runner: { claude: FAKE, minFreeMemMb: 0, minFreeDiskGb: 0, ...runner } });
+  writeMachine(env, { runner: { bin: FAKE, minFreeMemMb: 0, minFreeDiskGb: 0, ...runner } });
   const lane = makeLane(env, "s", ["--kind", "server"]);
   for (let i = 0; i < tasks; i++) lkOk(env, ["new", "task", "--title", `work ${i + 1}`, "--lane", "server"]);
   const scenario = path.join(env.root, "scenario.json");
@@ -443,4 +443,62 @@ test("lk run refuses a dev lane and a missing run block", () => {
   const p = lk(plain, ["run", "--once"]);
   assert.equal(p.status, 1);
   assert.match(p.stderr, /run/);
+});
+
+test("the journal records the agent, and a journal of another agent is refused untouched", () => {
+  const w = world({ steps: [{ exit: 1, error: "crashed" }, done] });
+  tick(w);
+  assert.equal(journal(w).agent, "claude-code");
+  const other = { ...journal(w), agent: "other" };
+  fs.writeFileSync(journalPath(w), JSON.stringify(other));
+  const r = lkIn(w.env, w.lane, ["run", "--once"]);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /was written by agent other but the machine file selects claude-code/);
+  assert.deepEqual(journal(w), other);
+  assert.equal(calls(w).length, 1);
+  assert.equal(state(w), "claimed");
+});
+
+test("a journal without an agent field is a Claude Code journal and is resumed", () => {
+  const w = world({ steps: [{ exit: 1, error: "crashed" }, done] });
+  tick(w);
+  const { agent, ...old } = journal(w);
+  assert.equal(agent, "claude-code");
+  fs.writeFileSync(journalPath(w), JSON.stringify(old));
+  assert.match(tick(w), /tick: finished DEMO-0001/);
+  assert.equal(calls(w).length, 2);
+});
+
+test("an unknown runner.agent is a usage error that names the known agents", () => {
+  const w = world({ steps: [done], runner: { agent: "nope" } });
+  const r = lkIn(w.env, w.lane, ["run", "--once"]);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /unknown agent "nope"; known agents: claude-code/);
+  assert.equal(calls(w).length, 0);
+});
+
+test("the deprecated runner.claude still selects the binary", () => {
+  const w = world({ steps: [done], runner: { bin: undefined, claude: FAKE } });
+  assert.match(tick(w), /tick: finished DEMO-0001/);
+  assert.equal(calls(w).length, 1);
+});
+
+test("a limit that states its reset time pauses until exactly that time", () => {
+  const w = world({ steps: [{ exit: 1, error: "usage limit reached, resets 2099-01-02T03:04:05Z" }] });
+  assert.match(tick(w), /tick: stopped DEMO-0001 \(limit\)/);
+  const control = JSON.parse(fs.readFileSync(path.join(storeDir(w.env), "control", "m.json"), "utf8"));
+  assert.equal(control.pausedUntil, "2099-01-02T03:04:05.000Z");
+});
+
+test("a resume that lost its session rotates to a new session and starts it", () => {
+  const w = world({ steps: [{ exit: 1, error: "crashed" }, { exit: 1, error: "No conversation found with session ID x" }, done] });
+  tick(w);
+  const first = journal(w).sessionId;
+  tick(w);
+  const rotated = journal(w).sessionId;
+  assert.notEqual(rotated, first);
+  assert.equal(journal(w).sessionStarted, false);
+  assert.match(tick(w), /tick: finished DEMO-0001/);
+  const last = calls(w)[2].argv;
+  assert.equal(last[last.indexOf("--session-id") + 1], rotated);
 });

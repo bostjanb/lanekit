@@ -83,6 +83,9 @@ test("the runner block of the machine file is validated with clear errors and de
       [{ colour: 1 }, /unknown key "runner.colour"/],
       [{ minFreeMemMb: -1 }, /"runner.minFreeMemMb" must be a number >= 0/],
       [{ claude: "" }, /"runner.claude" must be a non-empty string/],
+      [{ bin: "" }, /"runner.bin" must be a non-empty string/],
+      [{ agent: "" }, /"runner.agent" must be a non-empty string/],
+      [{ claude: "a", bin: "b" }, /"runner.claude" is a deprecated alias of "runner.bin" and the two differ/],
       [[], /"runner" must be an object/],
     ];
     for (const [runner, message] of cases) {
@@ -90,7 +93,22 @@ test("the runner block of the machine file is validated with clear errors and de
       assert.throws(() => loadMachine(), (e) => e instanceof UsageError && message.test(e.message));
     }
     fs.writeFileSync(file, JSON.stringify({}));
-    assert.deepEqual(loadMachine().runner, { claude: "claude", wrap: "", minFreeMemMb: 1500, minFreeDiskGb: 5, idleSleepSec: 300, limitSleepSec: 1800 });
+    assert.deepEqual(loadMachine().runner, { agent: "claude-code", bin: null, wrap: "", minFreeMemMb: 1500, minFreeDiskGb: 5, idleSleepSec: 300, limitSleepSec: 1800 });
+  } finally {
+    delete process.env.LANEKIT_MACHINE;
+  }
+});
+
+test("runner.claude still names the binary and may repeat runner.bin", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lk-mach-"));
+  const file = path.join(dir, "machine.json");
+  process.env.LANEKIT_MACHINE = file;
+  try {
+    for (const [runner, bin] of [[{ claude: "/opt/c" }, "/opt/c"], [{ bin: "/opt/b" }, "/opt/b"], [{ claude: "/opt/c", bin: "/opt/c" }, "/opt/c"]]) {
+      fs.writeFileSync(file, JSON.stringify({ runner }));
+      assert.equal(loadMachine().runner.bin, bin);
+    }
+    assert.equal("claude" in loadMachine().runner, false);
   } finally {
     delete process.env.LANEKIT_MACHINE;
   }
