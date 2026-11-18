@@ -17,6 +17,7 @@ import { appendLog, readJournal, runFiles, writeJournal } from "./journal.mjs";
 import { takeLock } from "./lock.mjs";
 import { readActive } from "./machine-state.mjs";
 import { startDecision } from "./portfolio.mjs";
+import { writeStatusPage } from "./status-page.mjs";
 import { resolveModel } from "./tiers.mjs";
 import { shortOf } from "./resources.mjs";
 import { expandCommand } from "./shell.mjs";
@@ -525,11 +526,11 @@ export async function tick(ctx) {
   };
   // The lane's activity record in the store (SPEC 8.10): written when it changes and, while
   // the tick works, at most once per heartbeat interval. A failed write is logged, never fatal.
-  const record = (fn) => {
+  const record = (fn, what = "activity") => {
     try {
       fn();
     } catch (e) {
-      t.log(`activity write failed: ${e.message.split("\n")[0]}`);
+      t.log(`${what} write failed: ${e.message.split("\n")[0]}`);
     }
   };
   t.activity = (text) => {
@@ -550,7 +551,9 @@ export async function tick(ctx) {
   const beat = setInterval(() => t.doing && record(() => setActivity(ctx.store, ctx.actor, t.doing, { heartbeatSec: t.heartbeatSec })), t.heartbeatSec * 1000);
   beat.unref();
   try {
-    return await locked(t);
+    const r = await locked(t);
+    if (r.status !== "offline") record(() => writeStatusPage({ ...ctx, state: ctx.store.load() }), "status page");
+    return r;
   } finally {
     clearInterval(beat);
     release();

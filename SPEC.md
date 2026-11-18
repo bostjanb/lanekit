@@ -51,6 +51,7 @@ plans/<key>.md         plans (key is a lowercase slug)
 counters.json          {"DEMO": 12, "GAP": 40}: last allocated number per prefix
 control/<machine>.json runner pause state (see 8.7)
 activity/<machine>/<lane>.json  what a lane is doing, with a heartbeat (see 8.10)
+STATUS.md              the status page (see 9.7), when written
 archive/               anything; ignored by lanekit
 ```
 
@@ -525,6 +526,7 @@ exit 0, nothing done. Steps, in order:
    until the item leaves the lane or the tick must stop.
 
 A tick that stops on a usage limit reports `stopped (limit)`; later ticks report `paused`.
+At the end of every tick that could sync, the runner writes the status page (9.7).
 Without `--once`, `lk run` repeats ticks forever, sleeping `idleSleepSec` after a tick that
 did nothing and `limitSleepSec`-bounded sleeps while paused.
 
@@ -773,6 +775,29 @@ and a list in HTML; JSON holds `lanesAndHosts: { machines: [{ machine, working, 
 landed7, landed14, claimToReview, claimToLanded, share, actors: [...] }] }`, durations in
 milliseconds; each actor adds `activity`: `null` or `{ text, since, heartbeat, heartbeatSec,
 ageMs, heartbeatAgeMs, stale }`. The client report has none. No per-task progress percentage is shown anywhere.
+
+### 9.7 Status page
+
+`lk status-page [--out <path>]` (read command) writes a Markdown page into the store,
+default `STATUS.md` at its root. `--out` must be a relative `.md` path inside the store and
+outside `items/`, `plans/`, `control/`, `activity/` and `counters.json`; anything else is a
+usage error. The page holds, in order: `# <project> status`; the line `Generated <UTC time>
+by <machine>.`; the land branch line and every paused machine (all `control/*.json`, 8.7);
+**Now** (claimed and review tasks with actor, state, `claimed_at`, `stale?`, `stacked on`
+and the 13.4 reasons); **Plans** (as 9.4, bars as text in backticks, 10 cells); **Needs
+<user>** (the inbox digest of 5.1 for the machine `user`, with ids, without the reply
+line); **Waiting on others**; **Results of the last 7 days** (the 13.4 classification:
+the tasks that need attention with their reasons, then the count that finished cleanly);
+**Gaps** when configured; **Next up**; **Lanes and hosts** (9.6, the activity with its
+`since` and `heartbeat current`, `set by hand` or `no heartbeat since <time>`). No colour,
+no column padding, every time absolute (UTC), so the page is the same an hour later when
+nothing changed.
+
+The page is written in one store commit `status: <path>` when its text differs from the
+stored page apart from the `Generated` line; otherwise nothing is written. The runner calls
+it at the end of every tick that could sync (8.3), with `STATUS.md`; a failed write is
+logged. Runners on several machines write the same page; it differs between them only when
+their machine files name different `user`s.
 
 ## 10. Portfolio and priority
 

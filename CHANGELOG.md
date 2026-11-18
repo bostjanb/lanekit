@@ -86,6 +86,10 @@ and command behaviour may change between minor versions.
   at least 60). The dashboard's and team report's Lanes and hosts show it, and `no heartbeat
   since <time>` past three intervals. JSON: each `lanesAndHosts` actor adds `activity`. See
   SPEC 8.10.
+- `lk status-page [--out <path in store>]`: the dashboard, the results that need attention
+  and the user's inbox digest as a Markdown page in the store (default `STATUS.md`), for
+  reading on a phone through the git host. One commit per change, none when only the
+  Generated line moved. The runner writes it at the end of every tick. See SPEC 9.7.
 
 ### Fixed
 

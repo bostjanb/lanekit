@@ -370,6 +370,7 @@ This table is generated from the `meta` block of each command.
 | `lk status [--plan <key>]` | Per plan and phase: counts by state and every open item |
 | `lk graph [--plan <key>]` | Mermaid flowchart of items and dependencies |
 | `lk report [--audience team\|client] [--format md\|html] [--out <file>] [--since <YYYY-MM-DD>] [--plan <key>]` | Progress report for colleagues or a client, as Markdown or one HTML file |
+| `lk status-page [--out <path in store>]` | Write the dashboard, results and inbox digest as a Markdown page into the store |
 | `lk portfolio [--group <g>]` | Every registered project on this machine by priority: progress, what waits on you, what is next |
 
 **Setup, lanes and services**
@@ -772,6 +773,10 @@ loginctl enable-linger "$USER"
 Lingering keeps the user service running after logout and starts it at boot. `Restart=always` restarts it after a crash. When systemd stops the service, the whole process tree is killed. A runner killed by SIGKILL outside a supervisor leaves its agent child running, so always use one.
 
 `lk pause [--until <ISO>] [--reason ...]` stops the runner from starting work on this machine; `--machine <name>` pauses another machine. `lk resume` lifts it. A usage limit pauses the machine by itself until the reset time the error names, or `limitSleepSec` later. A pause does not interrupt the running agent; it takes effect at the next tick.
+
+### Checking progress from a phone
+
+`lk status-page` writes `STATUS.md` at the root of the store: the dashboard (pauses, who holds what, plans with text bars, next up, lanes and hosts with their activity), the results of the last 7 days that need attention, and the open questions for the machine's `user` with their options. It is plain Markdown with headings and short lists, so the store's page on the git host reads well in a phone browser. `--out <path>` puts it elsewhere in the store. Times are absolute; the page is committed only when something other than its `Generated` line changed. The runner writes it at the end of every tick, so an owner who is away checks progress by opening the store repository on the phone: no machine to log in to, no agent, no tokens. Answer a question from any machine with `lk answer`.
 
 Recovery after a power cut: every claim and item state is a pushed commit in the store. The runner writes a journal (`$LANEKIT_HOME/runs/<project>/<lane>.json`) atomically before each step and pushes the lane head to `refs/wip/<machine>/<lane>/<id>` after every agent run. After a reboot the next tick finds the journal and the claimed task and continues at the recorded phase with the same agent session. A journal written by another agent is refused, not resumed. It never claims a second task. At most the last agent run is lost, and only if the disk is lost too. If a task is re-planned meanwhile, the work is parked on its `wip` ref and the lane is reset.
 

@@ -28,3 +28,13 @@ export function writeControl(store, machineName, control, message) {
   const file = controlFile(machineName);
   store.write(() => ({ writes: { [file]: `${JSON.stringify(control, null, 2)}\n` }, message, result: null }));
 }
+
+export function readControls(storeDir) {
+  let names = [];
+  try {
+    names = fs.readdirSync(path.join(storeDir, "control")).filter((n) => n.endsWith(".json") && NAME.test(n.slice(0, -5))).sort();
+  } catch {
+    return [];
+  }
+  return names.map((n) => ({ machine: n.slice(0, -5), ...readControl(storeDir, n.slice(0, -5)) }));
+}
