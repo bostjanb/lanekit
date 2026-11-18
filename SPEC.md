@@ -1,6 +1,6 @@
 # lanekit specification
 
-This file specifies the behaviour of lanekit 0.4. It is organised by topic. The README
+This file specifies the behaviour of lanekit 0.5. It is organised by topic. The README
 explains the ideas and shows how to use them; this file states the rules. The history of
 how the rules arrived is in `CHANGELOG.md`.
 
@@ -85,6 +85,7 @@ is an error naming the key.
 | `lane.setup` | optional list of commands run by `lk lane create` |
 | `lane.copy` | optional list of files copied by `lk lane create` |
 | `gate` | optional list of commands run before a push |
+| `precheck` | optional list of commands run by `lk precheck` and by the runner before it publishes for review (13.6) |
 | `services.up`, `services.down` | optional lists of commands |
 | `run` | optional runner settings (see 8.1) |
 | `agent` | optional; `tiers` (ordered list of lowercase names, last = strongest, default `["fast","standard","deep"]`), `efforts` (default `["low","medium","high"]`), `models` (tier or `default` to model name) and `rules` (path inside the project of the standing rules for agents, printed by `lk brief`). Unknown keys are errors |
@@ -177,6 +178,9 @@ byte for byte. A malformed line is an error with file and line number.
 | `stacked_on` | task | list of ids; set by a stacked claim; cleared by `release`, `reject` and `answer` of a `needs-input` task |
 | `review_at` | task | ISO date-time; stamped when the state changes to `review`; removed by `reject` |
 | `landed_at` | task | ISO date-time; stamped when the state changes to `landed` |
+| `result_red` | task | `true` when the stored result has a failing check (13.1) |
+| `precheck` | task | `passed <ISO time> <commit>`, written by `lk precheck` on the claimed task (13.6) |
+| `agent_runs`, `agent_turns`, `agent_cost`, `agent_cost_unit`, `agent_tier` | task | what the runner spent on the task, appended across runs (13.7) |
 | `answered_at` | question | ISO date-time; stamped when the state changes to `answered` |
 | `created` | all | ISO date, set by `new` |
 
@@ -314,7 +318,7 @@ is always released on exit, including on failure.
 | `lk start [<id>] [--stacked]` | See 6.4 |
 | `lk land [--no-item] [--to <branch>] [--force]` | See 7 |
 | `lk run`, `lk pause`, `lk resume`, `lk accept <id> [--force]`, `lk reject` | See 8 |
-| `lk agent-guide`, `lk brief` | See 13 |
+| `lk agent-guide`, `lk brief`, `lk results`, `lk exclusive`, `lk precheck` | See 13 |
 | `lk help`, `lk <command> --help` | Print usage |
 
 ## 6. Lanes and services
@@ -427,6 +431,7 @@ Machine file `runner` block (all keys optional; unknown keys are errors):
 | `minFreeDiskGb` | 5 | number >= 0 |
 | `idleSleepSec` | 300 | number >= 0 |
 | `limitSleepSec` | 1800 | number >= 0 |
+| `heavy` | `[]` | list of command prefixes that run under the machine-wide lock `heavy` (13.5) |
 
 `lk run` needs a `run` block, a land branch and a `server` lane. Gate commands run as `<wrap>
 sh -c <command>`, with `{lane}` and `{base}` expanded first.
@@ -498,7 +503,8 @@ did nothing and `limitSleepSec`-bounded sleeps while paused.
   session and `{findings}` filled; over it, block with the findings. `block`: block. No
   `reviewPrompt`: straight to `gate`.
 - **gate**: fetch, rebase onto `origin/<landBranch>` (a conflict aborts the rebase, blocks
-  the item naming the files and parks the work), run the `gate` commands under `wrap`. A
+  the item naming the files and parks the work), run the `precheck` commands (13.6), then
+  the `gate` commands under `wrap`. A
   failure counts as a `fix` review round, with the failing command and the last 200 lines
   of its output as findings. After a successful rebase `base` is the new
   `origin/<landBranch>`.
@@ -506,7 +512,7 @@ did nothing and `limitSleepSec`-bounded sleeps while paused.
   `review` with a run record appended to its body (lane, model, session ids, turns and cost
   summed from the agent results, commit range, review verdict, gate result) and, when the
   agent wrote a valid result file, the `## Result` section, `result_red` and the questions of
-  13.1; reset the lane
+  13.1, and the usage keys of 13.7; reset the lane
   to `origin/<landBranch>`; delete the journal. The commit range is `merge-base..HEAD`,
   computed at publish time. The runner never pushes to `landBranch` or `integrationBranch`.
   Crash safety order: push `review/<id>`, set the item `review`, reset the lane, delete the
@@ -608,8 +614,8 @@ fits the terminal width and truncates titles with `…`. Sections:
   missing); inside a lane, the lane and its claimed item; `paused until ...` when this
   machine is paused; per registered lane with a journal, `run <lane>: <phase> <id>`;
 - **Now**: all claimed and review tasks by `claimed_by`, with age since `claimed_at`,
-  `stale?` past 24 hours, and `stacked on`. A review row adds `red`, `N question(s)` (open
-  questions of its result) and `unverified` (13.1);
+  `stale?` past 24 hours, and `stacked on`. A review row adds the reasons of 13.4 that apply:
+  `red`, `N question(s)` (open questions of its result), `unverified` and `no result`;
 - **Plans**: plans not done; active first, then by plan priority, then key. Each shows bar,
   percent, weights, in-flight count and forecast, the plan title when it differs from the
   key, and who is waited on. Plans with nothing eligible and everything waiting go under
@@ -644,7 +650,8 @@ days ago) sets the "delivered" window by `landed_at`. Per plan: summary, percent
 delivered since the date, in progress, next (3), forecast, waiting by who.
 
 - `team` (default): item ids, actors, blockers, stale claims (24 hours) and stale reviews
-  (48 hours) under "Needs attention", and the Lanes and hosts table (9.6). Each delivered item with a result also shows its
+  (48 hours) under "Needs attention", the Cost of delivered work tables (13.7) and the Lanes
+  and hosts table (9.6). Each delivered item with a result also shows its
   `built` entries and the sum of its `checks`.
 - `client`: no ids, no lane, machine or actor names, no stamps, no paths, nothing from results. It uses `summary`
   and falls back to the title. Internal plans and internal items are left out of the lists,
@@ -1073,4 +1080,91 @@ blank line and the file `docs/agent-guide.md` verbatim (at most 70 lines): the l
 result file, what to do when stuck and what never to do. The test suite checks that every
 command and flag the guide names exists. A project refers to the command instead of
 copying the text. JSON: `{ version, text }`.
+
+### 13.4 `lk results`
+
+`lk results [--since <date|duration>] [--all]` is a read command: the digest a lead reads
+instead of every result. It lists the tasks that reached `review` or `landed` in the window
+(`review_at` or `landed_at` not before its start), by id. The window starts at `--since`
+(`YYYY-MM-DD`, an ISO date-time, or a duration `90m`, `6h`, `2d`); without it, at the last
+`lk results` run without `--since` on this machine, kept in `$LANEKIT_HOME/results/<project>.json`
+(`{ "lastSeen": <ISO> }`, never in the store), or 7 days back when there is none. An
+explicit `--since` does not move the mark.
+
+A task **needs attention** when its result is red (`result_red`), has an open question among
+its recorded questions, has a non-empty `unverified`, has no structured result (13.1), or is
+in `review` for more than 48 hours (`review_at`, else `claimed_at`). The reasons are the
+codes `red`, `open-questions`, `unverified`, `no-result`, `stale-review`; the dashboard Now
+row of a review task uses the same classification (9.4).
+
+The output is a line `since <UTC date time>` and one line per task that needs attention: `<id>
+<state> <title> checks <passed>/<total> questions <n> gaps <n> unverified <n> needs: <reasons>`
+(`checks -` without checks), then `N more finished cleanly`. `--all` lists the clean tasks as
+well, without the last line. JSON: `{ since, needsAttention, clean, tasks }`, `tasks` being the
+printed rows with `needs` as codes.
+
+### 13.5 `lk exclusive` and heavy commands
+
+Heavy commands (a full test run, a gate) should not run in two lanes of one machine at once.
+`lk exclusive [--name <lock>] [--wait <seconds>] -- <command...>` runs the command (an argument
+vector, no shell) while it holds the machine-wide lock `$LANEKIT_HOME/locks/<name>` (default
+name `heavy`; lowercase letters, digits, `.`, `_`, `-`). The lock file holds the pid of the
+`lk` process and a JSON line `{ actor, command, since }`. While another live process holds
+the lock, `lk exclusive` writes one line to standard error, `waiting for <actor> (<command>)
+since <time>`, and polls every 250 ms. The default wait is without end; with `--wait` it
+gives up after that many seconds (exit 2, `gave up after Ns waiting for ...`). A lock whose pid
+is no longer alive is taken over, so a killed holder never blocks anybody (a command it had
+started may keep running). The command's standard streams are inherited and its exit code is
+the exit code of `lk exclusive` (127 when it cannot start; 128 plus the signal number when
+killed). The lock is released when the command ends or `lk exclusive` dies. `lk exclusive`
+passes the held lock names to the command in `LANEKIT_EXCLUSIVE_HELD`, and a nested `lk
+exclusive` with a name in that list runs its command without waiting for itself.
+
+Machine file key `runner.heavy` (8.1) lists command prefixes. A `gate` command of `lk land` and
+`lk accept`, a `precheck` command (13.6), and the same commands in the runner, that start with
+one of the prefixes (after the `{lane}` and `{base}` expansion and leading white space) run
+under the lock `heavy` automatically, with the same waiting line. When the lock `heavy` is
+already held by an ancestor (`LANEKIT_EXCLUSIVE_HELD`), no second lock is taken.
+
+### 13.6 `lk precheck`
+
+Project key `precheck` is a list of commands with the placeholders and the `sh -c` rules of
+`gate` (1.3). `lk precheck` runs inside a lane and runs them in order in the lane directory,
+standard error merged into standard output. It stops at the first failure and exits 2 with
+`precheck failed: <command>` and the last 40 lines of that command's output; nothing else is
+printed. On success it prints `precheck passed at <short commit>` and, when the lane holds a
+claimed task, writes `precheck: passed <ISO time> <HEAD commit>` on it (one store commit,
+`precheck(<id>): passed <short commit>`); without a claimed task it says `no claimed task,
+nothing recorded`. A `precheck` key without that form is a `check` error.
+
+`lk done <id>` (to review, not with `--landed`) adds `warning: <id> has no passing precheck for
+HEAD <short commit>; run lk precheck` when the project has a `precheck` and the item's record
+does not name the current HEAD of the lane (or of the project directory outside a lane); the
+JSON holds `warnings`. The state change still happens.
+
+The runner runs the `precheck` commands itself in the `gate` phase, after the rebase and before
+the `gate` commands, and records the pass on the item. A failure is fed back like a review
+finding: the phase returns to `implement` with `precheck failed: <command>` and the last 40
+lines as the finding. At most 2 such rounds are made (the count is separate from
+`run.reviewRounds` and kept in the journal); a third failure moves the item to `needs-input`
+with the command and its output as the question, and parks the work. Commands matching
+`runner.heavy` take the machine-wide lock (13.5).
+
+### 13.7 Cost of a run
+
+When the runner publishes a task for review it adds to the item `agent_runs` (+1), `agent_turns`
+(+ the turns of the agent runs of that round), `agent_cost` (+ their cost) and `agent_cost_unit`
+(the adapter's `costUnit`; `mixed` when it differs from the recorded one), and sets `agent_tier`
+to the task's `tier` when it has one. `agent_cost` and the unit are written only when at least
+one agent run reported a cost (`costReported` in `docs/agents.md`); an adapter that reports none
+leaves them absent. The unit is never assumed. `agent_runs` and `agent_turns` are non-negative
+integers (`agent_runs` positive), `agent_cost` a non-negative number, the others one word.
+`lk show --json` adds `usage: { runs, turns, cost, costUnit, tier }` (`null` without
+`agent_runs`; `cost` and `costUnit` `null` when not reported).
+
+The team report has a **Cost of delivered work** section when a task landed since `--since`
+has `agent_runs`: two tables, per `tier` and per `role` (`(none)` for a task without one, last),
+with the number of items, the median turns and the median cost with its unit, or `not
+reported by the agent` when no item of the row has a cost. It says that cost is what the agent
+reported and may be absent. The client report never shows it.
 

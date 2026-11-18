@@ -52,6 +52,26 @@ and command behaviour may change between minor versions.
   times and the share of landed weight, with `no history yet` below three landed tasks. New
   stamp `review_at`. See SPEC 9.6.
 
+- `lk results [--since <date|duration>] [--all]`: the exceptions-only digest of what reached
+  review or landed since you last looked; the dashboard Now rows share its classification.
+  See SPEC 13.4.
+
+- `lk exclusive [--name <lock>] [--wait <seconds>] -- <command...>`: runs a command under a
+  machine-wide lock, so heavy commands of two lanes take turns; a dead holder is taken over.
+  Machine file key `runner.heavy` makes matching gate and precheck commands take the lock
+  automatically. See SPEC 13.5.
+
+- `lk precheck` and the project key `precheck`: run the cheap checks in the lane, stop at the
+  first failure and print only its last 40 lines, record the pass on the claimed task.
+  `lk done` warns without a passing precheck for HEAD; the runner prechecks before it
+  publishes and gives a failure back to the agent for at most 2 rounds. See SPEC 13.6.
+
+- Cost of a run: the runner records `agent_runs`, `agent_turns`, `agent_cost`,
+  `agent_cost_unit` and `agent_tier` on a task, summed across runs, from what the adapter
+  reports (adapter member `costUnit`, `classify` field `costReported`). `lk show --json` has
+  `usage`, and the team report has a Cost of delivered work table per tier and per role. A
+  missing cost is never shown as 0. See SPEC 13.7 and docs/agents.md.
+
 ### Fixed
 
 - `lk plan apply` no longer loses the allocated ids when writing the document fails: the

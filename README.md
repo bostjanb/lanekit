@@ -375,6 +375,9 @@ This table is generated from the `meta` block of each command.
 | --- | --- |
 | `lk brief <id> [--budget <chars>] [--format md\|json]` | One document with everything needed to do one task, or to review it |
 | `lk agent-guide [--format md]` | Print the guide for an agent working in a lane |
+| `lk precheck` | Inside a lane: run the project's precheck commands and record the pass on the claimed task |
+| `lk exclusive [--name <lock>] [--wait <seconds>] -- <command...>` | Run a command while holding a machine-wide lock; wait for the other lane's turn |
+| `lk results [--since <date\|duration>] [--all]` | Tasks that reached review or landed since you last looked, those needing attention in full |
 
 **Unattended runner**
 
@@ -418,7 +421,7 @@ created: 2026-01-15
 Free text.
 ```
 
-Keys: `id`, `kind`, `title`, `handle`, `state`, `plan`, `phase`, `phases` (plans), `depends_on`, `waits_on`, `lane` (`dev`, `server`, `any`), `stamp`, `paths`, `closes`, `exit`, `priority` (lower runs first, default 50; on a plan it orders plans in views), `estimate` (a positive number), `summary` (one plain sentence for reports, no ids), `internal` (`true` hides the item or plan from client reports), `claimed_by`, `claimed_at`, `landed_at`, `answered_at`, `stacked_on` and `created`. lanekit sets the last six. An unknown key is an error in `lk check`. SPEC.md has the full rules.
+Keys: `id`, `kind`, `title`, `handle`, `state`, `plan`, `phase`, `phases` (plans), `depends_on`, `waits_on`, `lane` (`dev`, `server`, `any`), `stamp`, `role`, `tier`, `effort`, `paths`, `closes`, `exit`, `priority` (lower runs first, default 50; on a plan it orders plans in views), `estimate` (a positive number), `summary` (one plain sentence for reports, no ids), `internal` (`true` hides the item or plan from client reports) and `created`. lanekit sets `claimed_by`, `claimed_at`, `review_at`, `landed_at`, `answered_at`, `stacked_on`, `result_red`, `precheck` and the `agent_*` usage keys. An unknown key is an error in `lk check`. SPEC.md has the full rules.
 
 An id is resolved when its task is `landed`, its question `answered`, its plan `done`, or its gap closed. `dropped` is not resolved.
 
@@ -561,6 +564,33 @@ When the work is done, `lk gap close GAP-0001 --note "tests/parser.test.js reads
 
 The dashboard shows a Gaps section: open gaps by severity, the blocking ones by name, how many were not re-verified, and how many were opened and closed in the last 14 days. The trend comes from the git history of the gaps directory, so it is left out when no history is available. `lk report` adds the gap counts and blocking gaps, `lk portfolio` the number of blocking gaps per project, and `lk check` warns when a landed task `closes` a gap that is still open. `lk done --landed`, `lk land` and `lk accept` remind you of every gap the task closes that is still open. A project without a `gaps` block sees none of this.
 
+## Agents
+
+The commands below let a coding agent, or a person, pick up one task with one command, work at the model strength the task needs, and hand back a result that a lead reads in ten lines. Everything is computed from files, with no network beyond the store sync and no model calls.
+
+**One task, one document.** `lk brief <id>` prints the task, its exit criterion, where to start, the plan context (only the task's phase, and only the plan text whose heading names the task), what its dependencies delivered, who waits on it, open questions with their answers, the open gaps that touch its paths and the project's standing rules. It stays within `--budget` characters (default 8000) by dropping whole sections in a fixed order and says what it dropped. For a task in `review` it is the review brief: the commit range and the builder's result, attack list first. `lk agent-guide` prints a short guide for the agent: the loop, the result file, how to ask instead of guess, what never to do. A project refers to it instead of copying it. The text is [docs/agent-guide.md](docs/agent-guide.md).
+
+**Tiers.** A task may carry `role` (a free word), `tier` and `effort`. The tiers are an ordered list in the project file, weakest first, and each can name a model:
+
+```json
+{
+  "agent": {
+    "tiers": ["fast", "standard", "deep"],
+    "efforts": ["low", "medium", "high"],
+    "models": { "fast": "haiku", "standard": "sonnet", "deep": "opus" },
+    "rules": "docs/agent-rules.md"
+  }
+}
+```
+
+The runner starts a task with the model of its tier. A task whose tier has no model is not started; the runner logs why and the dashboard shows it. `lk claim <id> --tier standard` and `lk start --tier standard` say what tier the session is, and refuse a task that needs a stronger one. The old free-text `stamp` such as `[assay @ high]` still works; `lk check` suggests `role` and `effort` for it, and `lk plan check` warns about a task without a `tier` once the project has an `agent` block.
+
+**Results.** `lk done <id> --result-file result.txt` records what was built, which checks ran (`name: passed/total`), which guards were proven by breaking them, what a reviewer should attack first and what was not verified. Questions in the file become open question items in the same commit. A failing check marks the result red, and `lk done --landed`, `lk land` and `lk accept` then refuse the task unless you pass `--force`. `lk results` is the lead's digest: it prints in full only the tasks that need attention (red, open questions, unverified, no structured result, stale review) and folds the rest into one line. The team report adds what was built and which checks ran; the client report shows nothing from results.
+
+**Before and while working.** `lk precheck` runs the project's cheap `precheck` commands in the lane, stops at the first failure and prints only that command and the last 40 lines of its output; `lk done` warns when the last passing precheck is not for HEAD. `lk exclusive -- <command>` runs a command while holding a machine-wide lock, so two lanes take turns with a heavy command; the machine file key `runner.heavy` makes matching gate and precheck commands take the lock by themselves.
+
+**Lanes, hosts and cost.** The dashboard and the team report show for each lane and machine what it holds, what it landed in 7 and 14 days, its median times and its share of the landed weight, and say "no history yet" below three landed tasks. The runner records turns and, when the agent reports one, the cost of each task; the team report shows medians per tier and per role. Cost is what the adapter reports and may be absent.
+
 ## Configuration
 
 ### `lanekit.json`
@@ -594,8 +624,10 @@ This file sits in the project repo. lanekit finds it by walking up from the work
 | `lane.setup` | Commands that `lk lane create` runs in the new clone. |
 | `lane.copy` | Files that `lk lane create` copies from the project directory, if they exist. |
 | `gate` | Commands that `lk land` runs before it pushes. The first failure stops the landing. |
+| `precheck` | Cheap commands that `lk precheck` runs in a lane, with the same placeholders as `gate`. The runner runs them before it publishes for review. |
 | `services.up`, `services.down` | Commands for `lk up` and `lk down`. |
 | `run` | Settings of the unattended runner. See below. |
+| `agent` | Optional. `tiers`, `efforts`, `models` and `rules` for agents. See Agents. |
 | `stamps` | Accepted and ignored. |
 
 Any other top-level key is an error. A missing optional key gives a usage error that names the key only when a command needs it. Every command string runs through `sh -c` with the lane directory as the working directory. `{lane}` is replaced by the lane name. In `gate` commands `{base}` is replaced by `origin/<landBranch>`.
@@ -663,19 +695,19 @@ Project file, `run` block (every key optional):
 }
 ```
 
-`models` maps the first word of a task's `stamp` (the stamp `deep @ high` gives `deep`) to a model name. A task with no match uses `default`; with no `default` the runner does not take it. `implementPrompt` and `reviewPrompt` are files read from the lane. They may use `{id}`, `{item}`, `{lane}`, `{target}`, `{outcome}` and `{findings}`. Without `reviewPrompt` the review step is skipped. `reviewRounds` bounds the review loop; `attempts` bounds failed runs of one task before it is blocked with a question.
+`models` is the older way to choose a model, for tasks without a `tier`: it maps the `role` (or the first word of the `stamp`; `[deep @ high]` gives `deep`) to a model name. A task with no match uses `default`; with no `default` the runner does not take it. Prefer `agent.models` (see Agents). `implementPrompt` and `reviewPrompt` are files read from the lane. They may use `{id}`, `{item}`, `{lane}`, `{target}`, `{outcome}`, `{result}` and `{findings}`. Without `reviewPrompt` the review step is skipped. `reviewRounds` bounds the review loop; `attempts` bounds failed runs of one task before it is blocked with a question.
 
 Machine file, `runner` block (every key optional):
 
 ```json
 {
   "machine": "server",
-  "runner": { "agent": "claude-code", "bin": "claude", "wrap": "systemd-run --user --scope -q -p MemoryMax=3500M --", "minFreeMemMb": 1500, "minFreeDiskGb": 5, "idleSleepSec": 300, "limitSleepSec": 1800 },
+  "runner": { "agent": "claude-code", "bin": "claude", "wrap": "systemd-run --user --scope -q -p MemoryMax=3500M --", "minFreeMemMb": 1500, "minFreeDiskGb": 5, "idleSleepSec": 300, "limitSleepSec": 1800, "heavy": ["pnpm run test"] },
   "lanes": [ { "project": "demo", "name": "s", "path": "~/dev/demo-lane-s", "kind": "server" } ]
 }
 ```
 
-`agent` is the adapter name. `bin` is the agent executable; the adapter supplies the default (`claude` for `claude-code`). `claude` is a deprecated alias of `bin`; giving both with different values is an error. `wrap` is put in front of every agent and gate command line, split on spaces, with no shell; use it to limit memory. `minFreeMemMb` and `minFreeDiskGb` stop the runner from taking work when the machine is short. `idleSleepSec` is the wait after a tick that did nothing. `limitSleepSec` is the pause after a usage limit when the error gives no reset time.
+`agent` is the adapter name. `bin` is the agent executable; the adapter supplies the default (`claude` for `claude-code`). `claude` is a deprecated alias of `bin`; giving both with different values is an error. `wrap` is put in front of every agent and gate command line, split on spaces, with no shell; use it to limit memory. `minFreeMemMb` and `minFreeDiskGb` stop the runner from taking work when the machine is short. `idleSleepSec` is the wait after a tick that did nothing. `limitSleepSec` is the pause after a usage limit when the error gives no reset time. `heavy` lists command prefixes (here a full test run) whose gate and precheck commands take a machine-wide lock, so two lanes never run them at once; see `lk exclusive`.
 
 Register the lane with `lk lane create s --kind server`. Run the runner under a supervisor, for example a systemd user service, `~/.config/systemd/user/lanekit-runner.service`:
 

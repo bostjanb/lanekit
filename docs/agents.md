@@ -29,6 +29,7 @@ prompt files are passed to the adapter as they are; the runner does not interpre
 {
   name,                       // string, the key in the registry
   defaultBin,                 // string, the executable name when runner.bin is not set
+  costUnit,                   // string or absent, the unit of `cost` (for claude-code: "usd")
   newSession(),               // -> string
   command({ bin, session, resume, prompt, model, maxTurns }), // -> { argv }
   classify({ code, stdout, stderr }),                         // -> result
@@ -53,11 +54,24 @@ prompt files are passed to the adapter as they are; the runner does not interpre
 | `errorText` | the text of the failure; empty when `ok` |
 | `summary` | short text of the result, for the run log |
 | `turns`, `cost` | numbers for the run record; `0` when the output has none |
+| `costReported` | whether the output stated a cost at all (false: `cost` is a placeholder 0, not a measurement) |
 
 How the runner uses the result: a limit pauses the machine until `retryAt`, or `limitSleepSec`
 when it is `null`, and never counts as an attempt. A lost session on a resume makes a new
 session. Any other failure counts as an attempt. Whether the work is done is not the adapter's
 business: the agent reports that in the outcome file, which the runner reads.
+
+## Cost of a run
+
+The runner records what a task cost on the item, appended across runs: `agent_runs` (published
+runs), `agent_turns` (sum of `turns`), `agent_cost` (sum of `cost`), `agent_cost_unit` (the
+adapter's `costUnit`; `mixed` if two adapters with different units worked on the item) and
+`agent_tier` (the tier of the task). **Cost is adapter-reported and may be absent.** When the
+adapter's `classify` says `costReported: false` for every agent run of a published round, the
+item gets no `agent_cost` and no unit, and the team report says `not reported by the agent`;
+lanekit never assumes a currency and never turns a missing cost into 0. An adapter without
+`costUnit` records no unit. The figures are what the agent CLI reports, not a bill: they do not
+include work outside the runner (a person in a lane) and may differ from what is charged.
 
 ## Journals
 
@@ -89,6 +103,14 @@ is. Select the old agent again to finish that run, or delete the journal to disc
 3. Test it in isolation like `test/agents.test.mjs`: the argument vector for a start and a
    resume, and `classify` for success, a plain failure, each limit phrasing, a stated reset
    time and a lost session. Make each guard fail once on purpose.
+
+From tier to model: a task carries `tier` (and `role`, `effort`). The runner looks the tier up in
+the project key `agent.models` and passes the model name to `command({ model })` unchanged;
+the adapter never sees the tier. A tier with no model means the task is not started (the runner
+logs `not starting <id>: no model for tier <tier>` and the dashboard shows it). Tasks without a
+tier use the older `run.models` keyed by role or by the first word of the `stamp`, then the
+`default` entry of `run.models` or `agent.models`. `run.reviewModel` stays the model of the review
+step. Tier names, effort names and the mapping are project data; no adapter knows them.
 
 Things the contract does not do, because nothing has needed them yet: standard input, an
 agent that has no sessions, a model-name mapping, and agent-specific project settings. If your
