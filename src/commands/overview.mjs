@@ -122,6 +122,7 @@ export function renderDashboard(m, { width = 100, color = false } = {}) {
       p.nothingPlanned ? "" : forecastText(p.forecast, { callout: false }),
     ];
     out.push(paintBar(fit(parts.filter((x) => x !== "").join("  "), width), s));
+    if (p.title && p.title !== p.key) out.push(fit(`${" ".repeat(keyW + 2)}${p.title}`, width));
     if (p.waiting.length) out.push(s.dim(fit(`${" ".repeat(keyW + 2)}${[waitingLine(p), p.forecast.ok && p.forecast.waitingWeight > 0 ? calloutText(p.forecast) : ""].filter(Boolean).join("; ")}`, width)));
   }
   if (stuck.length) {
