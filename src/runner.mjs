@@ -19,6 +19,10 @@ import { startDecision } from "./portfolio.mjs";
 import { resolveModel } from "./tiers.mjs";
 import { shortOf } from "./resources.mjs";
 import { expandCommand } from "./shell.mjs";
+import { heavyOf, hold } from "./heavy.mjs";
+import { waitingLine } from "./lock.mjs";
+import { recordPrecheck } from "./commands/precheck.mjs";
+import { tailOf } from "./precheck.mjs";
 
 const DEFAULT_IMPLEMENT = `You are working in the lane {lane}, on a checkout of origin/{target}. Implement the work item below completely.
 Commit your work in this checkout with conventional commit messages and leave the working tree clean. Do not push and do not edit the item file.
@@ -278,6 +282,38 @@ async function review(t, j) {
   return fixRound(t, j, findings.length ? findings : ["the reviewer asked for a fix without findings"], "review asked for a fix");
 }
 
+const PRECHECK_ROUNDS = 2;
+
+async function execLine(t, line, merge = false) {
+  const held = await hold(heavyOf(t.ctx), line, { onWait: (holder) => t.log(waitingLine(holder)), between: checkpoint });
+  try {
+    return await exec([...t.wrap, "sh", "-c", merge ? `exec 2>&1; ${line}` : line], { cwd: t.ctx.lane.path, env: held.env });
+  } finally {
+    held.release();
+  }
+}
+
+async function precheck(t, j) {
+  for (const command of t.ctx.project.precheck) {
+    const line = expandCommand(command, t.ctx.lane.name, t.target);
+    const r = await execLine(t, line, true);
+    appendLog(t.files.log, `precheck ${line} -> ${r.code}\n${r.stdout}`);
+    if (r.code === 0) continue;
+    const finding = `precheck failed: ${line}${tailOf(r.stdout) ? `\n${tailOf(r.stdout)}` : ""}`;
+    j.precheckRounds = (j.precheckRounds ?? 0) + 1;
+    if (j.precheckRounds > PRECHECK_ROUNDS) return blockAndPark(t, j, `${finding}\n(gave up after ${PRECHECK_ROUNDS} fix rounds)`);
+    j.findings = [finding];
+    j.phase = "implement";
+    j.attempts = 0;
+    j.lastError = null;
+    newSession(t, j);
+    save(t, j);
+    return "next";
+  }
+  if (t.ctx.project.precheck.length) recordPrecheck(t.ctx.store, j.id, lanGit(t, ["rev-parse", "HEAD"]).trim());
+  return null;
+}
+
 async function gate(t, j) {
   lanGit(t, ["fetch", "--quiet", "origin"]);
   const old = originSha(t);
@@ -289,9 +325,11 @@ async function gate(t, j) {
   }
   j.base = old;
   save(t, j);
+  const pre = await precheck(t, j);
+  if (pre !== null) return pre;
   for (const command of t.ctx.project.gate) {
     const line = expandCommand(command, t.ctx.lane.name, t.target);
-    const r = await exec([...t.wrap, "sh", "-c", line], { cwd: t.ctx.lane.path });
+    const r = await execLine(t, line);
     const output = `${r.stdout}${r.stderr}`;
     appendLog(t.files.log, `gate ${line} -> ${r.code}\n${output}`);
     if (r.code !== 0) {

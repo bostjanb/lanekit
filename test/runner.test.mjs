@@ -549,3 +549,36 @@ test("an invalid result file is a failed attempt and its error is fed to the nex
   assert.equal(state(w), "review");
   assert.match(calls(w)[1].prompt, /the previous run failed: the result file is invalid/);
 });
+
+test("the runner runs precheck before publishing, records it, and feeds a failure back as the next prompt", () => {
+  const w = world({ steps: [done, { commit: [{ file: "b.txt" }], outcome: done.outcome }], extra: { precheck: ["echo checking-{lane}", "test -f b.txt || { echo b.txt is missing; exit 1; }"] } });
+  assert.match(tick(w), /tick: finished DEMO-0001/);
+  assert.equal(state(w), "review");
+  const c = calls(w);
+  assert.equal(c.length, 2);
+  assert.match(c[1].prompt, /Fix these findings from the last review:\n- precheck failed: test -f b\.txt \|\| \{ echo b\.txt is missing; exit 1; \}\nb\.txt is missing/);
+  assert.doesNotMatch(c[1].prompt, /checking-s/);
+  assert.match(item(w), /^precheck: passed \d{4}-\d\d-\d\dT\S+ [0-9a-f]{40}$/m);
+  assert.equal(git(w.origin, "show", "refs/heads/review/DEMO-0001:b.txt"), "x\n");
+});
+
+test("precheck rounds are bounded at two, then the item needs input with the output attached", () => {
+  const w = world({ steps: [done, { outcome: done.outcome }, { outcome: done.outcome }], extra: { precheck: ["echo never-green; exit 1"] } });
+  assert.match(tick(w), /tick: finished DEMO-0001/);
+  assert.equal(calls(w).length, 3);
+  assert.equal(state(w), "needs-input");
+  assert.match(item(w), /## Question\n\nprecheck failed: echo never-green; exit 1\nnever-green\n\(gave up after 2 fix rounds\)/);
+  assert.doesNotMatch(item(w), /^precheck:/m);
+  assert.equal(hasRemoteRef(w, "refs/heads/review/DEMO-0001"), false);
+});
+
+test("a gate command of the runner that matches runner.heavy waits for the machine lock and logs it", async () => {
+  const w = world({ steps: [done], gate: ["echo heavy-gate"], runner: { heavy: ["echo heavy"] } });
+  const hold = lkSpawn(w.env, w.env.proj, ["exclusive", "--", "sh", "-c", `echo held > ${w.env.root}/held; sleep 2`]);
+  await waitFor(() => fs.existsSync(path.join(w.env.root, "held")), "holder");
+  const began = Date.now();
+  assert.match(tick(w), /tick: finished DEMO-0001/);
+  assert.ok(Date.now() - began > 800);
+  assert.match(fs.readFileSync(path.join(w.home, "runs", "demo", "s.log"), "utf8"), /waiting for tester \(sh -c echo held/);
+  await hold.done;
+});

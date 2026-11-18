@@ -10,9 +10,12 @@ only `lk` may change. One task at a time:
    tier, so that you never take work meant for a stronger session. `lk start DEMO-0003 --tier standard`
    Outside a lane, `lk claim DEMO-0003 --tier standard` only claims.
 4. Work: commit in the lane with conventional messages. Keep to the paths of the task.
-5. Hand back: write a result file, then `lk done DEMO-0003 --result-file result.txt`.
+5. Check: if the project has a precheck, run `lk precheck` in the lane. It stops at the first
+   failure and prints only that command and the end of its output. Fix it and run it again.
+   `lk done` warns when the last passing precheck is not for your HEAD.
+6. Hand back: write a result file, then `lk done DEMO-0003 --result-file result.txt`.
    The task moves to review. A reviewer reads your result, so be exact.
-6. Go to step 1.
+7. Go to step 1.
 
 ## The result file
 
@@ -43,6 +46,8 @@ Do not guess. Ask.
 
 ## Never
 
+- Never run a heavy command twice at once on one machine: `lk exclusive -- pnpm run test`
+  waits for the other lane's turn.
 - Never edit a store file by hand, and never edit an item file in the project tree.
 - Never push to the integration branch or the land branch. `lk land` and `lk accept` are not yours.
 - Never change another lane's claim, and never claim a second task while you hold one.

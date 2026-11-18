@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { FrontmatterError, parse, serialise } from "./frontmatter.mjs";
 import { UsageError } from "./errors.mjs";
+import { PRECHECK_VALUE } from "./precheck.mjs";
 import { agentOf } from "./tiers.mjs";
 
 export const STATES = {
@@ -32,6 +33,7 @@ const KEYS = {
     "review_at",
     "landed_at",
     "result_red",
+    "precheck",
     "stacked_on",
   ],
   question: [...COMMON, "handle", "plan", "phase", "answered_at"],
@@ -62,7 +64,7 @@ export const ORDER = [
   "internal",
   "created",
 ];
-const ALL_KEYS = new Set([...ORDER, "claimed_by", "claimed_at", "review_at", "landed_at", "answered_at", "stacked_on", "result_red"]);
+const ALL_KEYS = new Set([...ORDER, "claimed_by", "claimed_at", "review_at", "landed_at", "answered_at", "stacked_on", "result_red", "precheck"]);
 export const LIST_KEYS = ["phases", "depends_on", "paths", "closes", "stacked_on"];
 const REQUIRED = ["id", "kind", "title", "state", "created"];
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -276,6 +278,7 @@ export function findDefects(state) {
     if (fm.role !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(String(fm.role))) at(`role ${fm.role} is not a single word`);
     if (fm.tier !== undefined && !agent.tiers.includes(fm.tier)) at(`tier ${fm.tier} is not one of ${agent.tiers.join(", ")}`);
     if (fm.effort !== undefined && !agent.efforts.includes(fm.effort)) at(`effort ${fm.effort} is not one of ${agent.efforts.join(", ")}`);
+    if (fm.precheck !== undefined && !PRECHECK_VALUE.test(String(fm.precheck))) at(`precheck ${fm.precheck} is not "passed <ISO time> <commit>"`);
     if (fm.result_red !== undefined && fm.result_red !== "true") at(`result_red ${fm.result_red} is not true`);
     for (const k of ["claimed_at", "review_at", "landed_at", "answered_at"]) {
       if (fm[k] !== undefined && !isDateTime(fm[k])) at(`${k} ${fm[k]} is not an ISO date-time`);

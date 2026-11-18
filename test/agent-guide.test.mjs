@@ -34,7 +34,8 @@ test("every command and flag the guide names exists", async () => {
     const name = ["store", "lane", "plan", "gap"].includes(words[1]) ? `${words[1]}-${words[2]}` : words[1];
     assert.ok(isCommand(name), `the guide names a command that does not exist: ${m[1]}`);
     const meta = await loadMeta(name);
-    for (const w of words.filter((x) => x.startsWith("-"))) {
+    const own = words.includes("--") ? words.slice(0, words.indexOf("--")) : words;
+    for (const w of own.filter((x) => x.startsWith("-"))) {
       const flag = w.replace(/^-+/, "");
       assert.ok(globals.has(w) || Object.hasOwn(meta.options, flag) || Object.values(meta.options).some((o) => o.short === flag), `${m[1]}: ${w} is not an option of ${name}`);
     }

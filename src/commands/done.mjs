@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import { Refused, UsageError } from "../errors.mjs";
 import { stillOpen } from "../gaps.mjs";
+import { gitTry } from "../git.mjs";
+import { hasPassed } from "../precheck.mjs";
 import { appendRun, asList, buildEntries, countersText, ensureValid, getRecord, oneId, recordText, replaceSection, updated } from "../items.mjs";
 import { canonical, failing, parseResult, refuseRed, summaryOf } from "../result.mjs";
 
@@ -49,7 +51,7 @@ function withResult(state, rec, doc, user) {
   return { ids, extra: [...files.values()], counters: built.counters, text: canonical(doc, ids) };
 }
 
-export function markDone(store, id, actor, { landed, commits, result, note, resultDoc, force, user = "user" }) {
+export function markDone(store, id, actor, { landed, commits, result, note, resultDoc, force, user = "user", head = null }) {
   const to = landed ? "landed" : "review";
   return store.write((state) => {
     const rec = getRecord(state, id, "task");
@@ -76,7 +78,9 @@ export function markDone(store, id, actor, { landed, commits, result, note, resu
     for (const r of extra.extra) writes[r.file] = recordText(r);
     if (extra.ids.length) writes["counters.json"] = countersText(extra.counters);
     const openGaps = landed ? stillOpen(state, asList(rec.fm.closes)) : [];
-    return { writes, message: `done(${id}): ${note !== undefined ? one(note) : rec.fm.title}`, result: { to, openGaps, questions: extra.ids, red } };
+    const warnings = [];
+    if (!landed && head && asList(state.config.precheck).length && !hasPassed(rec, head)) warnings.push(`${id} has no passing precheck for HEAD ${head.slice(0, 7)}; run lk precheck`);
+    return { writes, message: `done(${id}): ${note !== undefined ? one(note) : rec.fm.title}`, result: { to, openGaps, questions: extra.ids, red, warnings } };
   });
 }
 
@@ -88,8 +92,9 @@ export function run(ctx) {
   const id = oneId(ctx, USAGE);
   const { values } = ctx;
   const resultDoc = values["result-file"] === undefined ? undefined : readResultFile(values["result-file"]);
-  const { to, openGaps, questions, red } = markDone(ctx.store, id, ctx.actor, { ...values, resultDoc, user: ctx.machine.user });
-  const lines = [`${id} -> ${to}`, ...questions.map((q) => `question ${q} created`), ...reminderLines(id, openGaps)];
+  const head = gitTry(["rev-parse", "HEAD"], { cwd: ctx.lane?.path ?? ctx.project.root });
+  const { to, openGaps, questions, red, warnings } = markDone(ctx.store, id, ctx.actor, { ...values, resultDoc, user: ctx.machine.user, head: head.code === 0 ? head.stdout.trim() : null });
+  const lines = [`${id} -> ${to}`, ...questions.map((q) => `question ${q} created`), ...reminderLines(id, openGaps), ...warnings.map((w) => `warning: ${w}`)];
   if (red.length) lines.push(`result is red: ${red.map((c) => `${c.name} ${c.passed}/${c.total}`).join(", ")}; landing needs --force`);
-  return { text: lines.join("\n"), json: { id, state: to, openGaps, questions, red } };
+  return { text: lines.join("\n"), json: { id, state: to, openGaps, questions, red, warnings } };
 }
