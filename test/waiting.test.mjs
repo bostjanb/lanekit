@@ -21,10 +21,14 @@ test("the waiting-on-others block shows the top five and is absent when only the
   const env = setup();
   lkOk(env, ["ask", "--title", "mine", "--who", "user"]);
   assert.ok(!lkOk(env, []).includes("Waiting on others"));
+  lkOk(env, ["new", "task", "--title", "stuck"]);
+  lkOk(env, ["set", "DEMO-0002", "state=needs-input"]);
+  assert.match(lkOk(env, []), /\nWaiting on others\n  unassigned {2}1 item, blocks 0\n/);
   for (const who of ["a", "b", "c", "d", "e", "f", "g"]) lkOk(env, ["ask", "--title", `q ${who}`, "--who", who]);
   const lines = lkOk(env, []).split("\n");
   const at = lines.indexOf("Waiting on others");
   assert.deepEqual(lines.slice(at + 1, at + 7), ["  a  1 item, blocks 0", "  b  1 item, blocks 0", "  c  1 item, blocks 0", "  d  1 item, blocks 0", "  e  1 item, blocks 0", ""]);
+  assert.ok(!lines.some((l) => l.startsWith("  f  ")));
 });
 
 test("lk status leaves resolved loose items out of the no-plan group", () => {

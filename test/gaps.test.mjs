@@ -164,7 +164,7 @@ function register(env) {
   put(env, "docs/gaps/GAP-0001.md", build({ sev: "blocking", surface: "[src/a/]" }, "\n## Gap\n\nBlocking thing. More.\n\n## Safe to do anyway\n\nEverything else.\n\n## Closed by\n\nA fix.\n"));
   put(env, "docs/gaps/GAP-0002.md", build({ id: "GAP-0002", surface: "[src/a/b.js]" }));
   put(env, "docs/gaps/GAP-0003.md", build({ id: "GAP-0003", sev: "watch", surface: "[decision:client]" }));
-  put(env, "docs/gaps/GAP-0004.md", build({ id: "GAP-0004", surface: '["*.test.js"]' }));
+  put(env, "docs/gaps/GAP-0009.md", build({ id: "GAP-0009", surface: '["src/*.test.js"]' }));
   put(env, "docs/gaps/closed/GAP-0005.md", build({ id: "GAP-0005", closed: "2026-01-05" }));
 }
 
@@ -173,16 +173,17 @@ test("gap list orders by severity, matches surfaces both ways and honours --sev 
   register(env);
   put(env, "src/a/b.js", "x\n");
   const ids = (args, cwd) => JSON.parse(lkOkIn(env, cwd ?? env.proj, [...args, "--json"])).map((g) => g.id);
-  assert.deepEqual(ids(["gap", "list"]), ["GAP-0001", "GAP-0002", "GAP-0004", "GAP-0003"]);
+  assert.deepEqual(ids(["gap", "list"]), ["GAP-0001", "GAP-0002", "GAP-0009", "GAP-0003"]);
   assert.deepEqual(ids(["gap", "list", "src/a/b.js"]), ["GAP-0001", "GAP-0002"]);
-  assert.deepEqual(ids(["gap", "list", "src"]), ["GAP-0001", "GAP-0002"]);
+  assert.deepEqual(ids(["gap", "list", "src"]), ["GAP-0001", "GAP-0002", "GAP-0009"]);
   assert.deepEqual(ids(["gap", "list", "src/a/c.js"]), ["GAP-0001"]);
-  assert.deepEqual(ids(["gap", "list", "src/x.test.js"]), ["GAP-0004"]);
+  assert.deepEqual(ids(["gap", "list", "src/x.test.js"]), ["GAP-0009"]);
+  assert.deepEqual(ids(["gap", "list", "lib/x.test.js"]), []);
   assert.deepEqual(ids(["gap", "list", "decision:"]), ["GAP-0003"]);
   assert.deepEqual(ids(["gap", "list", "elsewhere/"]), []);
   assert.deepEqual(ids(["gap", "list", "a/b.js"], path.join(env.proj, "src")), ["GAP-0001", "GAP-0002"]);
   assert.deepEqual(ids(["gap", "list", "--sev", "watch"]), ["GAP-0003"]);
-  assert.deepEqual(ids(["gap", "list", "--all"]), ["GAP-0001", "GAP-0002", "GAP-0004", "GAP-0003", "GAP-0005"]);
+  assert.deepEqual(ids(["gap", "list", "--all"]), ["GAP-0001", "GAP-0002", "GAP-0009", "GAP-0003", "GAP-0005"]);
   assert.equal(lk(env, ["gap", "list", "--sev", "nope"]).status, 1);
   assert.equal(lk(env, ["gap", "list", "../elsewhere"]).status, 1);
   const text = lkOk(env, ["gap", "list", "src/a/b.js"]).split("\n");
@@ -245,15 +246,17 @@ test("gap new reserves the id in the store, writes a valid file and does not com
 });
 
 test("gap new follows the padding of the register and starts above every existing id, open or closed", () => {
-  const env = gapsEnv({}, false);
+  const env = gapsEnv({}, true);
   put(env, "docs/gaps/GAP-062.md", build({ id: "GAP-062" }));
   put(env, "docs/gaps/closed/GAP-099.md", build({ id: "GAP-099", closed: "2026-01-01" }));
-  lkOk(env, ["store", "init"]);
   assert.equal(gapJson(env, ["gap", "new", "--sev", "watch", "--surface", "src/a.js", "--title", "x"]).id, "GAP-100");
-  const unpadded = gapsEnv({}, false);
+  const unpadded = gapsEnv({}, true);
   put(unpadded, "docs/gaps/GAP-7.md", build({ id: "GAP-7" }));
-  lkOk(unpadded, ["store", "init"]);
   assert.equal(gapJson(unpadded, ["gap", "new", "--sev", "watch", "--surface", "src/a.js", "--title", "x"]).id, "GAP-8");
+  const seeded = gapsEnv({}, false);
+  put(seeded, "docs/gaps/GAP-0005.md", build({ id: "GAP-0005" }));
+  lkOk(seeded, ["store", "init"]);
+  assert.equal(gapJson(seeded, ["gap", "new", "--sev", "watch", "--surface", "src/a.js", "--title", "x"]).id, "GAP-0006");
 });
 
 test("gap new refuses bad input before it reserves an id", () => {

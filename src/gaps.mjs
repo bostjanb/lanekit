@@ -153,7 +153,6 @@ function globRe(glob) {
 
 export function surfaceMatches(token, query) {
   if (isTag(query)) return isTag(token) && token.startsWith(query);
-  if (isTag(token)) return false;
   if (isGlob(token)) {
     const literal = token.slice(0, token.indexOf("*"));
     const dir = literal.slice(0, Math.max(0, literal.lastIndexOf("/")));
@@ -294,7 +293,7 @@ export function blockingCount(config) {
 }
 
 export function stillOpen(state, ids) {
-  return state.config.gaps ? ids.filter((id) => state.gaps.get(id) === "open") : [];
+  return ids.filter((id) => state.gaps.get(id) === "open");
 }
 
 export function newGapText(fm, sections) {

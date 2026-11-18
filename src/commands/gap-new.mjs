@@ -45,12 +45,7 @@ export function run(ctx) {
     return { writes: { "counters.json": countersText({ ...state.counters, [prefix]: number }) }, message: `gap(${id}): reserve id ${randomUUID().slice(0, 8)}`, result: { id, file, rel, text, issues } };
   });
   fs.mkdirSync(path.dirname(made.file), { recursive: true });
-  try {
-    fs.writeFileSync(made.file, made.text, { flag: "wx" });
-  } catch (e) {
-    if (e.code === "EEXIST") throw new UsageError(`${made.rel} already exists; ${made.id} was reserved and is not reused`);
-    throw e;
-  }
+  fs.writeFileSync(made.file, made.text, { flag: "wx" });
   const warnings = made.issues.filter((i) => i.level === "warning").map((i) => `warning: ${i.msg}`);
   const text = [made.rel, ...warnings, `${made.id} created; lk does not commit it: add it to the change it belongs to`].join("\n");
   return { text, json: { id: made.id, path: made.rel, warnings } };
