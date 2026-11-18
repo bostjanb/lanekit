@@ -1,7 +1,7 @@
 import { eligibleTasks } from "./eligibility.mjs";
 import { gapSummary } from "./gaps.mjs";
 import { holders, staleReviews } from "./hygiene.mjs";
-import { bar, calloutText, comparePlans, overall, planProgress, roughNote } from "./progress.mjs";
+import { bar, calloutText, fmt, comparePlans, overall, planProgress, roughNote } from "./progress.mjs";
 import { checkTotals, readStored } from "./result.mjs";
 import { hostsLines, lanesAndHosts } from "./hosts.mjs";
 import { ago } from "./term.mjs";
@@ -23,6 +23,31 @@ function forecastLine(f, client) {
 }
 
 const slim = ({ done, inFlight, total, percent, nothingPlanned }) => ({ done, inFlight, total, percent, nothingPlanned });
+
+const medianOf = (xs) => {
+  const v = [...xs].sort((a, b) => a - b);
+  const m = v.length >> 1;
+  return v.length === 0 ? null : v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+};
+
+export function costTable(state, from) {
+  const rows = state.records.filter((r) => r.fm.kind === "task" && r.fm.state === "landed" && r.fm.agent_runs !== undefined && Date.parse(r.fm.landed_at ?? "") >= from);
+  if (rows.length === 0) return null;
+  const group = (keyOf) => {
+    const by = new Map();
+    for (const r of rows) by.set(keyOf(r), [...(by.get(keyOf(r)) ?? []), r]);
+    return [...by]
+      .sort(([a], [b]) => (a === "(none)") - (b === "(none)") || a.localeCompare(b))
+      .map(([key, list]) => {
+        const priced = list.filter((r) => r.fm.agent_cost !== undefined);
+        const units = new Set(priced.map((r) => r.fm.agent_cost_unit ?? "unknown"));
+        return { key, items: list.length, medianTurns: medianOf(list.map((r) => Number(r.fm.agent_turns ?? 0))), medianCost: medianOf(priced.map((r) => Number(r.fm.agent_cost))), unit: units.size === 0 ? null : units.size === 1 ? [...units][0] : "mixed", reported: priced.length };
+      });
+  };
+  return { byTier: group((r) => r.fm.tier ?? "(none)"), byRole: group((r) => r.fm.role ?? "(none)") };
+}
+
+const costCell = (c) => (c.medianCost === null ? "not reported by the agent" : `${fmt(c.medianCost)} ${c.unit}`);
 
 export function reportModel(state, { audience = "team", since, planKey, now = new Date(), gaps = null }) {
   const client = audience === "client";
@@ -76,6 +101,8 @@ export function reportModel(state, { audience = "team", since, planKey, now = ne
     model.gaps = { open: gaps.open, bySeverity: gaps.bySeverity, blocking, ...(client ? {} : { notReverified: gaps.notReverified, trend: gaps.trend }) };
   }
   if (!client) {
+    model.cost = costTable(state, from);
+    if (model.cost === null) delete model.cost;
     model.lanesAndHosts = lanesAndHosts(state, now);
     model.stale = holders(state, now).filter((h) => h.stale).map((h) => `${h.id} (${h.actor}, ${ago(h.ageMs)})`);
     model.staleReviews = staleReviews(state, now).map((h) => `${h.id} (${h.actor}, ${ago(h.ageMs)})`);
@@ -129,6 +156,12 @@ export function renderMarkdown(m, project) {
     }
     if (g.blocking.length) out.push("", "**Blocking**", "", ...g.blocking.map((b) => `- ${gapLine(b)}`));
   }
+  if (m.cost) {
+    out.push("", "## Cost of delivered work", "", "Cost is what the agent reported; it may be absent.");
+    for (const [head, rows] of [["Tier", m.cost.byTier], ["Role", m.cost.byRole]]) {
+      out.push("", `| ${head} | Items | Median turns | Median cost |`, "| --- | --- | --- | --- |", ...rows.map((c) => `| ${c.key} | ${c.items} | ${fmt(c.medianTurns)} | ${costCell(c)} |`));
+    }
+  }
   if (!client) {
     out.push("", "## Lanes and hosts", "", "| Machine or lane | Now | History |", "| --- | --- | --- |");
     for (const h of hostsLines(m.lanesAndHosts, { ago })) {
@@ -175,12 +208,13 @@ export function renderHtml(m, project) {
   const gaps = m.gaps
     ? `<section><h2>Gaps</h2><p>${esc(client ? `${m.gaps.open} open: ${Object.entries(m.gaps.bySeverity).filter(([, n]) => n > 0).map(([sev, n]) => `${n} ${sev}`).join(", ") || "none"}.` : Object.entries(m.gaps.bySeverity).map(([sev, n]) => `${n} ${sev}`).join(", ") + (gapFacts(m.gaps) ? `. ${gapFacts(m.gaps)}` : "") + ".")}</p>${list("Blocking", m.gaps.blocking, gapLine)}</section>`
     : "";
+  const cost = m.cost ? `<section><h2>Cost of delivered work</h2><p class="note">Cost is what the agent reported; it may be absent.</p>${[["Tier", m.cost.byTier], ["Role", m.cost.byRole]].map(([head, rows]) => `<h3>${head}</h3><ul>${rows.map((c) => `<li>${esc(c.key)}: ${c.items} item(s), median turns ${esc(fmt(c.medianTurns))}, median cost ${esc(costCell(c))}</li>`).join("")}</ul>`).join("")}</section>` : "";
   const hosts = client ? "" : `<section><h2>Lanes and hosts</h2><ul>${hostsLines(m.lanesAndHosts, { ago }).map((h) => `<li>${esc(h.machine)}: ${esc(h.summary)}<ul>${h.actors.map((a) => `<li>${esc(a.actor)}: ${esc(a.now)}; ${esc(a.stat)}</li>`).join("")}</ul></li>`).join("")}</ul></section>`;
   const attention = !client && (m.stale.length || m.staleReviews.length) ? `<section><h2>Needs attention</h2><ul>${[...m.stale.map((s) => `Claim older than 24h: ${s}`), ...m.staleReviews.map((s) => `Review older than 48h: ${s}`)].map((s) => `<li>${esc(s)}</li>`).join("")}</ul></section>` : "";
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(project)} progress report</title><style>${STYLE}</style></head>
 <body><main><header><h1>${esc(project)}</h1><p class="meta">Progress report generated ${esc(m.generated)}. Changes since ${esc(m.since)}.</p></header>
 <section><h2>Overall</h2>${cssBar(m.overall)}<p><span class="pct">${esc(pct(m.overall))}</span> <span class="meta">${esc(counts(m.overall))}. Forecast: ${esc(m.overallForecast)}</span></p>${m.rough ? `<p class="note">${esc(m.rough)}</p>` : ""}</section>
-${sections}${gaps}${hosts}${attention}<footer>${esc(m.sentence)}</footer></main></body></html>
+${sections}${gaps}${cost}${hosts}${attention}<footer>${esc(m.sentence)}</footer></main></body></html>
 `;
 }

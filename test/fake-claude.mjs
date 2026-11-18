@@ -44,7 +44,7 @@ if (step.hang) {
       result: step.error ?? "done",
       session_id: argv[argv.indexOf("--session-id") + 1] ?? argv[argv.indexOf("--resume") + 1],
       num_turns: 3,
-      total_cost_usd: 0.01,
+      ...(step.noCost ? {} : { total_cost_usd: 0.01 }),
     }),
   );
   process.exit(step.exit ?? 0);

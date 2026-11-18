@@ -171,6 +171,7 @@ async function runAgent(t, j, { model, prompt }) {
   appendLog(t.files.log, `agent exit ${r.code}${c.summary ? `: ${c.summary}` : ""}${r.stderr ? `\n${r.stderr}` : ""}`);
   j.turns += c.turns;
   j.cost += c.cost;
+  j.costReported = Boolean(j.costReported) || c.costReported;
   j.bodyChanged = false;
   if (resume && c.lostSession) newSession(t, j);
   save(t, j);
@@ -360,7 +361,7 @@ async function publish(t, j) {
     `verdict=${j.verdict ?? "none"}`,
     `gate=${j.gate ?? "none"}`,
   ].join(" ");
-  markDone(store, j.id, actor, { commits: `${fork}..${head}`, result, resultDoc: readResult(t), user: t.ctx.machine.user });
+  markDone(store, j.id, actor, { commits: `${fork}..${head}`, result, resultDoc: readResult(t), user: t.ctx.machine.user, usage: { turns: j.turns, cost: j.costReported ? j.cost : null, unit: t.agent.costUnit ?? null, tier: itemRecord(t, j.id).fm.tier ?? null } });
   resetLane(t);
   dropJournal(t);
   t.log(`published ${j.id} at review/${j.id}`);
@@ -388,6 +389,7 @@ function newJournal(t, rec) {
     findings: [],
     turns: 0,
     cost: 0,
+    costReported: false,
     sessions: [],
     models: [],
     verdict: null,

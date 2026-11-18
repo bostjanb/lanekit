@@ -25,6 +25,7 @@ function resetTime(text, now) {
 export const claudeCode = {
   name: "claude-code",
   defaultBin: "claude",
+  costUnit: "usd",
 
   newSession: () => crypto.randomUUID(),
 
@@ -61,6 +62,7 @@ export const claudeCode = {
       errorText,
       summary: obj?.result ? String(obj.result).slice(0, 2000) : "",
       turns: Number(obj?.num_turns ?? 0) || 0,
+      costReported: obj?.total_cost_usd !== undefined || obj?.cost_usd !== undefined,
       cost: Number(obj?.total_cost_usd ?? obj?.cost_usd ?? 0) || 0,
     };
   },

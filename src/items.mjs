@@ -34,6 +34,11 @@ const KEYS = {
     "landed_at",
     "result_red",
     "precheck",
+    "agent_runs",
+    "agent_turns",
+    "agent_cost",
+    "agent_cost_unit",
+    "agent_tier",
     "stacked_on",
   ],
   question: [...COMMON, "handle", "plan", "phase", "answered_at"],
@@ -64,7 +69,7 @@ export const ORDER = [
   "internal",
   "created",
 ];
-const ALL_KEYS = new Set([...ORDER, "claimed_by", "claimed_at", "review_at", "landed_at", "answered_at", "stacked_on", "result_red", "precheck"]);
+const ALL_KEYS = new Set([...ORDER, "claimed_by", "claimed_at", "review_at", "landed_at", "answered_at", "stacked_on", "result_red", "precheck", "agent_runs", "agent_turns", "agent_cost", "agent_cost_unit", "agent_tier"]);
 export const LIST_KEYS = ["phases", "depends_on", "paths", "closes", "stacked_on"];
 const REQUIRED = ["id", "kind", "title", "state", "created"];
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -279,6 +284,10 @@ export function findDefects(state) {
     if (fm.tier !== undefined && !agent.tiers.includes(fm.tier)) at(`tier ${fm.tier} is not one of ${agent.tiers.join(", ")}`);
     if (fm.effort !== undefined && !agent.efforts.includes(fm.effort)) at(`effort ${fm.effort} is not one of ${agent.efforts.join(", ")}`);
     if (fm.precheck !== undefined && !PRECHECK_VALUE.test(String(fm.precheck))) at(`precheck ${fm.precheck} is not "passed <ISO time> <commit>"`);
+    if (fm.agent_runs !== undefined && !(/^\d+$/.test(String(fm.agent_runs)) && Number(fm.agent_runs) > 0)) at(`agent_runs ${fm.agent_runs} is not a positive integer`);
+    if (fm.agent_turns !== undefined && !/^\d+$/.test(String(fm.agent_turns))) at(`agent_turns ${fm.agent_turns} is not a non-negative integer`);
+    if (fm.agent_cost !== undefined && !/^\d+(\.\d+)?$/.test(String(fm.agent_cost))) at(`agent_cost ${fm.agent_cost} is not a non-negative number`);
+    for (const k of ["agent_cost_unit", "agent_tier"]) if (fm[k] !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(String(fm[k]))) at(`${k} ${fm[k]} is not a single word`);
     if (fm.result_red !== undefined && fm.result_red !== "true") at(`result_red ${fm.result_red} is not true`);
     for (const k of ["claimed_at", "review_at", "landed_at", "answered_at"]) {
       if (fm[k] !== undefined && !isDateTime(fm[k])) at(`${k} ${fm[k]} is not an ISO date-time`);

@@ -582,3 +582,26 @@ test("a gate command of the runner that matches runner.heavy waits for the machi
   assert.match(fs.readFileSync(path.join(w.home, "runs", "demo", "s.log"), "utf8"), /waiting for tester \(sh -c echo held/);
   await hold.done;
 });
+
+test("the runner records runs, turns, cost, its unit and the tier on the item, summed across runs", () => {
+  const w = world({ steps: [done], run: { models: {} }, extra: { agent: { models: { deep: "md" } } } });
+  lkOk(w.env, ["set", "DEMO-0001", "tier=deep"]);
+  tick(w);
+  const fm = JSON.parse(lkOk(w.env, ["show", "DEMO-0001", "--json"]));
+  assert.deepEqual([fm.frontmatter.agent_runs, fm.frontmatter.agent_turns, fm.frontmatter.agent_cost, fm.frontmatter.agent_cost_unit, fm.frontmatter.agent_tier], ["1", "3", "0.01", "usd", "deep"]);
+  assert.deepEqual(fm.usage, { runs: 1, turns: 3, cost: 0.01, costUnit: "usd", tier: "deep" });
+  lkOk(w.env, ["reject", "DEMO-0001", "--note", "again"]);
+  addSteps(w, [{ commit: [{ file: "c.txt" }], outcome: done.outcome }]);
+  tick(w);
+  const again = JSON.parse(lkOk(w.env, ["show", "DEMO-0001", "--json"]));
+  assert.deepEqual(again.usage, { runs: 2, turns: 6, cost: 0.02, costUnit: "usd", tier: "deep" });
+});
+
+test("an agent that reports no cost leaves the cost out, and the run and turns are still counted", () => {
+  const w = world({ steps: [{ ...done, noCost: true }] });
+  tick(w);
+  const fm = JSON.parse(lkOk(w.env, ["show", "DEMO-0001", "--json"]));
+  assert.equal(fm.frontmatter.agent_cost, undefined);
+  assert.equal(fm.frontmatter.agent_cost_unit, undefined);
+  assert.deepEqual(fm.usage, { runs: 1, turns: 3, cost: null, costUnit: null, tier: null });
+});

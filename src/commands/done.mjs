@@ -51,7 +51,20 @@ function withResult(state, rec, doc, user) {
   return { ids, extra: [...files.values()], counters: built.counters, text: canonical(doc, ids) };
 }
 
-export function markDone(store, id, actor, { landed, commits, result, note, resultDoc, force, user = "user", head = null }) {
+const round = (n) => String(Number(n.toFixed(6)));
+
+export function usageChange(rec, usage) {
+  const change = { agent_runs: String(Number(rec.fm.agent_runs ?? 0) + 1), agent_turns: String(Number(rec.fm.agent_turns ?? 0) + usage.turns) };
+  if (usage.cost !== null) {
+    change.agent_cost = round(Number(rec.fm.agent_cost ?? 0) + usage.cost);
+    const unit = rec.fm.agent_cost_unit;
+    change.agent_cost_unit = unit === undefined || unit === usage.unit ? usage.unit : "mixed";
+  }
+  if (usage.tier !== null) change.agent_tier = usage.tier;
+  return change;
+}
+
+export function markDone(store, id, actor, { landed, commits, result, note, resultDoc, force, user = "user", head = null, usage = null }) {
   const to = landed ? "landed" : "review";
   return store.write((state) => {
     const rec = getRecord(state, id, "task");
@@ -72,6 +85,7 @@ export function markDone(store, id, actor, { landed, commits, result, note, resu
       body = replaceSection(body, "Result", extra.text);
       change.result_red = red.length ? "true" : undefined;
     }
+    if (usage) Object.assign(change, usageChange(rec, usage));
     const next = updated(rec, change, appendRun(body, line));
     ensureValid(state, [next, ...extra.extra]);
     const writes = { [next.file]: recordText(next) };

@@ -32,7 +32,7 @@ const classify = (o) => claudeCode.classify({ code: 0, stdout: "", stderr: "", .
 
 test("classify: success reads summary, turns and cost", () => {
   const c = classify({ stdout: result() });
-  assert.deepEqual(c, { ok: true, limit: false, lostSession: false, retryAt: null, errorText: "", summary: "done", turns: 3, cost: 0.25 });
+  assert.deepEqual(c, { ok: true, limit: false, lostSession: false, retryAt: null, errorText: "", summary: "done", turns: 3, cost: 0.25, costReported: true });
 });
 
 test("classify: a list of messages is read by its last entry; the older cost key counts", () => {
