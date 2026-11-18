@@ -13,7 +13,7 @@ import { Refused } from "./errors.mjs";
 import { checkpoint, exec } from "./exec.mjs";
 import { git, gitTry } from "./git.mjs";
 import { claimedTasks, machineClaims } from "./lanes.mjs";
-import { appendLog, readJournal, runFiles, writeJournal } from "./journal.mjs";
+import { appendLog, readJournal, readLaneState, runFiles, writeJournal } from "./journal.mjs";
 import { takeLock } from "./lock.mjs";
 import { readActive } from "./machine-state.mjs";
 import { startDecision } from "./portfolio.mjs";
@@ -102,7 +102,34 @@ function blockAndPark(t, j, question) {
   t.stage("idle");
   blockTask(t.ctx.store, j.id, `${question}${note}`, "user");
   park(t, j);
+  return ended(t, j, "needs-input");
+}
+
+// The end of a task in this lane. Tasks in a row that end in needs-input are counted; at
+// run.stopAfterFailures the machine is paused until lk resume (SPEC 8.11).
+function ended(t, j, how) {
+  const { store, machine } = t.ctx;
+  const failures = how === "needs-input" ? readLaneState(t.files.lane).failures + 1 : 0;
+  const max = t.run.stopAfterFailures;
+  j.ended = how;
+  if (max !== null && failures >= max) {
+    const reason = `stopAfterFailures: ${failures} tasks in a row ended in needs-input, the last ${j.id}`;
+    t.stage(`paused: ${reason}`);
+    writeControl(store, machine.machine, { pausedUntil: null, reason }, `pause(${machine.machine}): stopAfterFailures`);
+    t.log(`paused until resumed: ${reason}`);
+    writeJournal(t.files.lane, { failures: 0 });
+  } else writeJournal(t.files.lane, { failures });
   return "done";
+}
+
+// The agent ran lk block itself: the item waits for an answer. Park the work and move on;
+// the question is the agent's.
+function blockedByAgent(t, j) {
+  if (itemRecord(t, j.id)?.fm.state !== "needs-input") return null;
+  t.log(`${j.id} was moved to needs-input by the agent`);
+  park(t, j);
+  t.activity("idle");
+  return ended(t, j, "needs-input");
 }
 
 function fail(t, j, message) {
@@ -229,6 +256,8 @@ async function implement(t, j) {
   fs.rmSync(t.files.result, { force: true });
   const res = await runAgent(t, j, { model, prompt: built.prompt });
   if (res.limit) return pauseForLimit(t, res);
+  const asked = blockedByAgent(t, j);
+  if (asked) return asked;
   if (res.failed) return fail(t, j, describeFailure(res));
   const out = readOutcome(t);
   if (out?.status === "blocked") {
@@ -271,6 +300,8 @@ async function review(t, j) {
   if (!model) return fail(t, j, resolved.why);
   const res = await runAgent(t, j, { model, prompt: built.prompt });
   if (res.limit) return pauseForLimit(t, res);
+  const asked = blockedByAgent(t, j);
+  if (asked) return asked;
   if (res.failed) return fail(t, j, describeFailure(res));
   const out = readOutcome(t);
   if (!["pass", "fix", "block"].includes(out?.verdict)) return fail(t, j, "the reviewer wrote no valid outcome file");
@@ -372,7 +403,7 @@ async function publish(t, j) {
   resetLane(t);
   dropJournal(t);
   t.log(`published ${j.id} at review/${j.id}`);
-  return "done";
+  return ended(t, j, "review");
 }
 
 const PHASES = { implement, review, gate, publish };
@@ -403,6 +434,30 @@ function newJournal(t, rec) {
     verdict: null,
     gate: null,
   };
+}
+
+const two = (n) => String(n).padStart(2, "0");
+export const localDay = (d) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+
+// Tasks this lane started on the machine's local calendar day, counted from the store.
+export function startedToday(state, actor, now = new Date()) {
+  const today = localDay(now);
+  return state.records.filter((r) => r.fm.kind === "task" && r.fm.claimed_by === actor && Number.isFinite(Date.parse(r.fm.claimed_at ?? "")) && localDay(new Date(r.fm.claimed_at)) === today).length;
+}
+
+// Why the lane must not start another task now, or null (SPEC 8.11).
+function holdBack(t, state, now = new Date()) {
+  const { actor } = t.ctx;
+  const max = t.run.maxTasksPerDay;
+  if (max !== null && startedToday(state, actor, now) >= max) {
+    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    return `maxTasksPerDay ${max} reached; the next task starts on ${localDay(tomorrow)}`;
+  }
+  if (t.run.unansweredPolicy === "wait") {
+    const waiting = state.records.find((r) => r.fm.kind === "task" && r.fm.state === "needs-input" && r.fm.claimed_by === actor);
+    if (waiting) return `waiting for an answer to ${waiting.stem} (unansweredPolicy wait)`;
+  }
+  return null;
 }
 
 async function locked(t) {
@@ -468,6 +523,12 @@ async function locked(t) {
         t.activity("idle");
         return { status: "idle" };
       }
+      const held = holdBack(t, state);
+      if (held) {
+        t.log(`not starting ${next.stem}: ${held}`);
+        t.activity(`idle: ${held}`);
+        return { status: "idle", note: held };
+      }
       const decision = startDecision(ctx, state, (other, r) => resolveModel(other, r).model !== null);
       if (decision.action === "wait") {
         const note = `${decision.active} task(s) already claimed on this machine across projects (maxActiveLanes ${decision.cap})`;
@@ -504,7 +565,7 @@ async function locked(t) {
     if (!phase) throw new Refused(`journal has an unknown phase ${journal.phase}`);
     if (DOING[journal.phase]) t.activity(DOING[journal.phase](journal.id));
     const out = await phase(t, journal);
-    if (out === "done") return { status: "finished", id: journal.id };
+    if (out === "done") return { status: "finished", id: journal.id, ...(journal.ended === "needs-input" ? { note: "needs input" } : {}) };
     if (out === "stop") return { status: "stopped", id: journal.id, note: journal.lastError ?? "limit" };
   }
 }

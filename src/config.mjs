@@ -57,6 +57,12 @@ function optionalString(file, name, v, fallback) {
   return v;
 }
 
+function oneOf(file, name, v, allowed, fallback) {
+  if (v === undefined) return fallback;
+  if (!allowed.includes(v)) throw new UsageError(`${file}: "${name}" must be one of ${allowed.join(", ")}`);
+  return v;
+}
+
 function onlyKeys(file, name, obj, allowed) {
   for (const key of Object.keys(obj)) {
     if (!allowed.includes(key)) throw new UsageError(`${file}: unknown key "${name}.${key}"`);
@@ -66,7 +72,7 @@ function onlyKeys(file, name, obj, allowed) {
 function parseRun(file, v) {
   if (v === undefined) return null;
   const run = plainObject(file, "run", v);
-  onlyKeys(file, "run", run, ["models", "maxTurns", "implementPrompt", "reviewPrompt", "reviewModel", "reviewRounds", "attempts"]);
+  onlyKeys(file, "run", run, ["models", "maxTurns", "implementPrompt", "reviewPrompt", "reviewModel", "reviewRounds", "attempts", "maxTasksPerDay", "stopAfterFailures", "unansweredPolicy"]);
   const models = plainObject(file, "run.models", run.models);
   for (const [stamp, model] of Object.entries(models)) {
     if (!nonEmptyString(model)) throw new UsageError(`${file}: "run.models.${stamp}" must be a non-empty string`);
@@ -79,6 +85,9 @@ function parseRun(file, v) {
     reviewModel: optionalString(file, "run.reviewModel", run.reviewModel, null),
     reviewRounds: int(file, "run.reviewRounds", run.reviewRounds, 2, 0),
     attempts: int(file, "run.attempts", run.attempts, 3, 1),
+    maxTasksPerDay: int(file, "run.maxTasksPerDay", run.maxTasksPerDay, null, 1),
+    stopAfterFailures: int(file, "run.stopAfterFailures", run.stopAfterFailures, null, 1),
+    unansweredPolicy: oneOf(file, "run.unansweredPolicy", run.unansweredPolicy, ["next", "wait"], "next"),
   };
 }
 

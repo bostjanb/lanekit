@@ -466,6 +466,9 @@ Project file `run` block (all keys optional; unknown keys are errors):
 | `reviewModel` | none | model of the review step |
 | `reviewRounds` | 2 | integer >= 0 |
 | `attempts` | 3 | integer >= 1 |
+| `maxTasksPerDay` | none | integer >= 1; see 8.11 |
+| `stopAfterFailures` | none | integer >= 1; see 8.11 |
+| `unansweredPolicy` | `next` | `next` or `wait`; see 8.11 |
 
 In prompt files `{id}`, `{item}` (the item file text), `{lane}`, `{target}` (the land
 branch), `{outcome}` (absolute path of the outcome file), `{result}` (absolute path of the result file, 13.1) and `{findings}` are replaced.
@@ -499,6 +502,7 @@ sh -c <command>`, with `{lane}` and `{base}` expanded first.
   `{ "verdict": "pass" | "fix" | "block", "findings": ["..."] }`. The runner deletes it
   before every agent start.
 - Log `$LANEKIT_HOME/runs/<project>/<lane>.log`, appended.
+- Lane state `$LANEKIT_HOME/runs/<project>/<lane>.lane.json`: `{ "failures": n }` (8.11).
 
 ### 8.3 One tick
 
@@ -517,8 +521,8 @@ exit 0, nothing done. Steps, in order:
      claim and journal, or a `lk start` by hand): new journal, phase `implement`;
    - the journal names X but the store no longer has X claimed by this lane (released,
      dropped, re-planned): **park** (see 8.5);
-   - neither: **take** the first task eligible for `server` whose stamp maps to a model;
-     `lk start` it; write the journal. None: `lk down` if this machine holds no claims; the
+   - neither: **take** the first task eligible for `server` whose stamp maps to a model,
+     unless a limit of 8.11 holds the lane back; `lk start` it; write the journal. None: `lk down` if this machine holds no claims; the
      tick does nothing.
 5. **Body check**: if the item body's hash differs from `bodyHash`, record the new hash; the
    next agent prompt is prefixed with one line saying the item text changed.
@@ -542,6 +546,9 @@ did nothing and `limitSleepSec`-bounded sleeps while paused.
   - outcome `done`, a result file (13.1) that is absent or valid, and the lane has commits
     over `base`: phase `review`. An invalid result file is a failed attempt whose error text
     is `the result file is invalid: <errors>`;
+  - the item is `needs-input` after the agent exited (the agent ran `lk block` itself; this
+    is checked first, before the exit code): park the work, delete the journal, take no
+    attempt;
   - outcome `blocked`: `lk block <id>` with the question, park the work (the ref is kept for
     whoever answers), delete the journal;
   - anything else (non-zero exit, no outcome, `done` with no commits or with uncommitted
@@ -551,7 +558,8 @@ did nothing and `limitSleepSec`-bounded sleeps while paused.
 
   After every agent exit, push `HEAD` to `refs/wip/<machine>/<lane>/<id>` (best effort), so
   a dead disk loses at most one agent run.
-- **review**: a fresh session (new uuid, `reviewModel`), prompt from `reviewPrompt`. `pass`:
+- **review**: a fresh session (new uuid, `reviewModel`), prompt from `reviewPrompt`. An
+  item left `needs-input` by the reviewer is parked as in implement. `pass`:
   phase `gate`. `fix`: `round + 1`; within `reviewRounds`, phase `implement` with a new
   session and `{findings}` filled; over it, block with the findings. `block`: block. No
   `reviewPrompt`: straight to `gate`.
@@ -653,6 +661,34 @@ and never stops the tick. No record holds a progress percentage.
 Readers (9.4, 9.6) ignore records of this machine's lanes that are no longer registered.
 A heartbeat older than three times `heartbeatSec` reads `no heartbeat since <UTC time>`
 instead of the activity's duration.
+
+### 8.11 Limits for unattended days
+
+Three `run` keys bound what a runner does while nobody watches. Each is off by default,
+which is the behaviour without the key.
+
+- `maxTasksPerDay`: before it takes a new task, the runner counts the tasks of the store
+  whose `claimed_by` is the lane and whose `claimed_at` falls on today's date in the
+  machine's local time zone (tasks the runner created itself, 8.12, count). At the limit the
+  tick does nothing, reports `idle (maxTasksPerDay <n> reached; the next task starts on
+  <date>)`, and the lane's activity (8.10) says the same, so the status page (9.7) shows it.
+  A task already claimed is finished; only starting is held back. An answer or `lk reject`
+  clears `claimed_by`, so such a task stops counting.
+- `stopAfterFailures`: the runner keeps the count of the lane's tasks in a row that ended
+  in `needs-input` (blocked by the agent, by the review, by a conflict or after
+  `attempts` failed runs), in `$LANEKIT_HOME/runs/<project>/<lane>.lane.json` (`{
+  "failures": n }`). A task published for review sets it to 0. When it reaches the limit
+  the runner writes `control/<machine>.json` with `pausedUntil: null` and the reason
+  `stopAfterFailures: <n> tasks in a row ended in needs-input, the last <id>` (as 8.7; it
+  lasts until `lk resume`) and sets the count to 0.
+- `unansweredPolicy`: what the lane does after one of its tasks went to `needs-input`.
+  `next` (default): the work is parked and the next tick takes the next eligible task; the
+  task waits for its answer without holding the lane. `wait`: while a task in
+  `needs-input` has `claimed_by` this lane, the lane starts nothing and reports `idle
+  (waiting for an answer to <id> (unansweredPolicy wait))`. `lk answer` reopens the task
+  and clears `claimed_by`, which ends the wait.
+
+A tick that ends a task in `needs-input` reports `finished <id> (needs input)`.
 
 ## 9. Progress and forecast, dashboard, reports
 

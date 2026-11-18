@@ -5,7 +5,18 @@ import { Refused } from "./errors.mjs";
 export function runFiles(home, project, lane) {
   const dir = path.join(home, "runs", project);
   const base = path.join(dir, lane);
-  return { dir, journal: `${base}.json`, outcome: `${base}.outcome.json`, result: `${base}.result`, log: `${base}.log` };
+  return { dir, journal: `${base}.json`, outcome: `${base}.outcome.json`, result: `${base}.result`, log: `${base}.log`, lane: `${base}.lane.json` };
+}
+
+// What the runner keeps about a lane across tasks: `failures`, the tasks in a row that
+// ended in needs-input.
+export function readLaneState(file) {
+  try {
+    const json = JSON.parse(fs.readFileSync(file, "utf8"));
+    return { failures: Number.isInteger(json.failures) && json.failures > 0 ? json.failures : 0 };
+  } catch {
+    return { failures: 0 };
+  }
 }
 
 export function readJournal(file) {

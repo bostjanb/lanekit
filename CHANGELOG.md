@@ -90,9 +90,17 @@ and command behaviour may change between minor versions.
   and the user's inbox digest as a Markdown page in the store (default `STATUS.md`), for
   reading on a phone through the git host. One commit per change, none when only the
   Generated line moved. The runner writes it at the end of every tick. See SPEC 9.7.
+- Runner limits for unattended days, each off by default: `run.maxTasksPerDay` (tasks
+  started per lane per local calendar day), `run.stopAfterFailures` (pause the machine
+  after that many tasks in a row ended in needs-input, until `lk resume`) and
+  `run.unansweredPolicy` (`next`, the default, or `wait`). A tick that ends a task in
+  needs-input reports `finished <id> (needs input)`. See SPEC 8.11.
 
 ### Fixed
 
+- An agent that ran `lk block` itself made the tick fail (`<id> is needs-input, not
+  claimed`) or spent an attempt; the runner now sees the needs-input item after the agent
+  exits, parks the work and moves on. See SPEC 8.4.
 - `lk plan apply` no longer loses the allocated ids when writing the document fails: the
   document is prepared before the push and renamed after it, new items record a `handle`, and
   applying again links items by that handle instead of creating duplicates.

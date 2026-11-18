@@ -61,6 +61,13 @@ when it is `null`, and never counts as an attempt. A lost session on a resume ma
 session. Any other failure counts as an attempt. Whether the work is done is not the adapter's
 business: the agent reports that in the outcome file, which the runner reads.
 
+The agent has two ways to ask a person: write `{"status": "blocked", "question": "..."}` to
+the outcome file, or run `lk block <id> --question ...` itself (with options, as
+`lk agent-guide` describes). After every agent exit, before it looks at the exit code or the
+outcome file, the runner reads the item: when it is `needs-input`, the run ends there, the
+work is parked on its `wip` ref and the runner moves on to the next eligible task. Neither
+way counts as a failed attempt.
+
 ## Cost of a run
 
 The runner records what a task cost on the item, appended across runs: `agent_runs` (published

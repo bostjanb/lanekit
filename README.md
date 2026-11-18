@@ -727,12 +727,17 @@ Project file, `run` block (every key optional):
     "reviewPrompt": ".lanekit/review.md",
     "reviewModel": "opus",
     "reviewRounds": 2,
-    "attempts": 3
+    "attempts": 3,
+    "maxTasksPerDay": 6,
+    "stopAfterFailures": 3,
+    "unansweredPolicy": "next"
   }
 }
 ```
 
 `models` is the older way to choose a model, for tasks without a `tier`: it maps the `role` (or the first word of the `stamp`; `[deep @ high]` gives `deep`) to a model name. A task with no match uses `default`; with no `default` the runner does not take it. Prefer `agent.models` (see Agents). `implementPrompt` and `reviewPrompt` are files read from the lane. They may use `{id}`, `{item}`, `{lane}`, `{target}`, `{outcome}`, `{result}` and `{findings}`. Without `reviewPrompt` the review step is skipped. `reviewRounds` bounds the review loop; `attempts` bounds failed runs of one task before it is blocked with a question.
+
+Three keys keep a machine that works alone for days in bounds; each is off when absent. `maxTasksPerDay` caps the tasks the lane starts per calendar day (local time); at the cap the runner idles until the next day and its activity on the status page says so. `stopAfterFailures` pauses the machine, as `lk pause` would, after that many tasks in a row ended waiting for input; `lk resume` lifts it. `unansweredPolicy` says what happens when a task waits for an answer, whether the agent wrote a `blocked` outcome or ran `lk block` itself: `next` (the default) parks the work and goes on with the next eligible task; `wait` starts nothing in the lane until the question is answered.
 
 Machine file, `runner` block (every key optional):
 
