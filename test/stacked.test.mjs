@@ -1,0 +1,87 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { eligibleTasks, ineligibility } from "../src/eligibility.mjs";
+import { buildState } from "../src/items.mjs";
+import { lk, lkOk, setup, storeDir } from "./helpers.mjs";
+
+const read = (env, id) => fs.readFileSync(path.join(storeDir(env), "items", `${id}.md`), "utf8");
+
+function rec(id, fm) {
+  return { file: `items/${id}.md`, stem: id, dir: "items", fm: { id, created: "2026-06-01", ...fm }, body: "" };
+}
+const world = (records) => buildState({ config: { idPrefix: "DEMO" }, counters: {}, gaps: new Map(), problems: [] }, records);
+const t = (n, fm) => rec(`DEMO-000${n}`, { kind: "task", title: `t${n}`, state: "open", ...fm });
+
+test("a stacked claim passes only when every unresolved dependency is a task in review", () => {
+  const state = world([
+    t(1, { state: "review", claimed_by: "m:a", paths: ["src/"] }),
+    t(2, { depends_on: ["DEMO-0001"], paths: ["src/"] }),
+    t(3, { state: "claimed", claimed_by: "m:b" }),
+    t(4, { depends_on: ["DEMO-0003"] }),
+    rec("DEMO-0005", { kind: "question", title: "q", state: "open" }),
+    t(6, { depends_on: ["DEMO-0001", "DEMO-0005"] }),
+  ]);
+  const by = (n, opts) => ineligibility(state, state.byId.get(`DEMO-000${n}`), undefined, opts);
+  assert.ok(by(2).some((r) => /depends on unresolved DEMO-0001/.test(r)));
+  assert.deepEqual(by(2, { stacked: true }), []);
+  assert.ok(by(4, { stacked: true }).some((r) => /DEMO-0003/.test(r)));
+  assert.ok(by(6, { stacked: true }).some((r) => /DEMO-0005|DEMO-0001/.test(r)));
+  assert.equal(eligibleTasks(state).some((r) => r.stem === "DEMO-0002"), false);
+});
+
+test("a stacked claim never overlaps with its own base but still conflicts with other work", () => {
+  const state = world([
+    t(1, { state: "review", claimed_by: "m:a", paths: ["src/"] }),
+    t(2, { state: "claimed", claimed_by: "m:b", paths: ["src/x/"] }),
+    t(3, { depends_on: ["DEMO-0001"], paths: ["src/"] }),
+  ]);
+  const reasons = ineligibility(state, state.byId.get("DEMO-0003"), undefined, { stacked: true });
+  assert.deepEqual(reasons, ["paths overlap DEMO-0002"]);
+});
+
+test("lk claim --stacked records stacked_on and the dashboard shows it; plain claim is still refused", () => {
+  const env = setup();
+  const a = lkOk(env, ["new", "task", "--title", "base", "--paths", "src/"]);
+  const b = lkOk(env, ["new", "task", "--title", "on top", "--paths", "src/", "--depends", a]);
+  lkOk(env, ["claim", a]);
+  assert.equal(lk(env, ["claim", b, "--stacked"]).status, 2);
+  lkOk(env, ["done", a]);
+  assert.equal(lk(env, ["claim", b]).status, 2);
+  lkOk(env, ["claim", b, "--stacked"]);
+  assert.match(read(env, b), new RegExp(`^stacked_on: \\[${a}\\]$`, "m"));
+  assert.match(lkOk(env, []), new RegExp(`${b}  on top  stacked on ${a}`));
+  assert.deepEqual(JSON.parse(lkOk(env, ["--json"])).working.find((w) => w.id === b).stackedOn, [a]);
+  assert.deepEqual(JSON.parse(lkOk(env, ["check", "--json"])).warnings, []);
+  lkOk(env, ["reject", a, "--note", "redo"]);
+  const warned = JSON.parse(lkOk(env, ["check", "--json"])).warnings;
+  assert.deepEqual(warned, [`${b} is stacked on ${a}, which was rejected or released`]);
+  lkOk(env, ["release", b]);
+  assert.doesNotMatch(read(env, b), /stacked_on/);
+});
+
+test("check warns about old claims and reviews, resolved dependencies that still wait, and stays at exit 0", () => {
+  const env = setup();
+  const a = lkOk(env, ["new", "task", "--title", "old claim"]);
+  const r = lkOk(env, ["new", "task", "--title", "old review"]);
+  const d = lkOk(env, ["new", "task", "--title", "dep"]);
+  const w = lkOk(env, ["new", "task", "--title", "waits", "--depends", d, "--waits-on", "user"]);
+  lkOk(env, ["claim", a]);
+  lkOk(env, ["claim", r]);
+  lkOk(env, ["done", r]);
+  lkOk(env, ["set", a, `claimed_at=${new Date(Date.now() - 25 * 3600000).toISOString()}`]);
+  lkOk(env, ["set", r, `claimed_at=${new Date(Date.now() - 49 * 3600000).toISOString()}`]);
+  lkOk(env, ["claim", d]);
+  lkOk(env, ["done", d, "--landed"]);
+  const res = lk(env, ["check", "--json"]);
+  assert.equal(res.status, 0);
+  const { warnings, ok } = JSON.parse(res.stdout);
+  assert.equal(ok, true);
+  assert.deepEqual(warnings, [
+    `claim older than 24h: ${a} (tester)`,
+    `review older than 48h: ${r} (tester)`,
+    `${w} has all dependencies resolved but still waits on user`,
+  ]);
+  assert.match(lkOk(env, ["check"]), /^ok\nwarning: claim older than 24h/);
+});

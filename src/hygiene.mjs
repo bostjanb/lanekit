@@ -1,0 +1,43 @@
+import { asList, isResolved } from "./items.mjs";
+
+const HOUR = 3600000;
+export const CLAIM_STALE_HOURS = 24;
+export const REVIEW_STALE_HOURS = 48;
+
+export function holders(state, now = new Date()) {
+  return state.records
+    .filter((r) => r.fm.kind === "task" && ["claimed", "review"].includes(r.fm.state) && r.fm.claimed_by)
+    .map((r) => {
+      const at = Date.parse(r.fm.claimed_at ?? "");
+      const ageMs = Number.isFinite(at) ? Math.max(0, now.getTime() - at) : null;
+      return { actor: r.fm.claimed_by, id: r.stem, title: r.fm.title, state: r.fm.state, claimedAt: r.fm.claimed_at ?? null, stackedOn: asList(r.fm.stacked_on), ageMs, stale: r.fm.state === "claimed" && ageMs !== null && ageMs > CLAIM_STALE_HOURS * HOUR };
+    })
+    .sort((a, b) => a.actor.localeCompare(b.actor) || a.id.localeCompare(b.id));
+}
+
+export function staleReviews(state, now = new Date()) {
+  return holders(state, now).filter((h) => h.state === "review" && h.ageMs !== null && h.ageMs > REVIEW_STALE_HOURS * HOUR);
+}
+
+export function waitingWithoutBlockers(state) {
+  return state.records.filter(
+    (r) =>
+      r.fm.kind === "task" &&
+      r.fm.state === "open" &&
+      r.fm.waits_on &&
+      asList(r.fm.depends_on).length > 0 &&
+      asList(r.fm.depends_on).every((d) => isResolved(state, d)),
+  );
+}
+
+export function brokenStacks(state) {
+  const problems = [];
+  for (const r of state.records) {
+    if (r.fm.kind !== "task" || ["landed", "dropped"].includes(r.fm.state)) continue;
+    for (const base of asList(r.fm.stacked_on)) {
+      const b = state.byId.get(base);
+      if (!b || b.fm.state === "dropped" || b.fm.state === "open") problems.push({ id: r.stem, base, why: b ? (b.fm.state === "dropped" ? "dropped" : "rejected or released") : "missing" });
+    }
+  }
+  return problems;
+}

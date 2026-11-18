@@ -13,7 +13,7 @@ export function run(ctx) {
   ctx.store.write((state) => {
     const rec = getRecord(state, id, "task");
     if (rec.fm.state !== "claimed") throw new Refused(`${id} is ${rec.fm.state}, not claimed`);
-    const next = updated(rec, { state: "open", claimed_by: undefined, claimed_at: undefined });
+    const next = updated(rec, { state: "open", claimed_by: undefined, claimed_at: undefined, stacked_on: undefined });
     return saveOne(state, next, `release(${id}): ${rec.fm.title}`);
   });
   return { text: `released ${id}`, json: { id } };

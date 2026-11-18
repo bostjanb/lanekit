@@ -3,17 +3,18 @@ import path from "node:path";
 import { Refused, UsageError } from "../errors.mjs";
 import { git, gitTry } from "../git.mjs";
 import { claimedTasks, machineClaims, refuseIfDirty, requireKey, requireLane } from "../lanes.mjs";
+import { stackableBases } from "../eligibility.mjs";
 import { claimTask, pickTask } from "./claim.mjs";
 import { up } from "./up.mjs";
 
 export const meta = {
-  usage: "lk start [<id>]",
+  usage: "lk start [<id>] [--stacked]",
   summary: "Inside a lane: claim a task and reset the lane branch",
   mode: "read",
-  options: {},
+  options: { stacked: { type: "boolean" } },
 };
 
-export function startLane(ctx, id) {
+export function startLane(ctx, id, { stacked = false } = {}) {
   const { lane } = ctx;
   const target = requireKey(ctx.project.landBranch, "landBranch");
   const cwd = lane.path;
@@ -27,10 +28,15 @@ export function startLane(ctx, id) {
   git(["fetch", "--quiet", "origin"], { cwd });
   const branch = `lane/${lane.name}`;
   refuseUnintegrated(cwd, branch, target);
-  pickTask(ctx.state, id, lane.kind ?? "dev");
+  if (stacked && id === null) throw new Refused("--stacked needs an item id");
+  const rec = pickTask(ctx.state, id, lane.kind ?? "dev", stacked);
+  const bases = stacked ? stackableBases(ctx.state, rec) : [];
+  if (bases.length > 1) throw new Refused(`${rec.stem} would stack on ${bases.length} items; start it from the integration branch once they land`);
+  const from = bases.length ? `origin/review/${bases[0]}` : `origin/${target}`;
+  if (gitTry(["rev-parse", "--verify", "-q", from], { cwd }).code !== 0) throw new Refused(`${from} does not exist`);
   if (ctx.project.services.up.length) up(ctx);
-  git(["checkout", "--quiet", "-B", branch, `origin/${target}`], { cwd });
-  return claimTask(ctx.store, id, ctx.actor, lane.kind ?? "dev");
+  git(["checkout", "--quiet", "-B", branch, from], { cwd });
+  return claimTask(ctx.store, id, ctx.actor, lane.kind ?? "dev", stacked);
 }
 
 export function refuseUnintegrated(cwd, branch, target) {
@@ -42,7 +48,7 @@ export function refuseUnintegrated(cwd, branch, target) {
 export function run(ctx) {
   const lane = requireLane(ctx, "lk start");
   if (ctx.positionals.length > 1) throw new UsageError("usage: lk start [<id>]");
-  const id = startLane(ctx, ctx.positionals[0] ?? null);
+  const id = startLane(ctx, ctx.positionals[0] ?? null, { stacked: Boolean(ctx.values.stacked) });
   const text = fs.readFileSync(path.join(ctx.store.dir, "items", `${id}.md`), "utf8");
   return { text: text.trimEnd(), json: { id, lane: lane.name, branch: `lane/${lane.name}` } };
 }

@@ -25,6 +25,7 @@ const KEYS = {
     "claimed_at",
     "estimate",
     "landed_at",
+    "stacked_on",
   ],
   question: [...COMMON, "plan", "phase", "answered_at"],
   plan: [...COMMON, "phases", "exit", "priority"],
@@ -50,8 +51,8 @@ const ORDER = [
   "internal",
   "created",
 ];
-const ALL_KEYS = new Set([...ORDER, "claimed_by", "claimed_at", "landed_at", "answered_at"]);
-export const LIST_KEYS = ["phases", "depends_on", "paths", "closes"];
+const ALL_KEYS = new Set([...ORDER, "claimed_by", "claimed_at", "landed_at", "answered_at", "stacked_on"]);
+export const LIST_KEYS = ["phases", "depends_on", "paths", "closes", "stacked_on"];
 const REQUIRED = ["id", "kind", "title", "state", "created"];
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
@@ -282,7 +283,8 @@ export function findDefects(state) {
     for (let j = i + 1; j < active.length; j++) {
       const a = active[i];
       const b = active[j];
-      if (pathsOverlap(a.fm.paths, b.fm.paths)) {
+      const stacked = asList(a.fm.stacked_on).includes(b.stem) || asList(b.fm.stacked_on).includes(a.stem);
+      if (!stacked && pathsOverlap(a.fm.paths, b.fm.paths)) {
         add([a.file, b.file], `tasks ${a.stem} and ${b.stem} have overlapping paths`);
       }
     }

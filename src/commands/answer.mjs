@@ -17,7 +17,7 @@ export function run(ctx) {
     let change;
     if (rec.fm.kind === "question" && rec.fm.state === "open") change = { state: "answered", waits_on: undefined };
     else if (rec.fm.kind === "task" && rec.fm.state === "needs-input") {
-      change = { state: "open", waits_on: undefined, claimed_by: undefined, claimed_at: undefined };
+      change = { state: "open", waits_on: undefined, claimed_by: undefined, claimed_at: undefined, stacked_on: undefined };
     } else throw new Refused(`${id} is a ${rec.fm.kind} in state ${rec.fm.state}; nothing to answer`);
     const next = updated(rec, change, appendSection(rec.body, "Answer", text));
     return saveOne(state, next, `answer(${id}): ${text}`, change.state);

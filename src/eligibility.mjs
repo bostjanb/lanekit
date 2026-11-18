@@ -1,17 +1,27 @@
 import { asList, isResolved, numberOf, pathsOverlap } from "./items.mjs";
 
-export function ineligibility(state, task, lane) {
+export function stackableBases(state, task) {
+  const open = asList(task.fm.depends_on).filter((d) => !isResolved(state, d));
+  const ok = open.every((d) => {
+    const r = state.byId.get(d);
+    return r?.fm.kind === "task" && r.fm.state === "review";
+  });
+  return ok ? open : [];
+}
+
+export function ineligibility(state, task, lane, { stacked = false } = {}) {
   const { fm } = task;
   const reasons = [];
   if (fm.state !== "open") reasons.push(`state is ${fm.state}`);
+  const bases = stacked ? stackableBases(state, task) : [];
   for (const dep of asList(fm.depends_on)) {
-    if (!isResolved(state, dep)) reasons.push(`depends on unresolved ${dep}`);
+    if (!isResolved(state, dep) && !bases.includes(dep)) reasons.push(`depends on unresolved ${dep}`);
   }
   if (fm.waits_on) reasons.push(`waits on ${fm.waits_on}`);
   const taskLane = fm.lane ?? "any";
   if (lane && taskLane !== "any" && taskLane !== lane) reasons.push(`lane ${taskLane} does not match ${lane}`);
   for (const other of state.records) {
-    if (other === task || other.fm.kind !== "task") continue;
+    if (other === task || other.fm.kind !== "task" || bases.includes(other.stem)) continue;
     if (!["claimed", "review"].includes(other.fm.state)) continue;
     if (pathsOverlap(fm.paths, other.fm.paths)) reasons.push(`paths overlap ${other.stem}`);
   }
