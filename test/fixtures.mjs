@@ -7,7 +7,7 @@ export const NOW = new Date("2026-06-15T12:00:00.000Z");
 export const hoursAgo = (n) => new Date(NOW.getTime() - n * 3600000).toISOString();
 export const daysAgo = (n) => hoursAgo(n * 24);
 
-function rec(id, fm, dir = "items") {
+export function rec(id, fm, dir = "items") {
   return { file: `${dir}/${id}.md`, stem: id, dir, fm: { id, created: "2026-06-01", ...fm }, body: "" };
 }
 const n4 = (n) => `DEMO-${String(n).padStart(4, "0")}`;
