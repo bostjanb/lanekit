@@ -16,6 +16,7 @@ import { appendLog, readJournal, runFiles, writeJournal } from "./journal.mjs";
 import { takeLock } from "./lock.mjs";
 import { readActive } from "./machine-state.mjs";
 import { startDecision } from "./portfolio.mjs";
+import { resolveModel } from "./tiers.mjs";
 import { shortOf } from "./resources.mjs";
 import { expandCommand } from "./shell.mjs";
 
@@ -30,12 +31,6 @@ Work item {id}:
 
 {item}
 `;
-
-export function modelFor(run, stamp) {
-  const text = Array.isArray(stamp) ? stamp.join(" ") : String(stamp ?? "");
-  const word = /^[^A-Za-z0-9_-]*([A-Za-z0-9_-]+)/.exec(text)?.[1];
-  return (word !== undefined && Object.hasOwn(run.models, word) ? run.models[word] : run.models.default) ?? null;
-}
 
 function fill(template, vars) {
   return template.replace(/\{(id|item|lane|target|outcome|findings)\}/g, (_, k) => vars[k]);
@@ -213,8 +208,8 @@ async function implement(t, j) {
   } catch (e) {
     return fail(t, j, `cannot read the implement prompt: ${e.message}`);
   }
-  const model = modelFor(t.run, built.rec.fm.stamp);
-  if (!model) return fail(t, j, `no model for stamp ${built.rec.fm.stamp ?? "(none)"} and no default`);
+  const { model, why } = resolveModel(t.ctx.project, built.rec);
+  if (!model) return fail(t, j, why);
   const res = await runAgent(t, j, { model, prompt: built.prompt });
   if (res.limit) return pauseForLimit(t, res);
   if (res.failed) return fail(t, j, describeFailure(res));
@@ -249,7 +244,9 @@ async function review(t, j) {
   } catch (e) {
     return fail(t, j, `cannot read the review prompt: ${e.message}`);
   }
-  const model = t.run.reviewModel ?? modelFor(t.run, built.rec.fm.stamp);
+  const resolved = resolveModel(t.ctx.project, built.rec);
+  const model = t.run.reviewModel ?? resolved.model;
+  if (!model) return fail(t, j, resolved.why);
   const res = await runAgent(t, j, { model, prompt: built.prompt });
   if (res.limit) return pauseForLimit(t, res);
   if (res.failed) return fail(t, j, describeFailure(res));
@@ -396,14 +393,18 @@ async function locked(t) {
     if (mine.length) {
       journal = newJournal(t, mine[0]);
     } else {
-      const next = eligibleTasks(state, "server").find((r) => modelFor(t.run, r.fm.stamp) !== null);
+      const next = eligibleTasks(state, "server").find((r) => {
+        const { model, why } = resolveModel(project, r);
+        if (model === null) t.log(`not starting ${r.stem}: ${why}`);
+        return model !== null;
+      });
       if (!next) {
         if (project.services.down.length && readActive(home) === project.project && machineClaims(state, machine).length === 0) {
           down(ctx);
         }
         return { status: "idle" };
       }
-      const decision = startDecision(ctx, state, (run, r) => modelFor(run, r.fm.stamp) !== null);
+      const decision = startDecision(ctx, state, (other, r) => resolveModel(other, r).model !== null);
       if (decision.action === "wait") {
         const note = `${decision.active} task(s) already claimed on this machine across projects (maxActiveLanes ${decision.cap})`;
         t.log(`waiting: ${note}`);

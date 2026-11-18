@@ -557,3 +557,20 @@ test("a dependency on an item of the document that the document no longer lists 
   assert.match(lkOk(env, ["plan", "apply", "plan.md"]), /^DEMO-0002 depends_on: \[DEMO-0001\] -> \(none\)/);
   assert.doesNotMatch(read(env, "items/DEMO-0002.md"), /depends_on/);
 });
+
+test("plan documents carry role, tier and effort; a missing tier warns only when the project configures agent", () => {
+  const env = setup();
+  const text = BASE.replace("paths: [src/reader/]", "role: build\ntier: deep\neffort: high\npaths: [src/reader/]");
+  doc(env, text);
+  const plain = lkOk(env, ["plan", "check", "plan.md"]);
+  assert.doesNotMatch(plain, /no tier/);
+  fs.writeFileSync(path.join(env.proj, "lanekit.json"), JSON.stringify({ ...env.config, agent: { models: { deep: "m" } } }));
+  const out = lkOk(env, ["plan", "check", "plan.md"]);
+  assert.match(out, new RegExp(`^warning: plan\\.md:${lineOf(text, "task: report-page")}: task report-page has no tier$`, "m"));
+  assert.doesNotMatch(out, /task reader-csv has no tier/);
+  assert.equal(lk(env, ["plan", "check", "plan.md"]).status, 0);
+  lkOk(env, ["plan", "apply", "plan.md"]);
+  const fm = JSON.parse(lkOk(env, ["show", "DEMO-0001", "--json"])).frontmatter;
+  assert.deepEqual([fm.role, fm.tier, fm.effort], ["build", "deep", "high"]);
+  assert.match(lkOk(env, ["plan", "export", "launch"]), /task: task-1 = DEMO-0001\ntitle: Read CSV\nphase: build\nrole: build\ntier: deep\neffort: high\npaths/);
+});

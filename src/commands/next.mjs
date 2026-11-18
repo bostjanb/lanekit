@@ -22,10 +22,13 @@ export function run(ctx) {
       priority: Number(r.fm.priority ?? 50),
       lane: r.fm.lane ?? "any",
       stamp: r.fm.stamp ?? null,
+      role: r.fm.role ?? null,
+      tier: r.fm.tier ?? null,
+      effort: r.fm.effort ?? null,
       paths: asList(r.fm.paths),
     }));
   const text = tasks
-    .map((t) => `${t.id}  p${t.priority}  stamp=${t.stamp ?? "-"}  paths=${t.paths.join(",") || "-"}  ${t.title}`)
+    .map((t) => `${t.id}  p${t.priority}  stamp=${t.stamp ?? "-"}  ${t.tier ? `tier=${t.tier}  ` : ""}paths=${t.paths.join(",") || "-"}  ${t.title}`)
     .join("\n");
   return { text: text || "no eligible tasks", json: tasks };
 }

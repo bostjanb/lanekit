@@ -1,4 +1,5 @@
 import { asList, isResolved } from "./items.mjs";
+import { agentOf, legacyStamp } from "./tiers.mjs";
 
 const HOUR = 3600000;
 export const CLAIM_STALE_HOURS = 24;
@@ -40,6 +41,17 @@ export function brokenStacks(state) {
     }
   }
   return problems;
+}
+
+export function legacyStamps(state) {
+  const { efforts } = agentOf(state.config);
+  const out = [];
+  for (const r of state.records) {
+    if (r.fm.kind !== "task" || r.fm.state === "dropped" || r.fm.role !== undefined || r.fm.effort !== undefined) continue;
+    const legacy = legacyStamp(r);
+    if (legacy) out.push(`${r.stem} has the legacy stamp ${JSON.stringify(r.fm.stamp)}: set role=${legacy.role}${efforts.includes(legacy.effort) ? ` effort=${legacy.effort}` : ""}`);
+  }
+  return out;
 }
 
 export function gapClosures(state) {

@@ -84,6 +84,7 @@ is an error naming the key.
 | `gate` | optional list of commands run before a push |
 | `services.up`, `services.down` | optional lists of commands |
 | `run` | optional runner settings (see 8.1) |
+| `agent` | optional; `tiers` (ordered list of lowercase names, last = strongest, default `["fast","standard","deep"]`), `efforts` (default `["low","medium","high"]`), `models` (tier or `default` to model name) and `rules` (path inside the project of the standing rules for agents, printed by `lk brief`). Unknown keys are errors |
 | `stamps` | accepted and ignored |
 
 A missing optional key is an error only when a command needs it; the error names the key.
@@ -158,7 +159,10 @@ byte for byte. A malformed line is an error with file and line number.
 | `depends_on` | all | list of ids: store items, plans or gap ids |
 | `waits_on` | all | optional free string naming who must act (`user`, `client`, ...) |
 | `lane` | task | `dev`, `server` or `any`; default `any` |
-| `stamp` | task | optional string; the size class for derived weights (see 9.1) and the model key for the runner (see 8.1) |
+| `stamp` | task | optional string, legacy: free text such as `[role @ effort]`. Kept working: the first word is the model key of the runner when no `tier` is set (8.1), and the size class when there is no `role` or `tier` (9.1). `lk check` suggests `role` and `effort` for the form `[<role> @ <effort>]` |
+| `role` | task | optional single word (`[A-Za-z0-9_-]`); a free label such as `build` or `review` |
+| `tier` | task | optional; one of `agent.tiers` (1.3), the weakest session allowed to claim the task and the key of `agent.models` (8.1) |
+| `effort` | task | optional; one of `agent.efforts` (1.3) |
 | `paths` | task | list of repo paths the task owns; a directory ends in `/` |
 | `closes` | task | list of gap ids; `lk check` warns about unknown or still-open ones (2.5) and landing prints reminders (7) |
 | `exit` | task, plan | optional string |
@@ -168,11 +172,12 @@ byte for byte. A malformed line is an error with file and line number.
 | `internal` | all | `true` or `false`, default false. A task of an internal plan is internal |
 | `claimed_by`, `claimed_at` | task | set by `claim`; removed by `release` and when the task leaves `claimed` for `open` |
 | `stacked_on` | task | list of ids; set by a stacked claim; cleared by `release`, `reject` and `answer` of a `needs-input` task |
+| `review_at` | task | ISO date-time; stamped when the state changes to `review`; removed by `reject` |
 | `landed_at` | task | ISO date-time; stamped when the state changes to `landed` |
 | `answered_at` | question | ISO date-time; stamped when the state changes to `answered` |
 | `created` | all | ISO date, set by `new` |
 
-`landed_at` and `answered_at` are stamped whenever the state changes to those values (so
+`review_at`, `landed_at` and `answered_at` are stamped whenever the state changes to those values (so
 `done --landed`, `land`, `accept`, `answer` and `set state=...` all stamp) unless the change
 names the key itself. They are never cleared.
 
@@ -202,9 +207,9 @@ unknown id; a dependency cycle (it prints the cycle); a non-resolved item depend
 `dropped` one; two `claimed`/`review` tasks with overlapping paths (a stacked item's own
 base excepted); a counter lower than the highest allocated number of its prefix; a `claimed`
 task without `claimed_by`; an `estimate` that is not a positive number; an `internal` that
-is not `true` or `false`; a bad timestamp.
+is not `true` or `false`; a bad timestamp; a `tier` or `effort` outside the configured lists; a `role` that is not one word.
 
-It also prints warnings, which do not change the exit code: claims older than 24 hours and
+It also prints warnings, which do not change the exit code: a task with the legacy stamp `[<role> @ <effort>]` and no `role` or `effort` (`DEMO-0001 has the legacy stamp "[assay @ high]": set role=assay effort=high`); claims older than 24 hours and
 reviews older than 48 hours (both by `claimed_at`); tasks whose dependencies are all
 resolved but that still carry `waits_on`; stacked items whose base was rejected, released,
 dropped or is missing; and, when `gaps` is configured, a task that is not `dropped` and
@@ -280,14 +285,14 @@ is always released on exit, including on failure.
 | `lk store init` | Creates the layout and `counters.json` in an empty remote; refuses if `items/` exists |
 | `lk sync` | Runs sync only |
 | `lk status [--plan <key>]` | Per plan: state, bar and percent; per phase the counts by state, bar and percent, and each non-resolved item (`id state title`, plus `waits_on` and unresolved dependencies). Items with no plan last, and only the unresolved ones. JSON gains `progress` |
-| `lk next [--lane dev\|server] [-n N]` | The first N eligible tasks (default 5) with stamp and paths |
+| `lk next [--lane dev\|server] [-n N]` | The first N eligible tasks (default 5) with stamp, tier (when set) and paths. JSON gains `role`, `tier`, `effort` |
 | `lk inbox [--who <name>]` | Open questions and `needs-input` tasks, filtered by `waits_on` when `--who` is given, each with the count of items that transitively depend on it, most-blocking first |
 | `lk graph [--plan <key>]` | Mermaid `flowchart LR` of items and dependency edges, one class per state, to stdout |
 | `lk show <id>` | Prints the file |
 | `lk new <task\|question\|plan> --title ...` | Creates the item, prints its id. Flags: `--id <slug>` (plans), `--plan`, `--phase`, `--phases`, `--depends a,b`, `--waits-on`, `--lane`, `--stamp`, `--paths a,b`, `--closes a,b`, `--exit`, `--priority`, `--estimate`, `--summary`, `--internal`, `--body` |
 | `lk new --batch <file.json>` | Creates many items in one commit. Entries are objects with the same keys plus an optional `ref` and an optional `state` (for imports); `depends_on` and `plan` may name another entry's `ref`, replaced by its allocated id. Prints a ref to id map. Gap ids come from file names |
 | `lk id <PREFIX> [-n N]` | Allocates N ids (default 1) for a prefix and prints them |
-| `lk claim <id> [--as <actor>] [--stacked]` | Requires eligibility; sets `claimed`, `claimed_by`, `claimed_at` |
+| `lk claim <id> [--as <actor>] [--stacked] [--tier <t>]` | Requires eligibility; sets `claimed`, `claimed_by`, `claimed_at`. With `--tier` (the tier of the claiming session) a task whose `tier` is stronger is refused with exit 2: `DEMO-0001 needs tier deep; this session is tier standard`. A tier outside `agent.tiers` is refused too. Without `--tier` there is no check |
 | `lk release <id>` | `claimed` to `open`, clears the claim |
 | `lk done <id> [--landed] [--commits <range>] [--result <text>] [--note <text>]` | `claimed` to `review`, or `claimed`/`review` to `landed` with `--landed`; appends a run record. With `--landed` and `gaps` configured it prints `reminder: <id> closes <gap>, which is still open: run lk gap close <gap> and commit it` for each gap the task `closes` that is still open; the JSON holds them as `openGaps` |
 | `lk block <id> --question <text> [--who <name>]` | `claimed` to `needs-input`, sets `waits_on` (default `user`), appends the question to the body |
@@ -395,7 +400,7 @@ Project file `run` block (all keys optional; unknown keys are errors):
 
 | Key | Default | Rule |
 | --- | --- | --- |
-| `models` | `{}` | maps the first word of a task's `stamp` (`[deep @ high]` gives `deep`) to a model name. No match or no stamp: `default`. `default` absent and no match: the task is not eligible for the runner |
+| `models` | `{}` | legacy, for tasks without a `tier`: maps the `role` (or the first word of the `stamp`; `[deep @ high]` gives `deep`) to a model name. No match: `default`, then `agent.models.default`. None of them: the task is not eligible for the runner. Prefer `agent.models` |
 | `maxTurns` | 250 | integer >= 1 |
 | `implementPrompt` | built in | path of a prompt file, read from the lane. The built-in prompt names `Outcome file: {outcome}` |
 | `reviewPrompt` | none | path of a prompt file. Without it the review step is skipped (verdict `skipped`); there is no default review prompt |

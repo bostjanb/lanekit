@@ -1,4 +1,4 @@
-import { brokenStacks, CLAIM_STALE_HOURS, gapClosures, holders, REVIEW_STALE_HOURS, staleReviews, waitingWithoutBlockers } from "../hygiene.mjs";
+import { brokenStacks, CLAIM_STALE_HOURS, gapClosures, holders, legacyStamps, REVIEW_STALE_HOURS, staleReviews, waitingWithoutBlockers } from "../hygiene.mjs";
 import { findDefects } from "../items.mjs";
 
 export const meta = {
@@ -17,7 +17,7 @@ export function warnings(state, now = new Date()) {
   for (const h of staleReviews(state, now)) out.push(`review older than ${REVIEW_STALE_HOURS}h: ${h.id} (${h.actor})`);
   for (const r of waitingWithoutBlockers(state)) out.push(`${r.stem} has all dependencies resolved but still waits on ${r.fm.waits_on}`);
   for (const s of brokenStacks(state)) out.push(`${s.id} is stacked on ${s.base}, which was ${s.why}`);
-  out.push(...gapClosures(state));
+  out.push(...legacyStamps(state), ...gapClosures(state));
   return out;
 }
 

@@ -28,6 +28,14 @@ and command behaviour may change between minor versions.
 - The runner journal records the `agent`. A journal written by one agent is refused by
   another; journals without the field are read as `claude-code`.
 
+- Structured stamps: task keys `role`, `tier` and `effort`, project block `agent`
+  (`tiers`, `efforts`, `models`, `rules`). The runner picks the model from the tier through
+  `agent.models`; a task whose tier has no model is not started, and the reason is logged and
+  shown on the dashboard. `lk claim` and `lk start` take `--tier <t>` and refuse a stronger
+  task. `lk check` suggests fields for the legacy stamp `[<role> @ <effort>]`; plan documents
+  accept the three fields. `lk new` takes `--role`, `--tier`, `--effort`. Derived weights use
+  `role/tier` when present. New stamp `review_at`. See SPEC 1.3, 2.2, 8.1.
+
 ### Fixed
 
 - `lk plan apply` no longer loses the allocated ids when writing the document fails: the
@@ -42,6 +50,7 @@ and command behaviour may change between minor versions.
 
 ### Deprecated
 
+- Project file key `run.models`. Use `agent.models`, keyed by tier. It still works for tasks without a `tier`.
 - Machine file key `runner.claude`. Use `runner.bin`. It still works; giving both with
   different values is an error.
 

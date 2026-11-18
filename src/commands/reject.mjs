@@ -16,7 +16,7 @@ export function run(ctx) {
   ctx.store.write((state) => {
     const rec = getRecord(state, id, "task");
     if (rec.fm.state !== "review") throw new Refused(`${id} is ${rec.fm.state}, not review`);
-    const next = updated(rec, { state: "open", claimed_by: undefined, claimed_at: undefined, stacked_on: undefined }, appendSection(rec.body, "Rejected", note));
+    const next = updated(rec, { state: "open", claimed_by: undefined, claimed_at: undefined, stacked_on: undefined, review_at: undefined, result_red: undefined }, appendSection(rec.body, "Rejected", note));
     return saveOne(state, next, `reject(${id}): ${note}`);
   });
   const cwd = ctx.lane ? ctx.lane.path : ctx.project.root;

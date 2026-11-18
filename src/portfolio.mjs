@@ -71,7 +71,7 @@ export function startDecision(ctx, state, runnable) {
     const free = machine.lanes.filter(
       (l) => l.project === name && l.kind === "server" && claimedTasks(read.state, (by) => by === `${machine.machine}:${l.name}`).length === 0,
     ).length;
-    const eligible = read.project.run ? eligibleTasks(read.state, "server").filter((r) => runnable(read.project.run, r)).length : 0;
+    const eligible = read.project.run ? eligibleTasks(read.state, "server").filter((r) => runnable(read.project, r)).length : 0;
     others.push({ name: entry.name, priority: entry.priority, eligible, freeLanes: free });
   }
   return decideStart({ self, others, active, cap: machine.maxActiveLanes });

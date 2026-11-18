@@ -17,7 +17,8 @@ const median = (xs) => {
   return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
 };
 
-export const sizeClass = (rec) => asList(rec.fm.stamp).join(" ") || "none";
+export const sizeClass = (rec) =>
+  rec.fm.role !== undefined || rec.fm.tier !== undefined ? `${rec.fm.role ?? "none"}/${rec.fm.tier ?? "none"}` : asList(rec.fm.stamp).join(" ") || "none";
 
 function explicit(rec) {
   const n = Number(rec.fm.estimate);

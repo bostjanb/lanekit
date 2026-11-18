@@ -6,6 +6,7 @@ import { holders } from "../hygiene.mjs";
 import { readJournal, runFiles } from "../journal.mjs";
 import { bar, calloutText, comparePlans, fmt, forecastText, isLive, overall, percentText, planProgress, roughNote } from "../progress.mjs";
 import { ago, colourWanted, fit, pad, paintBar, plural, styler, widthOf } from "../term.mjs";
+import { resolveModel } from "../tiers.mjs";
 import { run as inbox } from "./inbox.mjs";
 
 export const meta = {
@@ -60,7 +61,14 @@ export function dashboardModel(ctx, now = new Date()) {
   const mail = inbox({ state, values: { who: machine.user } });
   const next = eligibleTasks(state, lane ? (lane.kind ?? "dev") : undefined)
     .slice(0, NEXT)
-    .map((r) => ({ id: r.stem, title: r.fm.title }));
+    .map((r) => ({
+      id: r.stem,
+      title: r.fm.title,
+      tier: r.fm.tier ?? null,
+      role: r.fm.role ?? null,
+      effort: r.fm.effort ?? null,
+      noModel: project.run ? resolveModel(project, r).why : null,
+    }));
   return {
     now,
     project: project.project,
@@ -182,7 +190,7 @@ export function renderDashboard(m, { width = 100, color = false } = {}) {
 
   heading("Next up");
   if (!m.nextUp.length) dimLine("no eligible tasks");
-  columns(out, m.nextUp.map((t) => [t.title, t.id]), width, s);
+  columns(out, m.nextUp.map((t) => [t.title, [t.id, t.tier, t.noModel ? `not startable by the runner: ${t.noModel}` : null].filter(Boolean).join("  ")]), width, s);
   return out.join("\n");
 }
 

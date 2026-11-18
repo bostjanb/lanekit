@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { FrontmatterError, parse, serialise } from "./frontmatter.mjs";
 import { UsageError } from "./errors.mjs";
+import { agentOf } from "./tiers.mjs";
 
 export const STATES = {
   task: ["open", "claimed", "needs-input", "review", "landed", "dropped"],
@@ -18,6 +19,9 @@ const KEYS = {
     "phase",
     "lane",
     "stamp",
+    "role",
+    "tier",
+    "effort",
     "paths",
     "closes",
     "exit",
@@ -25,7 +29,9 @@ const KEYS = {
     "claimed_by",
     "claimed_at",
     "estimate",
+    "review_at",
     "landed_at",
+    "result_red",
     "stacked_on",
   ],
   question: [...COMMON, "handle", "plan", "phase", "answered_at"],
@@ -44,6 +50,9 @@ export const ORDER = [
   "waits_on",
   "lane",
   "stamp",
+  "role",
+  "tier",
+  "effort",
   "paths",
   "closes",
   "exit",
@@ -53,7 +62,7 @@ export const ORDER = [
   "internal",
   "created",
 ];
-const ALL_KEYS = new Set([...ORDER, "claimed_by", "claimed_at", "landed_at", "answered_at", "stacked_on"]);
+const ALL_KEYS = new Set([...ORDER, "claimed_by", "claimed_at", "review_at", "landed_at", "answered_at", "stacked_on", "result_red"]);
 export const LIST_KEYS = ["phases", "depends_on", "paths", "closes", "stacked_on"];
 const REQUIRED = ["id", "kind", "title", "state", "created"];
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -263,7 +272,12 @@ export function findDefects(state) {
       at(`estimate ${fm.estimate} is not a positive number`);
     }
     if (fm.internal !== undefined && !["true", "false"].includes(fm.internal)) at(`internal ${fm.internal} is not true or false`);
-    for (const k of ["claimed_at", "landed_at", "answered_at"]) {
+    const agent = agentOf(state.config);
+    if (fm.role !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(String(fm.role))) at(`role ${fm.role} is not a single word`);
+    if (fm.tier !== undefined && !agent.tiers.includes(fm.tier)) at(`tier ${fm.tier} is not one of ${agent.tiers.join(", ")}`);
+    if (fm.effort !== undefined && !agent.efforts.includes(fm.effort)) at(`effort ${fm.effort} is not one of ${agent.efforts.join(", ")}`);
+    if (fm.result_red !== undefined && fm.result_red !== "true") at(`result_red ${fm.result_red} is not true`);
+    for (const k of ["claimed_at", "review_at", "landed_at", "answered_at"]) {
       if (fm[k] !== undefined && !isDateTime(fm[k])) at(`${k} ${fm[k]} is not an ISO date-time`);
     }
     if (fm.plan !== undefined) {
@@ -369,6 +383,9 @@ const ENTRY_FIELDS = new Set([
   "waits_on",
   "lane",
   "stamp",
+  "role",
+  "tier",
+  "effort",
   "paths",
   "closes",
   "exit",
@@ -429,6 +446,9 @@ export function buildEntries(state, entries) {
       waits_on: e.waits_on,
       lane: e.lane,
       stamp: e.stamp,
+      role: e.role,
+      tier: e.tier,
+      effort: e.effort,
       paths: nonEmpty(asList(e.paths)),
       closes: nonEmpty(asList(e.closes)),
       exit: e.exit,
@@ -511,13 +531,12 @@ export function getRecord(state, id, kind) {
   return rec;
 }
 
-const RESOLVED_STAMP = { task: ["landed", "landed_at"], question: ["answered", "answered_at"] };
+const RESOLVED_STAMP = { task: [["review", "review_at"], ["landed", "landed_at"]], question: [["answered", "answered_at"]] };
 
 export function updated(rec, change, body = rec.body) {
   const fm = { ...rec.fm };
-  const [resolved, stamp] = RESOLVED_STAMP[rec.fm.kind] ?? [];
-  if (resolved && change.state === resolved && rec.fm.state !== resolved && !Object.hasOwn(change, stamp)) {
-    fm[stamp] = new Date().toISOString();
+  for (const [resolved, stamp] of RESOLVED_STAMP[rec.fm.kind] ?? []) {
+    if (change.state === resolved && rec.fm.state !== resolved && !Object.hasOwn(change, stamp)) fm[stamp] = new Date().toISOString();
   }
   for (const [k, v] of Object.entries(change)) {
     if (v === undefined) delete fm[k];

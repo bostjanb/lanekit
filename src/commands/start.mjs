@@ -8,13 +8,13 @@ import { claimTask, pickTask } from "./claim.mjs";
 import { up } from "./up.mjs";
 
 export const meta = {
-  usage: "lk start [<id>] [--stacked]",
+  usage: "lk start [<id>] [--stacked] [--tier <t>]",
   summary: "Inside a lane: claim a task and reset the lane branch",
   mode: "read",
-  options: { stacked: { type: "boolean" } },
+  options: { stacked: { type: "boolean" }, tier: { type: "string" } },
 };
 
-export function startLane(ctx, id, { stacked = false } = {}) {
+export function startLane(ctx, id, { stacked = false, tier = undefined } = {}) {
   const { lane } = ctx;
   const target = requireKey(ctx.project.landBranch, "landBranch");
   const cwd = lane.path;
@@ -29,14 +29,14 @@ export function startLane(ctx, id, { stacked = false } = {}) {
   const branch = `lane/${lane.name}`;
   refuseUnintegrated(cwd, branch, target);
   if (stacked && id === null) throw new Refused("--stacked needs an item id");
-  const rec = pickTask(ctx.state, id, lane.kind ?? "dev", stacked);
+  const rec = pickTask(ctx.state, id, lane.kind ?? "dev", stacked, tier);
   const bases = stacked ? stackableBases(ctx.state, rec) : [];
   if (bases.length > 1) throw new Refused(`${rec.stem} would stack on ${bases.length} items; start it from the integration branch once they land`);
   const from = bases.length ? `origin/review/${bases[0]}` : `origin/${target}`;
   if (gitTry(["rev-parse", "--verify", "-q", from], { cwd }).code !== 0) throw new Refused(`${from} does not exist`);
   if (ctx.project.services.up.length) up(ctx);
   git(["checkout", "--quiet", "-B", branch, from], { cwd });
-  return claimTask(ctx.store, id, ctx.actor, lane.kind ?? "dev", stacked);
+  return claimTask(ctx.store, rec.stem, ctx.actor, lane.kind ?? "dev", stacked, tier);
 }
 
 export function refuseUnintegrated(cwd, branch, target) {
@@ -48,7 +48,7 @@ export function refuseUnintegrated(cwd, branch, target) {
 export function run(ctx) {
   const lane = requireLane(ctx, "lk start");
   if (ctx.positionals.length > 1) throw new UsageError("usage: lk start [<id>]");
-  const id = startLane(ctx, ctx.positionals[0] ?? null, { stacked: Boolean(ctx.values.stacked) });
+  const id = startLane(ctx, ctx.positionals[0] ?? null, { stacked: Boolean(ctx.values.stacked), tier: ctx.values.tier });
   const text = fs.readFileSync(path.join(ctx.store.dir, "items", `${id}.md`), "utf8");
   return { text: text.trimEnd(), json: { id, lane: lane.name, branch: `lane/${lane.name}` } };
 }

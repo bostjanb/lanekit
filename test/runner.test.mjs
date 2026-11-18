@@ -502,3 +502,29 @@ test("a resume that lost its session rotates to a new session and starts it", ()
   const last = calls(w)[2].argv;
   assert.equal(last[last.indexOf("--session-id") + 1], rotated);
 });
+
+test("the runner picks the model from the tier through agent.models", () => {
+  const w = world({ steps: [done], run: { models: {} }, extra: { agent: { models: { fast: "mf", deep: "md" } } } });
+  lkOk(w.env, ["set", "DEMO-0001", "tier=deep"]);
+  tick(w);
+  assert.equal(state(w), "review");
+  const c = calls(w);
+  assert.equal(c[0].argv[c[0].argv.indexOf("--model") + 1], "md");
+});
+
+test("a task whose tier has no model is not started, and the reason is logged", () => {
+  const w = world({ steps: [done], run: { models: { default: "m1" } }, extra: { agent: { models: { fast: "mf" } } } });
+  lkOk(w.env, ["set", "DEMO-0001", "tier=deep"]);
+  assert.match(tick(w), /tick: idle/);
+  assert.equal(state(w), "open");
+  assert.equal(calls(w).length, 0);
+  assert.match(fs.readFileSync(path.join(w.home, "runs", "demo", "s.log"), "utf8"), /not starting DEMO-0001: no model for tier deep/);
+});
+
+test("an existing run.models key still selects the model of a task without a tier", () => {
+  const w = world({ steps: [done], run: { models: { deep: "legacy" } }, extra: { agent: { models: { default: "unused" } } } });
+  lkOk(w.env, ["set", "DEMO-0001", "stamp=[deep @ high]"]);
+  tick(w);
+  const c = calls(w);
+  assert.equal(c[0].argv[c[0].argv.indexOf("--model") + 1], "legacy");
+});

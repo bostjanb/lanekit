@@ -1,16 +1,17 @@
 import { FrontmatterError, formatLine, parse, parseLine, serialise } from "./frontmatter.mjs";
+import { agentOf } from "./tiers.mjs";
 import { allocate, asList, findDefects, getRecord, numberOf, orderedFm, pathsOverlap, recordText, today, updated, withRecords } from "./items.mjs";
 
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const HEADER = /^([a-z0-9]+(?:-[a-z0-9]+)*)(?: = (\S+))?$/;
 const DOC_KEYS = ["key", "title", "summary", "priority", "phases", "exit", "internal"];
 const FIELDS = {
-  task: ["title", "phase", "depends", "waits_on", "lane", "stamp", "paths", "closes", "exit", "estimate", "summary", "internal", "priority"],
+  task: ["title", "phase", "depends", "waits_on", "lane", "stamp", "role", "tier", "effort", "paths", "closes", "exit", "estimate", "summary", "internal", "priority"],
   question: ["title", "phase", "depends", "waits_on", "summary", "internal"],
 };
 const ALL_FIELDS = new Set([...FIELDS.task, ...FIELDS.question]);
 const LIST_FIELDS = new Set(["depends", "paths", "closes"]);
-const OWNED = ["title", "plan", "phase", "depends_on", "waits_on", "lane", "stamp", "paths", "closes", "exit", "estimate", "priority", "summary", "internal"];
+const OWNED = ["title", "plan", "phase", "depends_on", "waits_on", "lane", "stamp", "role", "tier", "effort", "paths", "closes", "exit", "estimate", "priority", "summary", "internal"];
 const SKIP = Symbol("skip");
 
 const nonEmpty = (list) => (list.length ? list : undefined);
@@ -177,6 +178,7 @@ export function planDoc(state, doc, { dropDependencies = [] } = {}) {
       if (stored === null || stored?.fm.exit !== undefined) err(e.line, `task ${e.handle} has no exit`);
       else warn(e.line, `task ${e.handle} has no exit`);
     }
+    if (e.kind === "task" && !f("tier") && agentOf(state.config).configured) warn(e.line, `task ${e.handle} has no tier`);
     if (f("phase") !== undefined && phases.length && !phases.includes(f("phase"))) err(at("phase"), `phase ${f("phase")} is not in phases of plan ${key}`);
     const listed = (f("depends") ?? []).map((t) => {
       if (idOf.has(t)) return idOf.get(t);
@@ -209,6 +211,9 @@ export function planDoc(state, doc, { dropDependencies = [] } = {}) {
       waits_on: f("waits_on"),
       lane: f("lane"),
       stamp: f("stamp"),
+      role: f("role"),
+      tier: f("tier"),
+      effort: f("effort"),
       paths: nonEmpty(f("paths") ?? []),
       closes: nonEmpty(f("closes") ?? []),
       exit: f("exit"),
@@ -303,7 +308,7 @@ export function planDoc(state, doc, { dropDependencies = [] } = {}) {
   return result;
 }
 
-const FIELD_ORDER = ["title", "phase", "depends", "waits_on", "lane", "stamp", "paths", "closes", "exit", "estimate", "priority", "summary", "internal"];
+const FIELD_ORDER = ["title", "phase", "depends", "waits_on", "lane", "stamp", "role", "tier", "effort", "paths", "closes", "exit", "estimate", "priority", "summary", "internal"];
 
 export function exportDoc(state, key) {
   const plan = getRecord(state, key, "plan");

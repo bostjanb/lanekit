@@ -3,8 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { DEFAULT_AGENT } from "./agents/index.mjs";
 import { UsageError } from "./errors.mjs";
+import { DEFAULT_EFFORTS, DEFAULT_TIERS } from "./tiers.mjs";
 
-const KNOWN = ["project", "idPrefix", "store", "gaps", "integrationBranch", "landBranch", "lane", "gate", "services", "stamps", "run"];
+const KNOWN = ["project", "idPrefix", "store", "gaps", "integrationBranch", "landBranch", "lane", "gate", "services", "stamps", "run", "agent"];
 
 function findUp(start, name) {
   for (let dir = start; ; dir = path.dirname(dir)) {
@@ -92,6 +93,31 @@ function parseRunner(file, v) {
     idleSleepSec: number(file, "runner.idleSleepSec", runner.idleSleepSec, 300),
     limitSleepSec: number(file, "runner.limitSleepSec", runner.limitSleepSec, 1800),
   };
+}
+
+function nameList(file, name, v, fallback) {
+  const list = v === undefined ? fallback : stringList(file, name, v);
+  if (list.length === 0 || new Set(list).size !== list.length || list.some((x) => !/^[a-z][a-z0-9-]*$/.test(x))) {
+    throw new UsageError(`${file}: "${name}" must be a non-empty list of distinct lowercase names`);
+  }
+  return list;
+}
+
+function parseAgent(file, v, root) {
+  const agent = plainObject(file, "agent", v);
+  onlyKeys(file, "agent", agent, ["rules", "tiers", "efforts", "models"]);
+  const tiers = nameList(file, "agent.tiers", agent.tiers, DEFAULT_TIERS);
+  const efforts = nameList(file, "agent.efforts", agent.efforts, DEFAULT_EFFORTS);
+  const models = plainObject(file, "agent.models", agent.models);
+  for (const [tier, model] of Object.entries(models)) {
+    if (tier !== "default" && !tiers.includes(tier)) throw new UsageError(`${file}: "agent.models.${tier}" is not in "agent.tiers"`);
+    if (!nonEmptyString(model)) throw new UsageError(`${file}: "agent.models.${tier}" must be a non-empty string`);
+  }
+  const rules = optionalString(file, "agent.rules", agent.rules, null);
+  if (rules !== null && (path.isAbsolute(rules) || path.relative(root, path.resolve(root, rules)).startsWith(".."))) {
+    throw new UsageError(`${file}: "agent.rules" must be a path inside the project`);
+  }
+  return { tiers, efforts, models, rules, configured: v !== undefined };
 }
 
 export const GAP_LIMIT_KEYS = ["gap", "safeToDoAnyway", "closedBy", "whatProvedIt", "detail"];
@@ -185,6 +211,7 @@ export function loadProject(projectDir, cwd) {
     lane: { setup: stringList(file, "lane.setup", lane.setup), copy: stringList(file, "lane.copy", lane.copy) },
     gate: stringList(file, "gate", json.gate),
     run: parseRun(file, json.run),
+    agent: parseAgent(file, json.agent, path.dirname(file)),
     services: { up: stringList(file, "services.up", services.up), down: stringList(file, "services.down", services.down) },
     idPrefix: json.idPrefix,
     store: { remote: json.store.remote, branch: json.store.branch ?? "main" },

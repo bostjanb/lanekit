@@ -3,7 +3,7 @@ import { UsageError } from "../errors.mjs";
 import { buildEntries, countersText, recordText, splitList } from "../items.mjs";
 
 export const meta = {
-  usage: "lk new <task|question|plan> --title <text> [--id <slug>] [--plan <key>] [--phase <p>] [--phases a,b] [--depends a,b] [--waits-on <who>] [--lane dev|server|any] [--stamp <s>] [--paths a,b] [--closes a,b] [--exit <s>] [--priority <n>] [--estimate <points>] [--summary <text>] [--internal] [--body <text>]\n  lk new --batch <file.json>",
+  usage: "lk new <task|question|plan> --title <text> [--id <slug>] [--plan <key>] [--phase <p>] [--phases a,b] [--depends a,b] [--waits-on <who>] [--lane dev|server|any] [--stamp <s>] [--role <word>] [--tier <t>] [--effort <e>] [--paths a,b] [--closes a,b] [--exit <s>] [--priority <n>] [--estimate <points>] [--summary <text>] [--internal] [--body <text>]\n  lk new --batch <file.json>",
   summary: "Create an item, or many with --batch",
   mode: "write",
   options: {
@@ -16,6 +16,9 @@ export const meta = {
     "waits-on": { type: "string" },
     lane: { type: "string" },
     stamp: { type: "string" },
+    role: { type: "string" },
+    tier: { type: "string" },
+    effort: { type: "string" },
     paths: { type: "string" },
     closes: { type: "string" },
     exit: { type: "string" },
@@ -64,6 +67,9 @@ function entriesFrom(ctx) {
       waits_on: v["waits-on"],
       lane: v.lane,
       stamp: v.stamp,
+      role: v.role,
+      tier: v.tier,
+      effort: v.effort,
       paths: splitList(v.paths),
       closes: splitList(v.closes),
       exit: v.exit,
