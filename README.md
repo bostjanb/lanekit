@@ -478,7 +478,7 @@ Run these inside a lane:
 
 `lk run` works a `server` lane without a person. One tick takes the next eligible task, runs the agent command to implement it, optionally runs a review agent, runs the `gate`, and publishes the commits to `refs/heads/review/<id>` with the item in state `review`. It never pushes to `landBranch` or `integrationBranch`. A person lands the work with `lk accept <id>` in a dev lane, or sends it back with `lk reject <id> --note ...`. A rejected review branch is kept under `refs/wip/rejected/<id>`.
 
-The runner currently drives the Claude Code CLI; other agents are not supported yet. The setting `runner.claude` names the executable.
+The runner drives a coding agent through an adapter. The only adapter is `claude-code` (the Claude Code CLI); it is the default and the only one that has been tested. Choose it with `runner.agent` and name the executable with `runner.bin`. See [docs/agents.md](docs/agents.md) for the adapter contract.
 
 Project file, `run` block (every key optional):
 
@@ -503,12 +503,12 @@ Machine file, `runner` block (every key optional):
 ```json
 {
   "machine": "server",
-  "runner": { "claude": "claude", "wrap": "systemd-run --user --scope -q -p MemoryMax=3500M --", "minFreeMemMb": 1500, "minFreeDiskGb": 5, "idleSleepSec": 300, "limitSleepSec": 1800 },
+  "runner": { "agent": "claude-code", "bin": "claude", "wrap": "systemd-run --user --scope -q -p MemoryMax=3500M --", "minFreeMemMb": 1500, "minFreeDiskGb": 5, "idleSleepSec": 300, "limitSleepSec": 1800 },
   "lanes": [ { "project": "demo", "name": "s", "path": "~/dev/demo-lane-s", "kind": "server" } ]
 }
 ```
 
-`claude` is the agent executable. `wrap` is put in front of every agent and gate command line, split on spaces, with no shell; use it to limit memory. `minFreeMemMb` and `minFreeDiskGb` stop the runner from taking work when the machine is short. `idleSleepSec` is the wait after a tick that did nothing. `limitSleepSec` is the pause after a usage limit when the error gives no reset time.
+`agent` is the adapter name. `bin` is the agent executable; the adapter supplies the default (`claude` for `claude-code`). `claude` is a deprecated alias of `bin`; giving both with different values is an error. `wrap` is put in front of every agent and gate command line, split on spaces, with no shell; use it to limit memory. `minFreeMemMb` and `minFreeDiskGb` stop the runner from taking work when the machine is short. `idleSleepSec` is the wait after a tick that did nothing. `limitSleepSec` is the pause after a usage limit when the error gives no reset time.
 
 Register the lane with `lk lane create s --kind server`. Run the runner under a supervisor, for example a systemd user service, `~/.config/systemd/user/lanekit-runner.service`:
 
@@ -536,7 +536,7 @@ Lingering keeps the user service running after logout and starts it at boot. `Re
 
 `lk pause [--until <ISO>] [--reason ...]` stops the runner from starting work on this machine; `--machine <name>` pauses another machine. `lk resume` lifts it. A usage limit pauses the machine by itself until the reset time the error names, or `limitSleepSec` later. A pause does not interrupt the running agent; it takes effect at the next tick.
 
-Recovery after a power cut: every claim and item state is a pushed commit in the store. The runner writes a journal (`$LANEKIT_HOME/runs/<project>/<lane>.json`) atomically before each step and pushes the lane head to `refs/wip/<machine>/<lane>/<id>` after every agent run. After a reboot the next tick finds the journal and the claimed task and continues at the recorded phase with the same agent session. It never claims a second task. At most the last agent run is lost, and only if the disk is lost too. If a task is re-planned meanwhile, the work is parked on its `wip` ref and the lane is reset.
+Recovery after a power cut: every claim and item state is a pushed commit in the store. The runner writes a journal (`$LANEKIT_HOME/runs/<project>/<lane>.json`) atomically before each step and pushes the lane head to `refs/wip/<machine>/<lane>/<id>` after every agent run. After a reboot the next tick finds the journal and the claimed task and continues at the recorded phase with the same agent session. A journal written by another agent is refused, not resumed. It never claims a second task. At most the last agent run is lost, and only if the disk is lost too. If a task is re-planned meanwhile, the work is parked on its `wip` ref and the lane is reset.
 
 ## Sync and claim rules
 

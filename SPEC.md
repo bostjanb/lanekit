@@ -121,7 +121,7 @@ All under `$LANEKIT_HOME`:
 
 - `state.json`: `{ "activeProject": "demo" | null }`, which project has its services up.
 - `locks/land.lock`, `locks/run-<project>-<lane>.lock`: lock files holding a pid (see 4.4).
-- `runs/<project>/<lane>.json`: runner journal. `.outcome.json`: outcome file. `.log`:
+- `runs/<project>/<lane>.json`: runner journal. It names the `agent` that wrote it (absent: `claude-code`); a journal of another agent than the selected one is refused. `.outcome.json`: outcome file. `.log`:
   appended log (see 8.2).
 
 Tests set `LANEKIT_HOME` and `LANEKIT_MACHINE` to temporary paths and use local bare
@@ -370,8 +370,13 @@ starts, and every step can be repeated. The store says what is claimed; a local 
 how far the lane got; the lane's working tree and branch hold the work. A tick reads all
 three and continues.
 
-The runner drives the agent command. At present the agent command is the Claude Code CLI;
-the argument vector below is specific to it.
+The runner drives the agent through an adapter (`src/agents/`, contract in `docs/agents.md`).
+An adapter is an object with `name`, `defaultBin`, `newSession()`, `command({ bin, session,
+resume, prompt, model, maxTurns })` returning `{ argv }`, and `classify({ code, stdout,
+stderr })` returning `{ ok, limit, lostSession, retryAt, errorText, summary, turns, cost }`.
+The runner owns the phases, the journal and the pause; the adapter owns every flag of the
+agent CLI and the reading of its output. Only `claude-code` exists. Sections 8.4 and 8.8
+describe it.
 
 ### 8.1 Configuration
 
@@ -394,7 +399,9 @@ Machine file `runner` block (all keys optional; unknown keys are errors):
 
 | Key | Default | Rule |
 | --- | --- | --- |
-| `claude` | `claude` | the agent executable (tests point it at a fake) |
+| `agent` | `claude-code` | adapter name; an unknown name is a usage error listing the known names |
+| `bin` | the adapter's `defaultBin` (`claude`) | the agent executable (tests point it at a fake) |
+| `claude` | none | deprecated alias of `bin`; if both are given and differ, that is an error |
 | `wrap` | empty | prepended to every agent and gate command line; split on whitespace into an argv prefix, no shell |
 | `minFreeMemMb` | 1500 | number >= 0 |
 | `minFreeDiskGb` | 5 | number >= 0 |
@@ -407,7 +414,7 @@ sh -c <command>`, with `{lane}` and `{base}` expanded first.
 ### 8.2 Files
 
 - Journal `$LANEKIT_HOME/runs/<project>/<lane>.json`, replaced atomically (write a temp file,
-  rename): `{ id, phase, sessionId, sessionStarted, attempts, round, bodyHash, bodyChanged,
+  rename): `{ id, phase, agent, sessionId, sessionStarted, attempts, round, bodyHash, bodyChanged,
   base, startedAt, lastError, findings, turns, cost, sessions, models, verdict, gate }`.
   `phase` is `implement`, `review`, `gate` or `publish`.
 - Outcome `$LANEKIT_HOME/runs/<project>/<lane>.outcome.json`, written by the agent.
@@ -447,7 +454,7 @@ did nothing and `limitSleepSec`-bounded sleeps while paused.
 
 ### 8.4 Phases
 
-- **implement**: start the agent: `<wrap> <claude> -p <prompt> --model <m> --max-turns <n>
+- **implement**: start the agent, for `claude-code`: `<wrap> <bin> -p <prompt> --model <m> --max-turns <n>
   --output-format json --permission-mode auto`, plus `--session-id <uuid>` on the first
   start of a round (the uuid is written to the journal first) and `--resume <sessionId>` on
   every later start of the same round. The working directory is the lane. A `--resume` that
@@ -517,10 +524,11 @@ interrupt a running agent.
 
 ### 8.8 Usage limit
 
-A usage limit is an agent result that is an error whose text matches
+A usage limit is an agent result that the adapter classifies as `limit`; for `claude-code`
+it is an error whose text matches
 `/usage limit|rate limit|limit (will )?reset|overloaded|529|429/i`. The runner writes
-`control/<machine>.json` with `pausedUntil` set to the reset time when the text carries one
-(epoch seconds or ISO), else now + `limitSleepSec`, and reason `limit`. A limit never counts
+`control/<machine>.json` with `pausedUntil` set to the adapter's `retryAt` when it has one
+(for `claude-code`, a future time in the text as epoch seconds or ISO), else now + `limitSleepSec`, and reason `limit`. A limit never counts
 as an attempt.
 
 ### 8.9 Signals and idempotence

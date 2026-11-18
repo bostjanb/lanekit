@@ -25,6 +25,7 @@
   "files": [
     "bin",
     "src",
+    "docs",
     "README.md",
     "LICENSE",
     "CHANGELOG.md"

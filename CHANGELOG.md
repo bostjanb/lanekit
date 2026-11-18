@@ -6,6 +6,19 @@ and command behaviour may change between minor versions.
 
 ## [Unreleased]
 
+### Added
+
+- Agent adapter interface (`src/agents/`, `docs/agents.md`): the runner drives its coding
+  agent through an adapter. `claude-code` is the only adapter. Machine file keys
+  `runner.agent` and `runner.bin`.
+- The runner journal records the `agent`. A journal written by one agent is refused by
+  another; journals without the field are read as `claude-code`.
+
+### Deprecated
+
+- Machine file key `runner.claude`. Use `runner.bin`. It still works; giving both with
+  different values is an error.
+
 ### Changed
 
 - Documentation rewritten for first-time readers: README, a topic-organised SPEC,
