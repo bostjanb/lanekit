@@ -1,10 +1,38 @@
 {
   "name": "lanekit",
-  "version": "0.0.0",
+  "version": "0.3.0",
   "description": "Coordinate work on a project across lanes and machines",
+  "keywords": [
+    "cli",
+    "planning",
+    "git",
+    "lanes",
+    "agents",
+    "coding-agents",
+    "task-coordination",
+    "project-management"
+  ],
+  "author": "Bostjan Biber",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+ssh://git@github.com/bostjanb/lanekit.git"
+  },
   "type": "module",
-  "bin": { "lk": "bin/lk.mjs" },
-  "engines": { "node": ">=22" },
-  "scripts": { "test": "node --test test/*.test.mjs" },
-  "license": "MIT"
+  "bin": {
+    "lk": "bin/lk.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
 }
