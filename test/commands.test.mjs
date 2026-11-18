@@ -97,8 +97,8 @@ test("inbox includes needs-input tasks", () => {
   const env = setup();
   const t = lkOk(env, ["new", "task", "--title", "stuck"]);
   lkOk(env, ["claim", t]);
-  lkOk(env, ["block", t, "--question", "what now?", "--who", "maja"]);
-  const rows = json(env, ["inbox", "--who", "maja"]);
+  lkOk(env, ["block", t, "--question", "what now?", "--who", "sam"]);
+  const rows = json(env, ["inbox", "--who", "sam"]);
   assert.deepEqual(rows.map((r) => [r.id, r.state]), [[t, "needs-input"]]);
   lkOk(env, ["answer", t, "this"]);
   const text = read(env, t);
