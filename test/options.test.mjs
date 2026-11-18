@@ -173,7 +173,7 @@ test("lk inbox shows options inline, lk show in full, and --format md is the dig
   const env = setup();
   const t = lkOk(env, ["new", "task", "--title", "Import CSV files"]);
   const q = lkOk(env, ["ask", "--title", "Which parser?", "--who", "sam", "--blocks", t, "--option", "A=Keep the parser", "--option", "B=Rewrite it", "--default", "A"]);
-  lkOk(env, ["ask", "--title", "Other person", "--who", "kim"]);
+  lkOk(env, ["ask", "--title", "Other person", "--who", "user"]);
   assert.equal(lkOk(env, ["inbox", "--who", "sam"]), `${q}  question  open  waits_on=sam  blocks=1  Which parser?  A) Keep the parser  B) Rewrite it  recommended: A`);
   const row = json(env, ["inbox", "--who", "sam"])[0];
   assert.deepEqual([row.options, row.recommended], [[{ key: "A", text: "Keep the parser" }, { key: "B", text: "Rewrite it" }], "A"]);
@@ -181,7 +181,7 @@ test("lk inbox shows options inline, lk show in full, and --format md is the dig
   assert.deepEqual(json(env, ["show", q]).options.map((o) => o.key), ["A", "B"]);
   const md = lkOk(env, ["inbox", "--who", "sam", "--format", "md"]);
   assert.match(md, /^1 open question, most blocking first\.\n\n1\. Which parser\?\n   - Blocks 1: Import CSV files\n   - A\) Keep the parser\n   - B\) Rewrite it\n   - Recommended: A\n\nReply with/);
-  assert.doesNotMatch(md, /sam|kim|DEMO-/);
+  assert.doesNotMatch(md, /sam|user|DEMO-/);
   assert.match(lkOk(env, ["inbox", "--who", "sam", "--format", "md", "--ids"]), new RegExp(`Which parser\\? \\(${q}\\)\\n   - Blocks 1: Import CSV files \\(${t}\\)`));
   assert.equal(lk(env, ["inbox", "--format", "html"]).status, 1);
   assert.equal(lk(env, ["inbox", "--ids"]).status, 1);
