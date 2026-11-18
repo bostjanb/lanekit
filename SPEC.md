@@ -345,6 +345,7 @@ is always released on exit, including on failure.
 | `lk gap new\|list\|show\|close\|verify\|check` | See 12 |
 | `lk` | The dashboard (see 9.4) |
 | `lk report ...` | See 9.5 |
+| `lk status-page [--out <path>]` | See 9.7 |
 | `lk portfolio [--group <g>]` | See 10.2 |
 | `lk init ...` | See 10.3 |
 | `lk lane add\|create\|list\|remove` | See 6.1 |
