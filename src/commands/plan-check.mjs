@@ -1,10 +1,11 @@
 import fs from "node:fs";
 import { UsageError } from "../errors.mjs";
 import { parseDoc, planDoc } from "../plandoc.mjs";
+import { itemWaves, wavesLines } from "../waves.mjs";
 
 export const meta = {
   usage: "lk plan check <file>",
-  summary: "Validate a plan document against the store without writing",
+  summary: "Validate a plan document against the store without writing, then print the waves its tasks can run in",
   mode: "read",
   options: {},
 };
@@ -27,5 +28,7 @@ export function run(ctx) {
   const errors = [...issues, ...plan.issues];
   const lines = [...errors, ...plan.warnings.map((w) => `warning: ${w}`)];
   lines.push(errors.length ? `${errors.length} error(s), ${plan.warnings.length} warning(s)` : `ok: ${doc.entries.length} entries, ${plan.warnings.length} warning(s)`);
-  return { text: lines.join("\n"), json: { ok: errors.length === 0, errors, warnings: plan.warnings }, exit: errors.length ? 1 : 0 };
+  const waves = errors.length ? null : itemWaves(plan.after, plan.ids, { fresh: plan.fresh, handles: plan.handles });
+  if (waves) lines.push(...wavesLines(waves, (r) => r.handle ?? r.id));
+  return { text: lines.join("\n"), json: { ok: errors.length === 0, errors, warnings: plan.warnings, waves }, exit: errors.length ? 1 : 0 };
 }

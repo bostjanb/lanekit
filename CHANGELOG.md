@@ -103,6 +103,10 @@ and command behaviour may change between minor versions.
   paste into a message. Plan documents accept `options` and `recommended` on a question.
   See SPEC 2.6 and 5.1.
 
+- Waves: `lk plan check` and `lk plan show` end with the waves the tasks can run in, tasks
+  with overlapping paths as a chain inside a wave and the questions that gate a wave named.
+  JSON key `waves`. See SPEC 11.6.
+
 ### Changed
 
 - `lk results`: a task without a structured result needs attention only while it is in

@@ -246,5 +246,5 @@ test("plan apply leaves the options lk block set on a task of the plan alone, an
   const out = path.join(env.proj, "out.md");
   lkOk(env, ["plan", "export", "launch", "--out", out]);
   assert.doesNotMatch(fs.readFileSync(out, "utf8"), /options/);
-  assert.equal(lkOk(env, ["plan", "check", "out.md"]).split("\n").at(-1).startsWith("ok"), true);
+  assert.equal(lk(env, ["plan", "check", "out.md"]).status, 0);
 });

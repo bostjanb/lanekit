@@ -295,6 +295,10 @@ export function planDoc(state, doc, { dropDependencies = [] } = {}) {
   }
   const touched = new Set(records.map((r) => r.file));
   const names = new Map(entries.map((e) => [idOf.get(e.handle), e.handle]));
+  result.after = withRecords(state, records);
+  result.ids = entries.map((e) => idOf.get(e.handle));
+  result.fresh = new Set(fresh.map((e) => idOf.get(e.handle)));
+  result.handles = names;
   for (const d of findDefects(withRecords(state, records)).filter((x) => x.files.some((f) => touched.has(f)))) {
     const file = d.files.find((f) => touched.has(f));
     let msg = d.msg.replace(/^(items|plans)\/[^:]+: /, "");

@@ -39,6 +39,7 @@ phase: ship
 ${FENCE}
 `;
 
+const WAVES_LEGEND = "waves: the tasks of one wave can run in parallel; a -> b share paths and run one after another";
 const commits = (env) => Number(git(env.remote, "rev-list", "--count", "main").trim());
 const read = (env, rel, name = "a") => fs.readFileSync(path.join(storeDir(env, name), rel), "utf8");
 const exists = (env, rel) => fs.existsSync(path.join(storeDir(env), rel));
@@ -105,8 +106,10 @@ test("plan check ok prints the entry count", () => {
   const env = setup();
   doc(env);
   const r = lk(env, ["plan", "check", "plan.md"]);
-  assert.equal(r.stdout.trim(), "ok: 3 entries, 0 warning(s)");
-  assert.deepEqual(JSON.parse(lkOk(env, ["plan", "check", "plan.md", "--json"])), { ok: true, errors: [], warnings: [] });
+  assert.equal(r.stdout.trim(), ["ok: 3 entries, 0 warning(s)", WAVES_LEGEND, "wave 1", "  reader-csv", "wave 2", "  report-page"].join("\n"));
+  const json = JSON.parse(lkOk(env, ["plan", "check", "plan.md", "--json"]));
+  assert.deepEqual({ ...json, waves: undefined }, { ok: true, errors: [], warnings: [], waves: undefined });
+  assert.deepEqual(json.waves.waves.map((w) => w.independent.map((t) => [t.handle, t.id])), [[["reader-csv", null]], [["report-page", null]]]);
   assert.equal(exists(env, "plans/launch.md"), false);
 });
 
@@ -193,10 +196,10 @@ test("plan check warns about overlapping paths without a dependency, exit 0", ()
   assert.ok(r.stdout.includes(`warning: plan.md:${lineOf(text, "task: report-page")}: tasks reader-csv and report-page have overlapping paths and no dependency between them, so they cannot run in parallel`));
   const disjoint = BASE.replace("depends: [reader-csv]\n", "");
   doc(env, disjoint);
-  assert.equal(lk(env, ["plan", "check", "plan.md"]).stdout.trim(), "ok: 3 entries, 0 warning(s)");
+  assert.equal(lk(env, ["plan", "check", "plan.md"]).stdout.split("\n")[0], "ok: 3 entries, 0 warning(s)");
   const ordered = BASE.replace("paths: [src/report/]", "paths: [src/reader/parse.js]");
   doc(env, ordered);
-  assert.equal(lk(env, ["plan", "check", "plan.md"]).stdout.trim(), "ok: 3 entries, 0 warning(s)");
+  assert.equal(lk(env, ["plan", "check", "plan.md"]).stdout.split("\n")[0], "ok: 3 entries, 0 warning(s)");
   const transitive = ordered.replace("depends: [reader-csv]", "depends: [mid]").replace("question: vendor", "task: mid\ntitle: Mid\nphase: build\ndepends: [reader-csv]\nexit: x\n\nquestion: vendor");
   doc(env, transitive);
   assert.equal(lk(env, ["plan", "check", "plan.md"]).status, 0);
@@ -450,6 +453,11 @@ test("plan show prints a bar, percent and forecast per phase with state, holder 
       "  ship  ░░░░░░░░░░ 0%  no forecast yet",
       "    DEMO-0002 open  Add the report page  waits on DEMO-0001",
       "    DEMO-0003 open  Which vendor?  waits on sam",
+      WAVES_LEGEND,
+      "wave 1",
+      "  DEMO-0001",
+      "wave 2",
+      "  DEMO-0002",
     ].join("\n"),
   );
 });
@@ -461,7 +469,7 @@ test("plan show --format md is a document and --json carries the structure", () 
   const md = lkOk(env, ["plan", "show", "launch", "--format", "md"]);
   assert.equal(
     md,
-    ["# Launch the demo (launch)", "", "proposed, 50%. Forecast: no forecast yet.", "", "## build", "", "`██████████` 100%. Forecast: nothing remaining.", "", "- DEMO-0001 landed  Read CSV", "", "## ship", "", "`░░░░░░░░░░` 0%. Forecast: no forecast yet.", "", "- DEMO-0002 open  Add the report page", "- DEMO-0003 open  Which vendor?  waits on sam"].join("\n"),
+    ["# Launch the demo (launch)", "", "proposed, 50%. Forecast: no forecast yet.", "", "## build", "", "`██████████` 100%. Forecast: nothing remaining.", "", "- DEMO-0001 landed  Read CSV", "", "## ship", "", "`░░░░░░░░░░` 0%. Forecast: no forecast yet.", "", "- DEMO-0002 open  Add the report page", "- DEMO-0003 open  Which vendor?  waits on sam", "", "## Waves", "", "- Wave 1: DEMO-0002", "", "The tasks of one wave can run in parallel; a -> b share paths and run one after another."].join("\n"),
   );
   const json = JSON.parse(lkOk(env, ["plan", "show", "launch", "--json"]));
   assert.deepEqual(json.phases.map((p) => [p.phase, p.percent]), [["build", 100], ["ship", 0]]);

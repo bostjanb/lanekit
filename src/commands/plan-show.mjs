@@ -1,10 +1,11 @@
 import { UsageError } from "../errors.mjs";
 import { asList, getRecord, isResolved, numberOf } from "../items.mjs";
 import { bar, forecast, forecastText, percentText, planProgress } from "../progress.mjs";
+import { itemWaves, wavesLines } from "../waves.mjs";
 
 export const meta = {
   usage: "lk plan show <key> [--format md]",
-  summary: "A plan with live state: per phase a bar, percent, forecast and each item",
+  summary: "A plan with live state: per phase a bar, percent, forecast and each item, then the waves of what is left",
   mode: "read",
   options: { format: { type: "string" } },
 };
@@ -18,6 +19,14 @@ function itemLine(state, r) {
 }
 
 const plain = (i) => `${i.id} ${i.state}${i.holder ? ` (${i.holder})` : ""}  ${i.title}${i.waitsOn.length ? `  waits on ${i.waitsOn.join(", ")}` : ""}`;
+
+function wavesMd(waves) {
+  if (!waves.waves.length && !waves.cycle.length) return ["No task left to run."];
+  const groups = (w) => [...w.independent.map((r) => r.id), ...w.chains.map((c) => c.map((r) => r.id).join(" -> "))].join("; ");
+  const out = waves.waves.map((w) => `- Wave ${w.wave}${w.gates.length ? ` (gated by ${w.gates.map((r) => r.id).join(", ")})` : ""}: ${groups(w)}`);
+  if (waves.cycle.length) out.push(`- Not placed, in a dependency cycle: ${waves.cycle.map((r) => r.id).join(", ")}`);
+  return [...out, "", "The tasks of one wave can run in parallel; a -> b share paths and run one after another."];
+}
 
 export function run(ctx) {
   const [key, ...extra] = ctx.positionals;
@@ -46,7 +55,8 @@ export function run(ctx) {
     })
     .filter((p) => p.items.length);
   const head = { key, title: plan.fm.title, state: plan.fm.state, percent: mine.nothingPlanned ? null : mine.percent, forecast: forecastText(mine.forecast, { callout: false }) };
-  const json = { ...head, phases };
+  const waves = itemWaves(state, items.map((r) => r.stem));
+  const json = { ...head, phases, waves };
   if (format === "md") {
     const out = [`# ${head.title} (${key})`, "", `${head.state}, ${percentText(mine)}. Forecast: ${head.forecast}.`];
     for (const p of phases) {
@@ -54,6 +64,7 @@ export function run(ctx) {
       if (p.bar) out.push(`\`${p.bar}\` ${p.percent === null ? "nothing planned" : `${p.percent}%`}. Forecast: ${p.forecast}.`, "");
       out.push(...p.items.map((i) => `- ${plain(i)}`));
     }
+    out.push("", "## Waves", "", ...wavesMd(waves));
     return { text: out.join("\n"), json };
   }
   const out = [`plan ${key} [${head.state}] ${head.title}  ${bar(mine.done.weight, mine.inFlight.weight, mine.total.weight, BAR)} ${percentText(mine)}  ${head.forecast}`];
@@ -61,5 +72,6 @@ export function run(ctx) {
     out.push(`  ${p.phase ?? "(no phase)"}${p.bar ? `  ${p.bar} ${p.percent === null ? "nothing planned" : `${p.percent}%`}  ${p.forecast}` : ""}`);
     for (const i of p.items) out.push(`    ${plain(i)}`);
   }
+  out.push(...wavesLines(waves, (r) => r.id));
   return { text: out.join("\n"), json };
 }

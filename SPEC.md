@@ -853,7 +853,9 @@ Warnings, which keep exit code 0: two tasks whose `paths` overlap and that are n
 by a chain of `depends` in either direction (`they cannot run in parallel`); an existing task
 without `exit` (item 3).
 
-Exit code 1 when there is an error, else 0. The JSON is `{ ok, errors, warnings }`.
+Exit code 1 when there is an error, else 0. Without an error, the output then has the waves
+of the document (11.6), labelled by handle. The JSON is `{ ok, errors, warnings, waves }`,
+`waves` being `null` when there is an error.
 
 ### 11.4 Apply
 
@@ -911,8 +913,10 @@ bar, percent and forecast; per phase (in `phases` order, then items without a kn
 bar, percent and forecast (9.3) and each task and question as `<id> <state> [(<holder>)]
 <title> [waits on <unresolved dependencies and waits_on>]`. The holder is `claimed_by` of a
 claimed or review task. `--format md` prints the same as a Markdown document: a heading, a
-status line, one heading per phase and a list. JSON: `{ key, title, state, percent,
-forecast, phases: [{ phase, percent, bar, forecast, items }] }`.
+status line, one heading per phase and a list. Both end with the waves (11.6) of the plan's
+items, labelled by id; in Markdown a `## Waves` section with one list entry per wave, `Wave
+<n> [(gated by <ids>)]: <groups joined by "; ">`. JSON: `{ key, title, state, percent,
+forecast, phases: [{ phase, percent, bar, forecast, items }], waves }`.
 
 `lk plan export <key> [--out <file>]` writes a document for a plan of the store to stdout
 or to `--out`. Front matter keys appear in the order of 11.1 when set; the prose is the
@@ -921,6 +925,32 @@ plan body; the block lists every item of the plan by id number. Handles are
 any other as the id. Fields appear in the order of 11.2, only those valid for the stanza's
 kind. Applying an exported document
 changes nothing.
+
+### 11.6 Waves
+
+The waves say which tasks can run at the same time. They are computed by a pure function
+from the items, the view `lk plan check` would apply or the store for `lk plan show`; only
+tasks and questions that are neither resolved nor `dropped` take part.
+
+- The level of a task is one more than the highest level among its dependencies; the level
+  of a question is the highest level among its dependencies, so a question takes no wave of
+  its own. A dependency that is resolved, or not part of the plan, has level 0. Wave `n`
+  holds the tasks of the `n`-th smallest level, so wave 1 holds the tasks without an
+  unresolved dependency inside the plan.
+- Inside a wave, two tasks whose `paths` overlap (3) are connected, also through a third
+  task; each connected group of two or more is a chain, in document order (plan check) or
+  id order (plan show), that must run one after another. The other tasks are independent.
+  A task without `paths` overlaps nothing.
+- A wave is gated by the open questions of the plan its tasks depend on directly, and by
+  each unresolved dependency outside the plan (an item of another plan, a question added
+  with `lk ask --blocks`, an open gap).
+- `lk plan check` refuses cycles before this runs. On the store, the tasks of a cycle and
+  those that depend on them are not placed and are named instead.
+
+Text: a legend line, then per wave `wave <n>[, gated by <labels>]` and one indented line per
+independent task and per chain (`a -> b -> c`); `waves: no task left to run` when there is
+none. JSON: `{ waves: [{ wave, independent, chains, gates }], cycle }`; each task or gate is
+`{ id, handle, kind, title }`, `id` being `null` for an entry that has no id yet.
 
 ## 12. Gaps
 
