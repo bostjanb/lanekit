@@ -206,6 +206,18 @@ function parseGaps(file, v) {
   };
 }
 
+export const DEFAULT_LANE_TEMPLATE = "{parent}/{dir}-lane-{lane}";
+const PLACEHOLDERS = ["parent", "project", "dir", "lane"];
+
+function parsePathTemplate(file, v) {
+  const t = optionalString(file, "lane.pathTemplate", v, DEFAULT_LANE_TEMPLATE);
+  for (const [, name] of t.matchAll(/\{([^}]*)\}/g)) {
+    if (!PLACEHOLDERS.includes(name)) throw new UsageError(`${file}: "lane.pathTemplate" has an unknown placeholder {${name}}; known: ${PLACEHOLDERS.map((p) => `{${p}}`).join(", ")}`);
+  }
+  if (!t.includes("{lane}")) throw new UsageError(`${file}: "lane.pathTemplate" must contain {lane}`);
+  return t;
+}
+
 export const DEFAULT_PRIORITY = 100;
 
 function parseProjects(file, v) {
@@ -269,7 +281,7 @@ export function loadProject(projectDir, cwd) {
     project: json.project,
     integrationBranch: json.integrationBranch ?? null,
     landBranch: json.landBranch ?? json.integrationBranch ?? null,
-    lane: { setup: stringList(file, "lane.setup", lane.setup), copy: stringList(file, "lane.copy", lane.copy) },
+    lane: { setup: stringList(file, "lane.setup", lane.setup), copy: stringList(file, "lane.copy", lane.copy), pathTemplate: parsePathTemplate(file, lane.pathTemplate) },
     gate: stringList(file, "gate", json.gate),
     precheck: stringList(file, "precheck", json.precheck),
     run,

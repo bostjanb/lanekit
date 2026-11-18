@@ -86,6 +86,7 @@ is an error naming the key.
 | `landBranch` | optional string; default `integrationBranch` |
 | `lane.setup` | optional list of commands run by `lk lane create` |
 | `lane.copy` | optional list of files copied by `lk lane create` |
+| `lane.pathTemplate` | optional; where `lk lane create` clones, default `{parent}/{dir}-lane-{lane}`; see 6.1 |
 | `gate` | optional list of commands run before a push |
 | `precheck` | optional list of commands run by `lk precheck` and by the runner before it publishes for review (13.6) |
 | `services.up`, `services.down` | optional lists of commands |
@@ -379,9 +380,20 @@ recommended }`.
 | Command | Does |
 | --- | --- |
 | `lk lane add <name> [--path <dir>] [--kind dev\|server]` | Registers an existing checkout (default: the project directory) as a lane. Refuses a duplicate name or path |
-| `lk lane create <name> [--kind ...] [--path <dir>]` | Clones the project's `origin` URL to `<project dir>-lane-<name>` (or `--path`), copies each `lane.copy` file from the project directory if it exists there, runs `lane.setup` in the clone, registers the lane. A failed setup leaves the clone unregistered and says so |
+| `lk lane create <name> [--kind ...] [--path <dir>]` | Clones the project's `origin` URL to the path of `lane.pathTemplate` (or `--path`), copies each `lane.copy` file from the project directory if it exists there, runs `lane.setup` in the clone, registers the lane. A failed setup leaves the clone unregistered and says so. Refuses a path inside or around the directory of any registered lane, and clones nothing then |
 | `lk lane list` | Lanes of this project: name, kind, path, branch, claimed item |
-| `lk lane remove <name>` | Unregisters. Refuses while the lane has a claimed task. Never deletes the directory |
+| `lk lane remove <name>` | Unregisters, from any lane of the project or the project directory, the lane removed included. Refuses while the lane has a claimed task. Deletes the lane's activity record (8.10); never deletes the directory |
+
+`lane.pathTemplate` placeholders: `{parent}` (the directory that holds the project
+directory), `{dir}` (the project directory's base name), `{project}` (the `project` key)
+and `{lane}` (the lane name, required). Any other `{...}` is an error when the project file
+is read. A leading `~/` is the home directory; a relative result is taken from the project
+directory. The project directory is the `path` of the machine file's `projects` entry for
+the project when there is one, else the directory of the `lanekit.json` that was found, so
+`lk lane create` run inside a lane places the clone beside the project only with that
+entry. The default `{parent}/{dir}-lane-{lane}` is `<project dir>-lane-<name>`; a project
+laid out as `<parent>/<project>/lane-<x>` says `{parent}/{dir}/lane-{lane}`, which works as
+long as the project directory itself is not a registered lane.
 
 ### 6.2 Current lane and actor
 

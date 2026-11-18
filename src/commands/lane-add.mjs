@@ -19,6 +19,31 @@ export function checkLane(ctx, name, dir, kind) {
   if (clash) throw new UsageError(`${dir} is already lane ${clash.name} of ${clash.project}`);
 }
 
+const inside = (child, parent) => {
+  const rel = path.relative(parent, child);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+};
+
+function real(p) {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+// A lane inside another lane's directory, or around one, would make the current lane
+// ambiguous (SPEC 6.2).
+export function refuseNested(ctx, dir) {
+  let at = path.resolve(dir);
+  while (!fs.existsSync(at) && path.dirname(at) !== at) at = path.dirname(at);
+  const mine = path.join(real(at), path.relative(at, path.resolve(dir)));
+  for (const l of ctx.machine.lanes) {
+    const other = real(expandHome(l.path));
+    if (inside(mine, other) || inside(other, mine)) throw new UsageError(`${dir} would be ${inside(mine, other) ? "inside" : "around"} lane ${l.name} of ${l.project} (${other})`);
+  }
+}
+
 export function register(ctx, name, dir, kind) {
   const entry = { project: ctx.project.project, name, path: dir, kind };
   saveLanes([...loadMachine().lanes, entry]);

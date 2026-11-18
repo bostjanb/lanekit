@@ -99,6 +99,10 @@ and command behaviour may change between minor versions.
   eligible, the runner makes and claims one ordinary task `Close up to <n> gaps` whose text
   states the selection rule and lists the gaps it picked; at most one open per lane, counted
   in `maxTasksPerDay`. Off by default. See SPEC 8.12.
+- Lane placement: project key `lane.pathTemplate` with `{parent}`, `{dir}`, `{project}` and
+  `{lane}`; the default keeps `<project dir>-lane-<name>`. `lk lane create` refuses a path
+  inside or around another lane's directory, and takes the project directory from the
+  machine file's `projects` entry when there is one. See SPEC 6.1.
 
 ### Fixed
 

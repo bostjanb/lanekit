@@ -660,6 +660,7 @@ This file sits in the project repo. lanekit finds it by walking up from the work
 | `landBranch` | The branch all landing goes through. Default `integrationBranch`. `lk start` cuts lanes from it; `lk land` and `lk accept` push to it. When it differs from `integrationBranch`, nothing in lanekit pushes to `integrationBranch`. Bare `lk` shows how far `landBranch` is ahead. |
 | `lane.setup` | Commands that `lk lane create` runs in the new clone. |
 | `lane.copy` | Files that `lk lane create` copies from the project directory, if they exist. |
+| `lane.pathTemplate` | Where `lk lane create` puts the clone. Default `{parent}/{dir}-lane-{lane}`, which is `<project dir>-lane-<name>`. `{parent}` is the directory above the project directory, `{dir}` its name, `{project}` the project key and `{lane}` the lane name. A project kept as `~/dev/demo/main` with lanes in `~/dev/demo/lane-a` says `{parent}/lane-{lane}`. A path inside or around another lane is refused. |
 | `gate` | Commands that `lk land` runs before it pushes. The first failure stops the landing. |
 | `precheck` | Cheap commands that `lk precheck` runs in a lane, with the same placeholders as `gate`. The runner runs them before it publishes for review. |
 | `services.up`, `services.down` | Commands for `lk up` and `lk down`. |
@@ -701,7 +702,7 @@ The current lane is the registered lane of the project whose path equals or cont
 
 ## Lane setup and daily flow
 
-Add `integrationBranch`, `lane` and `gate` to `lanekit.json` and commit it. Create a lane with `lk lane create a`: it clones `origin` to `<project dir>-lane-a`, copies the `lane.copy` files, runs `lane.setup` and registers the lane. To use a checkout you already have, run `lk lane add a --path <dir>`. `lk lane list` shows the lanes. `lk lane remove a` unregisters one and leaves the directory.
+Add `integrationBranch`, `lane` and `gate` to `lanekit.json` and commit it. Create a lane with `lk lane create a`: it clones `origin` to `<project dir>-lane-a` (or where `lane.pathTemplate` says), copies the `lane.copy` files, runs `lane.setup` and registers the lane. To use a checkout you already have, run `lk lane add a --path <dir>`. `lk lane list` shows the lanes. `lk lane remove a` unregisters one, from any lane of the project, and leaves the directory.
 
 Run these inside a lane:
 
