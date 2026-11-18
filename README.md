@@ -306,7 +306,7 @@ This table is generated from the `meta` block of each command.
 | --- | --- |
 | `lk store init` | Create the store layout in an empty remote |
 | `lk sync` | Sync the store checkout with its remote |
-| `lk new <task\|question\|plan> --title <text> [--id <slug>] [--plan <key>] [--phase <p>] [--phases a,b] [--depends a,b] [--waits-on <who>] [--lane dev\|server\|any] [--stamp <s>] [--paths a,b] [--closes a,b] [--exit <s>] [--priority <n>] [--estimate <points>] [--summary <text>] [--internal] [--body <text>]`<br>`lk new --batch <file.json>` | Create an item, or many with --batch |
+| `lk new <task\|question\|plan> --title <text> [--id <slug>] [--plan <key>] [--phase <p>] [--phases a,b] [--depends a,b] [--waits-on <who>] [--lane dev\|server\|any] [--stamp <s>] [--role <word>] [--tier <t>] [--effort <e>] [--paths a,b] [--closes a,b] [--exit <s>] [--priority <n>] [--estimate <points>] [--summary <text>] [--internal] [--body <text>]`<br>`lk new --batch <file.json>` | Create an item, or many with --batch |
 | `lk id <PREFIX> [-n N]` | Allocate N ids for a prefix |
 | `lk show <id>` | Print an item file |
 | `lk set <id> <key>=<value>...` | Edit frontmatter keys; an empty value removes the key |
@@ -332,9 +332,9 @@ This table is generated from the `meta` block of each command.
 | Command | What it does |
 | --- | --- |
 | `lk next [--lane dev\|server] [-n N]` | The first N eligible tasks |
-| `lk claim <id> [--as <actor>] [--stacked]` | Claim an eligible task |
+| `lk claim <id> [--as <actor>] [--stacked] [--tier <t>]` | Claim an eligible task |
 | `lk release <id>` | Give a claimed task back |
-| `lk done <id> [--landed] [--commits <range>] [--result <text>] [--note <text>]` | Move a task to review, or to landed with --landed |
+| `lk done <id> [--landed] [--commits <range>] [--result <text>] [--result-file <path>] [--note <text>] [--force]` | Move a task to review, or to landed with --landed |
 | `lk block <id> --question <text> [--who <name>]` | Move a claimed task to needs-input |
 | `lk ask --title <text> --who <name> [--blocks a,b] [--body <text>]` | Create a question and make the listed items depend on it |
 | `lk answer <id> <text>` | Answer a question or a needs-input task |
@@ -366,8 +366,8 @@ This table is generated from the `meta` block of each command.
 
 | Command | What it does |
 | --- | --- |
-| `lk start [<id>] [--stacked]` | Inside a lane: claim a task and reset the lane branch |
-| `lk land [--no-item] [--to <branch>]` | Inside a lane: rebase, gate, push, mark the task landed |
+| `lk start [<id>] [--stacked] [--tier <t>]` | Inside a lane: claim a task and reset the lane branch |
+| `lk land [--no-item] [--to <branch>] [--force]` | Inside a lane: rebase, gate, push, mark the task landed |
 
 **Unattended runner**
 
@@ -376,7 +376,7 @@ This table is generated from the `meta` block of each command.
 | `lk run [--once] [--lane <name>]` | Unattended runner for one server lane: take, implement, review, gate, publish for review |
 | `lk pause [--machine <name>] [--until <ISO time>] [--reason <text>]` | Pause the runner of a machine (default: this one) until resumed or the given time |
 | `lk resume [--machine <name>]` | Resume the runner of a machine (default: this one) |
-| `lk accept <id>` | Inside a dev lane: land the work the runner published for review |
+| `lk accept <id> [--force]` | Inside a dev lane: land the work the runner published for review |
 | `lk reject <id> --note <text>` | Send a task in review back to open with a note |
 
 

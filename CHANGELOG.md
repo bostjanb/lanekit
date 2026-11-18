@@ -36,6 +36,13 @@ and command behaviour may change between minor versions.
   accept the three fields. `lk new` takes `--role`, `--tier`, `--effort`. Derived weights use
   `role/tier` when present. New stamp `review_at`. See SPEC 1.3, 2.2, 8.1.
 
+- Structured result: `lk done <id> --result-file <path>` (and the runner, through a result
+  file named in its prompt) stores `built`, `checks`, `proven`, `gaps`, `questions`,
+  `attack` and `unverified` under `## Result`. Questions become open items in the same
+  commit, a failing check sets `result_red` and `lk done --landed`, `lk land` and `lk accept`
+  refuse it without `--force`. Used by `lk show --json`, the dashboard Now rows and the team
+  report. See SPEC 13.1.
+
 ### Fixed
 
 - `lk plan apply` no longer loses the allocated ids when writing the document fails: the

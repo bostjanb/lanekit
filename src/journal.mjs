@@ -5,7 +5,7 @@ import { Refused } from "./errors.mjs";
 export function runFiles(home, project, lane) {
   const dir = path.join(home, "runs", project);
   const base = path.join(dir, lane);
-  return { dir, journal: `${base}.json`, outcome: `${base}.outcome.json`, log: `${base}.log` };
+  return { dir, journal: `${base}.json`, outcome: `${base}.outcome.json`, result: `${base}.result`, log: `${base}.log` };
 }
 
 export function readJournal(file) {

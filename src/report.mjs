@@ -2,6 +2,7 @@ import { eligibleTasks } from "./eligibility.mjs";
 import { gapSummary } from "./gaps.mjs";
 import { holders, staleReviews } from "./hygiene.mjs";
 import { bar, calloutText, comparePlans, overall, planProgress, roughNote } from "./progress.mjs";
+import { checkTotals, readStored } from "./result.mjs";
 import { ago } from "./term.mjs";
 
 const DAY = 86400000;
@@ -31,6 +32,12 @@ export function reportModel(state, { audience = "team", since, planKey, now = ne
   const hidden = (r) => client && (r.fm.internal === "true" || state.byId.get(r.fm.plan)?.fm.internal === "true");
   const shown = (list) => list.filter((r) => !hidden(r));
   const entry = (r) => (client ? { title: label(r) } : { id: r.stem, title: label(r), actor: r.fm.claimed_by ?? null, state: r.fm.state, stackedOn: r.fm.stacked_on ?? [] });
+  const delivery = (r) => {
+    const e = entry(r);
+    const stored = client ? null : readStored(r.body);
+    if (stored && (stored.built.length || stored.checks.length)) Object.assign(e, { built: stored.built, checks: stored.checks.length ? checkTotals(stored) : null });
+    return e;
+  };
   const progress = planProgress(state, now);
   const visible = progress.plans.filter((p) => p.state !== "dropped" && !(client && p.internal) && (planKey === undefined || p.key === planKey));
   const kept = new Set();
@@ -49,7 +56,7 @@ export function reportModel(state, { audience = "team", since, planKey, now = ne
         state: p.state,
         summary: p.summary,
         group: slim(p),
-        delivered: shown(delivered).map(entry),
+        delivered: shown(delivered).map(delivery),
         deliveredCount: delivered.length,
         inProgress: shown(mine.filter((r) => ["claimed", "review", "needs-input"].includes(r.fm.state))).map(entry),
         next: shown(eligible.filter((r) => r.fm.plan === p.key)).slice(0, NEXT).map(entry),
@@ -89,6 +96,7 @@ function gapFacts(g) {
 
 const pct = (g) => (g.nothingPlanned ? "nothing planned" : `${g.percent}%`);
 const counts = (g) => `${g.done.count} of ${g.total.count} items`;
+const doneLine = (e) => `${line(e)}${e.built?.length ? ` - built: ${e.built.join("; ")}` : ""}${e.checks ? ` - checks ${e.checks.passed}/${e.checks.total}` : ""}`;
 const line = (e) => (e.id ? `${e.title} (${e.id}${e.actor ? `, ${e.actor}` : ""}${e.stackedOn?.length ? `, stacked on ${e.stackedOn.join(" ")}` : ""})` : e.title);
 
 export function renderMarkdown(m, project) {
@@ -101,7 +109,7 @@ export function renderMarkdown(m, project) {
     if (p.summary) out.push(p.summary, "");
     out.push(`\`${bar(p.group.done.weight, p.group.inFlight.weight, p.group.total.weight, 20)}\` ${pct(p.group)} (${counts(p.group)})`, "", `Forecast: ${p.forecast}`);
     const list = (head, items, fmt = line) => items.length && out.push("", `**${head}**`, "", ...items.map((i) => `- ${fmt(i)}`));
-    list(`Delivered since ${m.since}`, p.delivered);
+    list(`Delivered since ${m.since}`, p.delivered, doneLine);
     list("In progress", p.inProgress);
     list("Next", p.next);
     if (p.waiting.length) {
@@ -152,7 +160,7 @@ export function renderHtml(m, project) {
   const sections = m.plans
     .map((p) => {
       const waiting = p.waiting.flatMap((w) => w.items.map((i) => (client ? `Waiting on ${w.who}: ${i.title}` : `${w.who}: ${line(i)}`)));
-      return `<section><h2>${esc(p.title)}${p.key ? ` <span class="meta">${esc(p.key)}</span>` : ""}</h2>${p.summary ? `<p>${esc(p.summary)}</p>` : ""}${cssBar(p.group)}<p><span class="pct">${esc(pct(p.group))}</span> <span class="meta">${esc(counts(p.group))}. Forecast: ${esc(p.forecast)}</span></p>${list(`Delivered since ${m.since}`, p.delivered)}${list("In progress", p.inProgress)}${list("Next", p.next)}${list("Waiting on", waiting, (x) => x)}</section>`;
+      return `<section><h2>${esc(p.title)}${p.key ? ` <span class="meta">${esc(p.key)}</span>` : ""}</h2>${p.summary ? `<p>${esc(p.summary)}</p>` : ""}${cssBar(p.group)}<p><span class="pct">${esc(pct(p.group))}</span> <span class="meta">${esc(counts(p.group))}. Forecast: ${esc(p.forecast)}</span></p>${list(`Delivered since ${m.since}`, p.delivered, doneLine)}${list("In progress", p.inProgress)}${list("Next", p.next)}${list("Waiting on", waiting, (x) => x)}</section>`;
     })
     .join("");
   const gaps = m.gaps

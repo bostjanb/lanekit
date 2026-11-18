@@ -3,14 +3,15 @@ import { git, gitTry } from "../git.mjs";
 import { claimedTasks, machineClaims, refuseIfDirty, requireKey, requireLane } from "../lanes.mjs";
 import { takeLock } from "../lock.mjs";
 import { runCommands } from "../shell.mjs";
+import { refuseRed } from "../result.mjs";
 import { markDone, reminderLines } from "./done.mjs";
 import { down } from "./down.mjs";
 
 export const meta = {
-  usage: "lk land [--no-item] [--to <branch>]",
+  usage: "lk land [--no-item] [--to <branch>] [--force]",
   summary: "Inside a lane: rebase, gate, push, mark the task landed",
   mode: "read",
-  options: { "no-item": { type: "boolean" }, to: { type: "string" } },
+  options: { "no-item": { type: "boolean" }, to: { type: "string" }, force: { type: "boolean" } },
 };
 
 const ROUNDS = 3;
@@ -48,7 +49,7 @@ export function landAndMark(ctx, cwd, target, id) {
     for (let round = 0; round < ROUNDS && !landed; round++) landed = landOnce(ctx, cwd, target);
     if (!landed) throw new Refused(`origin/${target} kept moving; gave up after ${ROUNDS} rounds`);
     const range = landed.old ? `${landed.old}..${landed.head}` : landed.head;
-    const openGaps = id ? markDone(ctx.store, id, ctx.actor, { landed: true, commits: range }).openGaps : [];
+    const openGaps = id ? markDone(ctx.store, id, ctx.actor, { landed: true, commits: range, force: ctx.values.force, user: ctx.machine.user }).openGaps : [];
     if (ctx.project.services.down.length && machineClaims(ctx.store.load({ strict: false }), ctx.machine).length === 0) {
       down(ctx);
     }
@@ -69,6 +70,7 @@ export function run(ctx) {
     const mine = claimedTasks(ctx.state, (by) => by === ctx.actor);
     if (mine.length !== 1) throw new Refused(`lane ${lane.name} has ${mine.length} claimed tasks; land needs exactly one (or --no-item)`);
     id = mine[0].stem;
+    refuseRed(mine[0], ctx.values.force);
   }
   refuseIfDirty(git, lane.path);
   return landAndMark(ctx, lane.path, target, id);

@@ -528,3 +528,24 @@ test("an existing run.models key still selects the model of a task without a tie
   const c = calls(w);
   assert.equal(c[0].argv[c[0].argv.indexOf("--model") + 1], "legacy");
 });
+
+test("the runner stores the agent's result file on the item and its prompt names it", () => {
+  const w = world({ steps: [{ ...done, result: "built: a.txt\nchecks: unit: 2/2\nquestions: Keep the flag?\n" }] });
+  tick(w);
+  assert.equal(state(w), "review");
+  assert.match(calls(w)[0].prompt, /Result file: \S+s\.result/);
+  assert.match(item(w), /## Result\n\nbuilt: a\.txt\nchecks: unit: 2\/2\nquestions: DEMO-0002 Keep the flag\?\n/);
+  assert.match(item(w), /lane=s model=m1 .* gate=pass/);
+  assert.match(item(w, "DEMO-0002"), /^waits_on: user$/m);
+  assert.equal(fs.existsSync(path.join(w.home, "runs", "demo", "s.result")), false);
+});
+
+test("an invalid result file is a failed attempt and its error is fed to the next prompt", () => {
+  const w = world({ steps: [{ ...done, result: "colour: red\n" }, { outcome: done.outcome, result: "built: ok\n" }] });
+  tick(w);
+  assert.equal(state(w), "claimed");
+  assert.match(journal(w).lastError, /the result file is invalid: .*unknown section colour/);
+  tick(w);
+  assert.equal(state(w), "review");
+  assert.match(calls(w)[1].prompt, /the previous run failed: the result file is invalid/);
+});

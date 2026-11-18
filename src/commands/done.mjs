@@ -1,34 +1,82 @@
-import { Refused } from "../errors.mjs";
+import fs from "node:fs";
+import { Refused, UsageError } from "../errors.mjs";
 import { stillOpen } from "../gaps.mjs";
-import { appendRun, asList, getRecord, oneId, saveOne, updated } from "../items.mjs";
+import { appendRun, asList, buildEntries, countersText, ensureValid, getRecord, oneId, recordText, replaceSection, updated } from "../items.mjs";
+import { canonical, failing, parseResult, refuseRed, summaryOf } from "../result.mjs";
+
+const USAGE = "lk done <id> [--landed] [--commits <range>] [--result <text>] [--result-file <path>] [--note <text>] [--force]";
 
 export const meta = {
-  usage: "lk done <id> [--landed] [--commits <range>] [--result <text>] [--note <text>]",
+  usage: USAGE,
   summary: "Move a task to review, or to landed with --landed",
   mode: "write",
   options: {
     landed: { type: "boolean" },
     commits: { type: "string" },
     result: { type: "string" },
+    "result-file": { type: "string" },
     note: { type: "string" },
+    force: { type: "boolean" },
   },
 };
 
 const one = (s) => s.replace(/\s*\n\s*/g, " ");
 
-export function markDone(store, id, actor, { landed, commits, result, note }) {
+export function readResultFile(file) {
+  let text;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (e) {
+    throw new UsageError(`${file}: ${e.message}`);
+  }
+  const { issues, result } = parseResult(text, file);
+  if (issues.length) throw new UsageError(issues.join("\n"));
+  return result;
+}
+
+function withResult(state, rec, doc, user) {
+  const entries = doc.questions.map((q) => ({ kind: "question", title: q.text, waits_on: q.waits_on ?? user }));
+  const built = entries.length ? buildEntries(state, entries) : { records: [], counters: state.counters };
+  const ids = built.records.map((r) => r.stem);
+  const files = new Map(built.records.map((r) => [r.file, r]));
+  doc.questions.forEach((q, i) => {
+    if (q.blocks === undefined) return;
+    if (q.blocks === rec.stem) throw new UsageError(`question "${q.text}" cannot block ${rec.stem}, the task it came from`);
+    const target = files.get(`items/${q.blocks}.md`) ?? state.byId.get(q.blocks);
+    if (!target || target.dir !== "items") throw new UsageError(`blocks ${q.blocks}: no such item`);
+    files.set(target.file, updated(target, { depends_on: [...new Set([...asList(target.fm.depends_on), ids[i]])] }));
+  });
+  return { ids, extra: [...files.values()], counters: built.counters, text: canonical(doc, ids) };
+}
+
+export function markDone(store, id, actor, { landed, commits, result, note, resultDoc, force, user = "user" }) {
   const to = landed ? "landed" : "review";
   return store.write((state) => {
     const rec = getRecord(state, id, "task");
     const allowed = landed ? ["claimed", "review"] : ["claimed"];
     if (!allowed.includes(rec.fm.state)) throw new Refused(`${id} is ${rec.fm.state}; cannot move it to ${to}`);
+    if (landed) refuseRed(rec, force);
     const parts = [new Date().toISOString(), actor, to];
     if (commits !== undefined) parts.push(`commits=${one(commits)}`);
-    if (result !== undefined) parts.push(`result=${one(result)}`);
+    const summary = result ?? (resultDoc ? summaryOf(resultDoc) : undefined);
+    if (summary !== undefined) parts.push(`result=${one(summary)}`);
     const line = `- ${parts.join(" ")}${note !== undefined ? ` — ${one(note)}` : ""}`;
-    const next = updated(rec, { state: to }, appendRun(rec.body, line));
+    let body = rec.body;
+    const change = { state: to };
+    let extra = { ids: [], extra: [], counters: state.counters };
+    const red = resultDoc ? failing(resultDoc) : [];
+    if (resultDoc) {
+      extra = withResult(state, rec, resultDoc, user);
+      body = replaceSection(body, "Result", extra.text);
+      change.result_red = red.length ? "true" : undefined;
+    }
+    const next = updated(rec, change, appendRun(body, line));
+    ensureValid(state, [next, ...extra.extra]);
+    const writes = { [next.file]: recordText(next) };
+    for (const r of extra.extra) writes[r.file] = recordText(r);
+    if (extra.ids.length) writes["counters.json"] = countersText(extra.counters);
     const openGaps = landed ? stillOpen(state, asList(rec.fm.closes)) : [];
-    return saveOne(state, next, `done(${id}): ${note !== undefined ? one(note) : rec.fm.title}`, { to, openGaps });
+    return { writes, message: `done(${id}): ${note !== undefined ? one(note) : rec.fm.title}`, result: { to, openGaps, questions: extra.ids, red } };
   });
 }
 
@@ -37,7 +85,11 @@ export function reminderLines(id, openGaps) {
 }
 
 export function run(ctx) {
-  const id = oneId(ctx, "lk done <id> [--landed] [--commits <range>] [--result <text>] [--note <text>]");
-  const { to, openGaps } = markDone(ctx.store, id, ctx.actor, ctx.values);
-  return { text: [`${id} -> ${to}`, ...reminderLines(id, openGaps)].join("\n"), json: { id, state: to, openGaps } };
+  const id = oneId(ctx, USAGE);
+  const { values } = ctx;
+  const resultDoc = values["result-file"] === undefined ? undefined : readResultFile(values["result-file"]);
+  const { to, openGaps, questions, red } = markDone(ctx.store, id, ctx.actor, { ...values, resultDoc, user: ctx.machine.user });
+  const lines = [`${id} -> ${to}`, ...questions.map((q) => `question ${q} created`), ...reminderLines(id, openGaps)];
+  if (red.length) lines.push(`result is red: ${red.map((c) => `${c.name} ${c.passed}/${c.total}`).join(", ")}; landing needs --force`);
+  return { text: lines.join("\n"), json: { id, state: to, openGaps, questions, red } };
 }

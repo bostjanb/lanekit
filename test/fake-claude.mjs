@@ -17,6 +17,7 @@ if (!step) {
   process.exit(3);
 }
 const outcomePath = /Outcome file: (\S+)/.exec(prompt)?.[1];
+const resultPath = /Result file: (\S+)/.exec(prompt)?.[1];
 
 if (step.shell) execSync(step.shell, { stdio: "ignore" });
 for (const c of step.commit ?? []) {
@@ -25,6 +26,7 @@ for (const c of step.commit ?? []) {
   execFileSync("git", ["commit", "-q", "-m", `feat: ${c.file}`]);
 }
 if (step.dirty) fs.writeFileSync(path.join(process.cwd(), step.dirty), "scratch\n");
+if (step.result !== undefined && resultPath) fs.writeFileSync(resultPath, step.result);
 if (step.outcome) fs.writeFileSync(outcomePath, JSON.stringify(step.outcome));
 if (step.hang) {
   fs.writeFileSync(`${file}.pid`, String(process.pid));

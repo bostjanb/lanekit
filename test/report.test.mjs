@@ -94,3 +94,17 @@ test("lk report writes a file with --out and rejects bad options", () => {
   assert.equal(lk(env, ["report", "--since", "yesterday"]).status, 1);
   assert.equal(lk(env, ["report", "--plan", "nope"]).status, 1);
 });
+
+test("the team report shows built and checks of a delivered item from its result; the client report shows nothing from it", () => {
+  const body = "\n## Result\n\nbuilt: Renamed the widget\nbuilt: Updated the docs\nchecks: unit: 12/12\nchecks: lint: 1/1\nattack: the old name in the exports\n";
+  const base = world();
+  const state = buildState({ config: base.config, counters: {}, gaps: new Map(), problems: [] }, base.records.map((r) => (r.stem === "DEMO-0032" ? { ...r, body } : r)));
+  const team = renderMarkdown(reportModel(state, { audience: "team", since, now: NOW }), "demo");
+  assert.match(team, /^- Rename the widget \(DEMO-0032\) - built: Renamed the widget; Updated the docs - checks 13\/13$/m);
+  const html = renderHtml(reportModel(state, { audience: "team", since, now: NOW }), "demo");
+  assert.match(html, /built: Renamed the widget; Updated the docs - checks 13\/13/);
+  const clientModel = reportModel(state, { audience: "client", since, now: NOW });
+  const client = renderMarkdown(clientModel, "demo") + renderHtml(clientModel, "demo") + JSON.stringify(clientModel);
+  assert.doesNotMatch(client, /Updated the docs|13\/13|old name in the exports|checks \d/);
+  assert.match(client, /Clearer names across the product/);
+});

@@ -2,23 +2,25 @@ import { Refused } from "../errors.mjs";
 import { git, gitTry } from "../git.mjs";
 import { getRecord, oneId } from "../items.mjs";
 import { claimedTasks, refuseIfDirty, requireKey, requireLane } from "../lanes.mjs";
+import { refuseRed } from "../result.mjs";
 import { landAndMark } from "./land.mjs";
 import { refuseUnintegrated } from "./start.mjs";
 
 export const meta = {
-  usage: "lk accept <id>",
+  usage: "lk accept <id> [--force]",
   summary: "Inside a dev lane: land the work the runner published for review",
   mode: "read",
-  options: {},
+  options: { force: { type: "boolean" } },
 };
 
 export function run(ctx) {
   const lane = requireLane(ctx, "lk accept");
-  const id = oneId(ctx, "lk accept <id>");
+  const id = oneId(ctx, "lk accept <id> [--force]");
   const target = requireKey(ctx.project.landBranch, "landBranch");
   if ((lane.kind ?? "dev") !== "dev") throw new Refused(`lane ${lane.name} is not a dev lane`);
   const rec = getRecord(ctx.state, id, "task");
   if (rec.fm.state !== "review") throw new Refused(`${id} is ${rec.fm.state}, not review`);
+  refuseRed(rec, ctx.values.force);
   const mine = claimedTasks(ctx.state, (by) => by === ctx.actor)[0];
   if (mine) throw new Refused(`lane ${lane.name} already has ${mine.stem} claimed`);
   const cwd = lane.path;

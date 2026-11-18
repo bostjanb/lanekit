@@ -4,7 +4,7 @@ import path from "node:path";
 import { agentAdapter, DEFAULT_AGENT } from "./agents/index.mjs";
 import { blockTask } from "./commands/block.mjs";
 import { down } from "./commands/down.mjs";
-import { markDone } from "./commands/done.mjs";
+import { markDone, readResultFile } from "./commands/done.mjs";
 import { startLane } from "./commands/start.mjs";
 import { pausedNow, readControl, writeControl } from "./control.mjs";
 import { eligibleTasks } from "./eligibility.mjs";
@@ -26,6 +26,7 @@ Commit your work in this checkout with conventional commit messages and leave th
 When you are done, write the outcome file as JSON: {"status": "done", "summary": "..."}.
 If you cannot go on without a human decision, write {"status": "blocked", "question": "..."} instead.
 Outcome file: {outcome}
+Write what you did as a result file too, in the format that lk agent-guide describes (sections built, checks, proven, gaps, questions, attack, unverified). Result file: {result}
 
 Work item {id}:
 
@@ -33,7 +34,7 @@ Work item {id}:
 `;
 
 function fill(template, vars) {
-  return template.replace(/\{(id|item|lane|target|outcome|findings)\}/g, (_, k) => vars[k]);
+  return template.replace(/\{(id|item|lane|target|outcome|result|findings)\}/g, (_, k) => vars[k]);
 }
 
 const hash = (text) => crypto.createHash("sha256").update(text).digest("hex");
@@ -53,6 +54,7 @@ function save(t, j) {
 function dropJournal(t) {
   fs.rmSync(t.files.journal, { force: true });
   fs.rmSync(t.files.outcome, { force: true });
+  fs.rmSync(t.files.result, { force: true });
 }
 
 function resetLane(t) {
@@ -122,6 +124,10 @@ function fixRound(t, j, findings, why) {
   newSession(t, j);
   save(t, j);
   return "next";
+}
+
+function readResult(t) {
+  return fs.existsSync(t.files.result) ? readResultFile(t.files.result) : undefined;
 }
 
 function readOutcome(t) {
@@ -196,6 +202,7 @@ function promptFor(t, j, file, fallback) {
       lane: t.ctx.lane.name,
       target: t.target,
       outcome: t.files.outcome,
+      result: t.files.result,
       findings,
     }),
   };
@@ -210,6 +217,7 @@ async function implement(t, j) {
   }
   const { model, why } = resolveModel(t.ctx.project, built.rec);
   if (!model) return fail(t, j, why);
+  fs.rmSync(t.files.result, { force: true });
   const res = await runAgent(t, j, { model, prompt: built.prompt });
   if (res.limit) return pauseForLimit(t, res);
   if (res.failed) return fail(t, j, describeFailure(res));
@@ -218,6 +226,11 @@ async function implement(t, j) {
     return blockAndPark(t, j, String(out.question ?? out.summary ?? "the agent reported it is blocked"));
   }
   if (out?.status !== "done") return fail(t, j, "the agent wrote no valid outcome file");
+  try {
+    readResult(t);
+  } catch (e) {
+    return fail(t, j, `the result file is invalid: ${e.message}`);
+  }
   if (Number(lanGit(t, ["rev-list", "--count", `${j.base}..HEAD`]).trim()) === 0) {
     return fail(t, j, "the agent reported done but the lane has no commits");
   }
@@ -309,7 +322,7 @@ async function publish(t, j) {
     `verdict=${j.verdict ?? "none"}`,
     `gate=${j.gate ?? "none"}`,
   ].join(" ");
-  markDone(store, j.id, actor, { commits: `${fork}..${head}`, result });
+  markDone(store, j.id, actor, { commits: `${fork}..${head}`, result, resultDoc: readResult(t), user: t.ctx.machine.user });
   resetLane(t);
   dropJournal(t);
   t.log(`published ${j.id} at review/${j.id}`);

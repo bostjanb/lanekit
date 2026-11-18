@@ -125,7 +125,7 @@ All under `$LANEKIT_HOME`:
 
 - `state.json`: `{ "activeProject": "demo" | null }`, which project has its services up.
 - `locks/land.lock`, `locks/run-<project>-<lane>.lock`: lock files holding a pid (see 4.4).
-- `runs/<project>/<lane>.json`: runner journal. It names the `agent` that wrote it (absent: `claude-code`); a journal of another agent than the selected one is refused. `.outcome.json`: outcome file. `.log`:
+- `runs/<project>/<lane>.json`: runner journal. It names the `agent` that wrote it (absent: `claude-code`); a journal of another agent than the selected one is refused. `.outcome.json`: outcome file. `.result`: the agent's result file (13.1). `.log`:
   appended log (see 8.2).
 
 Tests set `LANEKIT_HOME` and `LANEKIT_MACHINE` to temporary paths and use local bare
@@ -288,13 +288,13 @@ is always released on exit, including on failure.
 | `lk next [--lane dev\|server] [-n N]` | The first N eligible tasks (default 5) with stamp, tier (when set) and paths. JSON gains `role`, `tier`, `effort` |
 | `lk inbox [--who <name>]` | Open questions and `needs-input` tasks, filtered by `waits_on` when `--who` is given, each with the count of items that transitively depend on it, most-blocking first |
 | `lk graph [--plan <key>]` | Mermaid `flowchart LR` of items and dependency edges, one class per state, to stdout |
-| `lk show <id>` | Prints the file |
+| `lk show <id>` | Prints the file. JSON: `{ id, frontmatter, body, result }` |
 | `lk new <task\|question\|plan> --title ...` | Creates the item, prints its id. Flags: `--id <slug>` (plans), `--plan`, `--phase`, `--phases`, `--depends a,b`, `--waits-on`, `--lane`, `--stamp`, `--paths a,b`, `--closes a,b`, `--exit`, `--priority`, `--estimate`, `--summary`, `--internal`, `--body` |
 | `lk new --batch <file.json>` | Creates many items in one commit. Entries are objects with the same keys plus an optional `ref` and an optional `state` (for imports); `depends_on` and `plan` may name another entry's `ref`, replaced by its allocated id. Prints a ref to id map. Gap ids come from file names |
 | `lk id <PREFIX> [-n N]` | Allocates N ids (default 1) for a prefix and prints them |
 | `lk claim <id> [--as <actor>] [--stacked] [--tier <t>]` | Requires eligibility; sets `claimed`, `claimed_by`, `claimed_at`. With `--tier` (the tier of the claiming session) a task whose `tier` is stronger is refused with exit 2: `DEMO-0001 needs tier deep; this session is tier standard`. A tier outside `agent.tiers` is refused too. Without `--tier` there is no check |
 | `lk release <id>` | `claimed` to `open`, clears the claim |
-| `lk done <id> [--landed] [--commits <range>] [--result <text>] [--note <text>]` | `claimed` to `review`, or `claimed`/`review` to `landed` with `--landed`; appends a run record. With `--landed` and `gaps` configured it prints `reminder: <id> closes <gap>, which is still open: run lk gap close <gap> and commit it` for each gap the task `closes` that is still open; the JSON holds them as `openGaps` |
+| `lk done <id> [--landed] [--commits <range>] [--result <text>] [--result-file <path>] [--note <text>] [--force]` | `claimed` to `review`, or `claimed`/`review` to `landed` with `--landed`; appends a run record. With `--landed` and `gaps` configured it prints `reminder: <id> closes <gap>, which is still open: run lk gap close <gap> and commit it` for each gap the task `closes` that is still open; the JSON holds them as `openGaps` |
 | `lk block <id> --question <text> [--who <name>]` | `claimed` to `needs-input`, sets `waits_on` (default `user`), appends the question to the body |
 | `lk ask --title ... --who <name> [--blocks a,b] [--body ...]` | Creates a question with `waits_on`, and adds it to `depends_on` of each `--blocks` item, in one commit |
 | `lk answer <id> <text>` | Question to `answered` with the answer appended and `waits_on` cleared; or a `needs-input` task to `open` with the answer appended and `waits_on` cleared |
@@ -309,8 +309,9 @@ is always released on exit, including on failure.
 | `lk lane add\|create\|list\|remove` | See 6.1 |
 | `lk up`, `lk down` | See 6.3 |
 | `lk start [<id>] [--stacked]` | See 6.4 |
-| `lk land [--no-item] [--to <branch>]` | See 7 |
-| `lk run`, `lk pause`, `lk resume`, `lk accept`, `lk reject` | See 8 |
+| `lk land [--no-item] [--to <branch>] [--force]` | See 7 |
+| `lk run`, `lk pause`, `lk resume`, `lk accept <id> [--force]`, `lk reject` | See 8 |
+| `lk agent-guide`, `lk brief` | See 13 |
 | `lk help`, `lk <command> --help` | Print usage |
 
 ## 6. Lanes and services
@@ -377,7 +378,7 @@ It prints the landed range and the target branch, then the same gap reminders as
 `lk done --landed` (step 6 reads the gap files of the lane's working tree, after the
 rebase; a gap closed by the landed commits gets no reminder).
 
-`lk accept <id>` lands runner work the same way (see 8.6).
+`lk accept <id>` lands runner work the same way (see 8.6). Both refuse an item with `result_red` before pushing, unless `--force` (13.1).
 
 ## 8. Runner and recovery
 
@@ -402,14 +403,14 @@ Project file `run` block (all keys optional; unknown keys are errors):
 | --- | --- | --- |
 | `models` | `{}` | legacy, for tasks without a `tier`: maps the `role` (or the first word of the `stamp`; `[deep @ high]` gives `deep`) to a model name. No match: `default`, then `agent.models.default`. None of them: the task is not eligible for the runner. Prefer `agent.models` |
 | `maxTurns` | 250 | integer >= 1 |
-| `implementPrompt` | built in | path of a prompt file, read from the lane. The built-in prompt names `Outcome file: {outcome}` |
+| `implementPrompt` | built in | path of a prompt file, read from the lane. The built-in prompt names `Outcome file: {outcome}` and `Result file: {result}` |
 | `reviewPrompt` | none | path of a prompt file. Without it the review step is skipped (verdict `skipped`); there is no default review prompt |
 | `reviewModel` | none | model of the review step |
 | `reviewRounds` | 2 | integer >= 0 |
 | `attempts` | 3 | integer >= 1 |
 
 In prompt files `{id}`, `{item}` (the item file text), `{lane}`, `{target}` (the land
-branch), `{outcome}` (absolute path of the outcome file) and `{findings}` are replaced.
+branch), `{outcome}` (absolute path of the outcome file), `{result}` (absolute path of the result file, 13.1) and `{findings}` are replaced.
 
 Machine file `runner` block (all keys optional; unknown keys are errors):
 
@@ -477,7 +478,9 @@ did nothing and `limitSleepSec`-bounded sleeps while paused.
   fails with "No conversation found" rotates to a new session. The text of a failed attempt
   is prefixed to the next prompt for that item. By result:
   - usage limit (see 8.8): pause, stop the tick, journal unchanged;
-  - outcome `done` and the lane has commits over `base`: phase `review`;
+  - outcome `done`, a result file (13.1) that is absent or valid, and the lane has commits
+    over `base`: phase `review`. An invalid result file is a failed attempt whose error text
+    is `the result file is invalid: <errors>`;
   - outcome `blocked`: `lk block <id>` with the question, park the work (the ref is kept for
     whoever answers), delete the journal;
   - anything else (non-zero exit, no outcome, `done` with no commits or with uncommitted
@@ -498,7 +501,9 @@ did nothing and `limitSleepSec`-bounded sleeps while paused.
   `origin/<landBranch>`.
 - **publish**: `git push --force origin HEAD:refs/heads/review/<id>`; set the item to
   `review` with a run record appended to its body (lane, model, session ids, turns and cost
-  summed from the agent results, commit range, review verdict, gate result); reset the lane
+  summed from the agent results, commit range, review verdict, gate result) and, when the
+  agent wrote a valid result file, the `## Result` section, `result_red` and the questions of
+  13.1; reset the lane
   to `origin/<landBranch>`; delete the journal. The commit range is `merge-base..HEAD`,
   computed at publish time. The runner never pushes to `landBranch` or `integrationBranch`.
   Crash safety order: push `review/<id>`, set the item `review`, reset the lane, delete the
@@ -600,7 +605,8 @@ fits the terminal width and truncates titles with `…`. Sections:
   missing); inside a lane, the lane and its claimed item; `paused until ...` when this
   machine is paused; per registered lane with a journal, `run <lane>: <phase> <id>`;
 - **Now**: all claimed and review tasks by `claimed_by`, with age since `claimed_at`,
-  `stale?` past 24 hours, and `stacked on`;
+  `stale?` past 24 hours, and `stacked on`. A review row adds `red`, `N question(s)` (open
+  questions of its result) and `unverified` (13.1);
 - **Plans**: plans not done; active first, then by plan priority, then key. Each shows bar,
   percent, weights, in-flight count and forecast, the plan title when it differs from the
   key, and who is waited on. Plans with nothing eligible and everything waiting go under
@@ -631,8 +637,9 @@ days ago) sets the "delivered" window by `landed_at`. Per plan: summary, percent
 delivered since the date, in progress, next (3), forecast, waiting by who.
 
 - `team` (default): item ids, actors, blockers, stale claims (24 hours) and stale reviews
-  (48 hours) under "Needs attention".
-- `client`: no ids, no lane, machine or actor names, no stamps, no paths. It uses `summary`
+  (48 hours) under "Needs attention". Each delivered item with a result also shows its
+  `built` entries and the sum of its `checks`.
+- `client`: no ids, no lane, machine or actor names, no stamps, no paths, nothing from results. It uses `summary`
   and falls back to the title. Internal plans and internal items are left out of the lists,
   but internal items of a visible plan count in the totals. "Waiting on" lists only
   `waits_on` values other than `user`. The JSON of a client report holds no ids either.
@@ -946,3 +953,47 @@ JSON: `{ ok, open, closed, errors, warnings }`, each entry `{ level, file, line,
   There is no stored state. If the directory is not in a git repository, the repository is
   shallow or `git log` fails, the trend is `null` and nothing is printed. Uncommitted gap
   files are not counted.
+
+## 13. Agents
+
+The agent-facing layer: structured stamps (1.3, 2.2, 8.1), the structured result (13.1),
+the brief (13.2) and the agent guide (13.3). Every view is computed from files on disk.
+
+### 13.1 Structured result
+
+`lk done <id> --result-file <path>` (and the runner, when the agent wrote its result file,
+8.4) records what an agent did. The file uses the line grammar of 2.1: one `section: value`
+per line, a value being a bare scalar, a quoted string or an inline list. Blank lines are
+ignored. A section may repeat; each line, or each element of an inline list, is one entry.
+
+| Section | Entry |
+| --- | --- |
+| `built` | what was built |
+| `checks` | `<name>: <passed>/<total>`; `passed` may not exceed `total` |
+| `proven` | `<guard> -> <what was broken and seen red>` (free text) |
+| `gaps` | a gap id, filed or closed |
+| `questions` | the question text; a `blocks: <id>` and a `waits_on: <name>` line directly after one `questions` line belong to it |
+| `attack` | what a reviewer should attack first |
+| `unverified` | what was not verified |
+
+An unknown section, a `checks` entry that does not parse, an empty entry, a modifier that
+does not follow a single `questions` line, an unknown or self-referencing `blocks` target and
+an empty file are errors reported as `<file>:<line>: <message>`; nothing is written.
+
+The result is stored under `## Result` in the item body (before `## Runs`), in the same line
+grammar, sections in the order above. A later result replaces the section. Each question
+becomes an open question item in the same store commit as the state change; `waits_on`
+defaults to the machine `user`, and with `blocks` the target item gets the question in
+`depends_on`. The stored line is `questions: <id> <text>`. `lk show --json` gains `result`
+(`null` without a section). The run line (2.4) gets `result=<N> built, checks <p>/<t>` unless
+`--result <text>` is given, which wins; `--result` alone keeps working.
+
+A `checks` entry with `passed < total` sets `result_red: true` on the item; a result without
+one removes the key; `reject` removes it. `lk done --landed`, `lk land` and `lk accept`
+refuse an item with `result_red` (exit 2, `DEMO-0001 has a red result (failing checks: unit
+3/5)`) unless `--force` is given. `lk land` and `lk accept` refuse before anything is pushed.
+
+Readers: the dashboard **Now** row of a `review` task shows `red`, the number of open
+questions and `unverified` when the `unverified` section is not empty; the team report adds
+`built` and `checks` to each delivered item; the client report shows nothing from results.
+

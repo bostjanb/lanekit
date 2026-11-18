@@ -488,6 +488,15 @@ export function appendSection(body, heading, text) {
   return runs ? `${block}\n${runs}` : block;
 }
 
+export function replaceSection(body, heading, text) {
+  const m = new RegExp(`^## ${heading}[ \\t]*$`, "m").exec(body);
+  if (!m) return appendSection(body, heading, text);
+  const from = m.index + m[0].length;
+  const next = /^## /m.exec(body.slice(from));
+  const after = next ? body.slice(from + next.index) : "";
+  return `${body.slice(0, m.index)}## ${heading}\n\n${text}\n${after ? `\n${after}` : ""}`;
+}
+
 export function appendRun(body, line) {
   const m = /^## Runs[ \t]*$/m.exec(body);
   if (!m) {

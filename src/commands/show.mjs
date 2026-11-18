@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { UsageError } from "../errors.mjs";
 import { parse } from "../frontmatter.mjs";
+import { readStored } from "../result.mjs";
 
 export const meta = {
   usage: "lk show <id>",
@@ -20,7 +21,7 @@ export function run(ctx) {
   let json = { id, text };
   try {
     const { fm, body } = parse(text, file);
-    json = { id, frontmatter: fm, body };
+    json = { id, frontmatter: fm, body, result: readStored(body) };
   } catch {}
   return { text: text.replace(/\n$/, ""), json };
 }
