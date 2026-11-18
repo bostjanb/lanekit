@@ -6,7 +6,7 @@ import { loadProject } from "../src/config.mjs";
 import { run as newGap } from "../src/commands/gap-new.mjs";
 import { today } from "../src/items.mjs";
 import { createStore } from "../src/store.mjs";
-import { git, lk, lkIn, lkOk, lkOkIn, projectRepo, setup, storeDir } from "./helpers.mjs";
+import { atFixedTime, git, lk, lkIn, lkOk, lkOkIn, projectRepo, setup, storeDir } from "./helpers.mjs";
 
 const DEFAULT_SECTIONS = "\n## Gap\n\nThe parser skips rows. It is slow.\n\n## Safe to do anyway\n\nBuild past it.\n\n## Closed by\n\nA fixed parser.\n";
 
@@ -42,12 +42,13 @@ test("gap check accepts every shape of a real register and counts the files", ()
   put(env, "docs/gaps/GAP-062.md", build({ id: "GAP-062", sev: "blocking" }));
   put(env, "docs/gaps/README.md", "# the register\n");
   put(env, "docs/gaps/closed/GAP-0003.md", "---\nid: GAP-0003\nclosed: 2026-01-02\n---\n\n## Gap\n\nOld gap\n");
+  put(env, "docs/gaps/closed/GAP-0005.md", build({ id: "GAP-0005", closed: "2026-01-04", surface: "[gone/removed.js]" }));
   put(env, "docs/gaps/closed/GAP-0004.md", build({ id: "GAP-0004", closed: "2026-01-03" }, `${DEFAULT_SECTIONS}\n## What proved it\n\nA test.\n`));
   const r = check(env);
   assert.equal(r.status, 0, r.stdout);
-  assert.equal(r.stdout.trim(), "ok: 3 open and 2 closed gaps, 0 warning(s)");
+  assert.equal(r.stdout.trim(), "ok: 3 open and 3 closed gaps, 0 warning(s)");
   const out = JSON.parse(lkOk(env, ["gap", "check", "--json"]));
-  assert.deepEqual([out.ok, out.open, out.closed, out.errors, out.warnings], [true, 3, 2, [], []]);
+  assert.deepEqual([out.ok, out.open, out.closed, out.errors, out.warnings], [true, 3, 3, [], []]);
 });
 
 const ERRORS = [
@@ -111,13 +112,15 @@ test("gap check warns, and still exits 0, for a missing surface path, a stale ga
   put(env, "docs/gaps/GAP-0001.md", build({ surface: "[src/missing.js, src/a.js, src/*.nothing]" }));
   put(env, "docs/gaps/GAP-0002.md", build({ id: "GAP-0002", verified: "2000-01-01" }));
   put(env, "docs/gaps/GAP-0003.md", build({ id: "GAP-0003" }, DEFAULT_SECTIONS.replace("Build past it.", "TODO: say what proceeds.")));
+  put(env, "docs/gaps/GAP-0004.md", build({ id: "GAP-0004", verified: new Date(Date.now() - 45 * 86400000).toISOString().slice(0, 10) }));
   const r = check(env);
   assert.equal(r.status, 0, r.stdout);
   assert.match(r.stdout, /warning: docs\/gaps\/GAP-0001\.md:\d+: surface path src\/missing\.js does not exist/);
   assert.doesNotMatch(r.stdout, /src\/a\.js does not exist|nothing does not exist/);
   assert.match(r.stdout, /warning: docs\/gaps\/GAP-0002\.md:\d+: not re-verified in \d+ days \(limit 30\)/);
   assert.match(r.stdout, /warning: docs\/gaps\/GAP-0003\.md:\d+: section ## Safe to do anyway still has the TODO: placeholder/);
-  assert.match(r.stdout, /ok: 3 open and 0 closed gaps, 3 warning\(s\)/);
+  assert.match(r.stdout, /warning: docs\/gaps\/GAP-0004\.md:\d+: not re-verified in 45 days \(limit 30\)/);
+  assert.match(r.stdout, /ok: 4 open and 0 closed gaps, 4 warning\(s\)/);
 });
 
 test("the default stale limit is 60 days", () => {
@@ -196,8 +199,12 @@ test("gap show prints the file, and verify and close edit it in place without a 
   const before = fs.readFileSync(path.join(env.proj, "docs/gaps/GAP-0001.md"), "utf8");
   assert.equal(lkOk(env, ["gap", "show", "GAP-0001"]), before.trimEnd());
   assert.equal(gapJson(env, ["gap", "show", "GAP-0001"]).status, "open");
-  assert.equal(lk(env, ["gap", "show", "GAP-0099"]).status, 1);
-  assert.equal(lk(env, ["gap", "show", "../x"]).status, 1);
+  const unknown = lk(env, ["gap", "show", "GAP-0099"]);
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stderr, /unknown gap GAP-0099/);
+  const traversal = lk(env, ["gap", "show", "../x"]);
+  assert.equal(traversal.status, 1);
+  assert.match(traversal.stderr, /\.\.\/x is not a gap id \(GAP-<number>\)/);
   const out = lkOk(env, ["gap", "verify", "GAP-0001"]);
   assert.match(out, new RegExp(`^verified GAP-0001: ${today()}\\nthe gap file is not committed`));
   const verified = fs.readFileSync(path.join(env.proj, "docs/gaps/GAP-0001.md"), "utf8");
@@ -218,6 +225,12 @@ test("gap close without a Detail section appends What proved it, and without a n
   const env = gapsEnv();
   put(env, "docs/gaps/GAP-0001.md", build());
   put(env, "docs/gaps/GAP-0002.md", build({ id: "GAP-0002" }));
+  for (const note of ["", "  "]) {
+    const r = lk(env, ["gap", "close", "GAP-0001", "--note", note]);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /--note is empty/);
+  }
+  assert.ok(fs.existsSync(path.join(env.proj, "docs/gaps/GAP-0001.md")));
   lkOk(env, ["gap", "close", "GAP-0001", "--note", "Proved."]);
   lkOk(env, ["gap", "close", "GAP-0002"]);
   const one = fs.readFileSync(path.join(env.proj, "docs/gaps/closed/GAP-0001.md"), "utf8");
@@ -300,8 +313,10 @@ test("id race: a checkout that read the store before another lane reserved an id
   const project = loadProject(other, other);
   const store = createStore(project, path.join(env.root, "home-b"));
   store.sync();
-  assert.equal(gapJson(env, ["gap", "new", "--sev", "watch", "--surface", "src/a.js", "--title", "x"]).id, "GAP-0001");
-  const second = newGap({ project, store, values: { sev: "watch", surface: "src/a.js", title: "y" }, positionals: [] });
+  const second = atFixedTime(() => {
+    assert.equal(gapJson(env, ["gap", "new", "--sev", "watch", "--surface", "src/a.js", "--title", "x"]).id, "GAP-0001");
+    return newGap({ project, store, values: { sev: "watch", surface: "src/a.js", title: "y" }, positionals: [] });
+  });
   assert.equal(second.json.id, "GAP-0002");
   assert.ok(fs.existsSync(path.join(other, "docs/gaps/GAP-0002.md")));
   assert.deepEqual(JSON.parse(git(env.remote, "show", "main:counters.json")), { DEMO: 0, GAP: 2 });
@@ -405,6 +420,24 @@ test("the dashboard trend counts gap files added to the register in the last 14 
   const json = gapJson(env, []).gaps;
   assert.deepEqual(json.trend, { days: 14, opened: 2, closed: 1 });
   assert.match(lkOk(env, []), /\nlast 14 days: 2 opened, 1 closed\n/);
+});
+
+test("the trend is left out, not guessed, for a repository without history and for a shallow clone", () => {
+  const env = gapsEnv({}, true);
+  git(env.proj, "init", "-q", "-b", "main");
+  assert.equal(gapJson(env, []).gaps.trend, null);
+  projectRepo(env);
+  put(env, "docs/gaps/GAP-0001.md", build());
+  git(env.proj, "add", "-A");
+  git(env.proj, "commit", "-q", "-m", "gap");
+  git(env.proj, "push", "-q", "origin", "main");
+  assert.equal(gapJson(env, []).gaps.trend.opened, 1);
+  const shallow = path.join(env.root, "shallow");
+  git(env.root, "clone", "-q", "--depth", "1", `file://${path.join(env.root, "project.git")}`, shallow);
+  assert.equal(JSON.parse(lkOkIn(env, shallow, ["--json"])).gaps.trend, null);
+  const full = path.join(env.root, "full");
+  git(env.root, "clone", "-q", `file://${path.join(env.root, "project.git")}`, full);
+  assert.equal(JSON.parse(lkOkIn(env, full, ["--json"])).gaps.trend.opened, 1);
 });
 
 test("reports: team gets the severity table and blocking gaps with ids, client gets counts and sentences only", () => {

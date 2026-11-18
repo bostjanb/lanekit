@@ -7,7 +7,7 @@ import { run as claim } from "../src/commands/claim.mjs";
 import { run as allocateIds } from "../src/commands/id.mjs";
 import { run as newItem } from "../src/commands/new.mjs";
 import { createStore } from "../src/store.mjs";
-import { git, lk, lkOk, remoteLog, setup, storeDir } from "./helpers.mjs";
+import { atFixedTime, git, lk, lkOk, remoteLog, setup, storeDir } from "./helpers.mjs";
 
 function checkout(env, name) {
   const project = loadProject(env.proj, env.proj);
@@ -63,8 +63,10 @@ test("lk id race: allocated ranges never overlap across checkouts", () => {
 test("lk id race: a stale checkout in the same second still gets different ids", () => {
   const env = setup();
   const b = checkout(env, "b");
-  lkOk(env, ["id", "GAP"]);
-  const second = allocateIds({ ...b, values: {}, positionals: ["GAP"] });
+  const second = atFixedTime(() => {
+    lkOk(env, ["id", "GAP"]);
+    return allocateIds({ ...b, values: {}, positionals: ["GAP"] });
+  });
   assert.equal(second.text, "GAP-0002");
   assert.deepEqual(JSON.parse(git(env.remote, "show", "main:counters.json")), { DEMO: 0, GAP: 2 });
 });

@@ -123,3 +123,16 @@ export async function waitFor(check, what, ms = 20000) {
   }
   throw new Error(`timed out waiting for ${what}`);
 }
+
+export function atFixedTime(fn) {
+  const keep = [process.env.GIT_AUTHOR_DATE, process.env.GIT_COMMITTER_DATE];
+  process.env.GIT_AUTHOR_DATE = process.env.GIT_COMMITTER_DATE = "2026-01-01T00:00:00Z";
+  try {
+    return fn();
+  } finally {
+    for (const [i, name] of ["GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"].entries()) {
+      if (keep[i] === undefined) delete process.env[name];
+      else process.env[name] = keep[i];
+    }
+  }
+}

@@ -5,7 +5,7 @@ import test from "node:test";
 import { loadProject } from "../src/config.mjs";
 import { run as apply } from "../src/commands/plan-apply.mjs";
 import { createStore } from "../src/store.mjs";
-import { git, lk, lkOk, lkOkIn, setup, storeDir } from "./helpers.mjs";
+import { atFixedTime, git, lk, lkOk, lkOkIn, setup, storeDir } from "./helpers.mjs";
 
 const FENCE = "```";
 const BASE = `---
@@ -191,6 +191,9 @@ test("plan check warns about overlapping paths without a dependency, exit 0", ()
   const r = lk(env, ["plan", "check", "plan.md"]);
   assert.equal(r.status, 0, r.stdout);
   assert.ok(r.stdout.includes(`warning: plan.md:${lineOf(text, "task: report-page")}: tasks reader-csv and report-page have overlapping paths and no dependency between them, so they cannot run in parallel`));
+  const disjoint = BASE.replace("depends: [reader-csv]\n", "");
+  doc(env, disjoint);
+  assert.equal(lk(env, ["plan", "check", "plan.md"]).stdout.trim(), "ok: 3 entries, 0 warning(s)");
   const ordered = BASE.replace("paths: [src/report/]", "paths: [src/reader/parse.js]");
   doc(env, ordered);
   assert.equal(lk(env, ["plan", "check", "plan.md"]).stdout.trim(), "ok: 3 entries, 0 warning(s)");
