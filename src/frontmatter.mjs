@@ -38,6 +38,17 @@ function parseValue(raw, fail) {
   return s;
 }
 
+export function parseLine(raw) {
+  const m = LINE.exec(raw);
+  if (!m) throw new FrontmatterError(`expected "key: value", got "${raw}"`);
+  return [
+    m[1],
+    parseValue(m[2] ?? "", (reason) => {
+      throw new FrontmatterError(reason);
+    }),
+  ];
+}
+
 export function parseInlineList(text) {
   return list(text.trim(), (reason) => {
     throw new FrontmatterError(reason);
@@ -115,13 +126,15 @@ function scalar(value, inList) {
   return needsQuote ? `"${s.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"` : s;
 }
 
+export function formatLine(key, value) {
+  const text = Array.isArray(value)
+    ? `[${value.map((v) => scalar(v, true)).join(", ")}]`
+    : scalar(value, false);
+  return `${key}: ${text}`;
+}
+
 export function serialise(fm, body) {
   let out = "---\n";
-  for (const [key, value] of Object.entries(fm)) {
-    const text = Array.isArray(value)
-      ? `[${value.map((v) => scalar(v, true)).join(", ")}]`
-      : scalar(value, false);
-    out += `${key}: ${text}\n`;
-  }
+  for (const [key, value] of Object.entries(fm)) out += `${formatLine(key, value)}\n`;
   return `${out}---\n${body}`;
 }

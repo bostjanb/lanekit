@@ -41,3 +41,16 @@ export function brokenStacks(state) {
   }
   return problems;
 }
+
+export function gapClosures(state) {
+  if (!state.config.gaps) return [];
+  const out = [];
+  for (const r of state.records) {
+    if (r.fm.kind !== "task" || r.fm.state === "dropped") continue;
+    for (const gap of asList(r.fm.closes)) {
+      if (!state.gaps.has(gap)) out.push(`${r.stem} closes ${gap}, which does not exist`);
+      else if (r.fm.state === "landed" && state.gaps.get(gap) === "open") out.push(`${r.stem} is landed but closes ${gap}, which is still open`);
+    }
+  }
+  return out;
+}

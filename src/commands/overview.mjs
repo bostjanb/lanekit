@@ -1,6 +1,7 @@
 import { pausedNow, readControl } from "../control.mjs";
 import { eligibleTasks } from "../eligibility.mjs";
 import { gitTry } from "../git.mjs";
+import { gapSummary } from "../gaps.mjs";
 import { holders } from "../hygiene.mjs";
 import { readJournal, runFiles } from "../journal.mjs";
 import { bar, calloutText, comparePlans, fmt, forecastText, isLive, overall, percentText, planProgress, roughNote } from "../progress.mjs";
@@ -17,10 +18,25 @@ export const meta = {
 const SHOWN = 10;
 const NEEDS = 5;
 const NEXT = 3;
+const OTHERS = 5;
+const BLOCKING_SHOWN = 5;
 
 function slim(p) {
   const { phases, waiting, ...rest } = p;
   return { ...rest, waiting: waiting.map((w) => ({ who: w.who, count: w.count })), phases: phases.map(({ waiting: _w, ...x }) => x) };
+}
+
+function othersWaiting(state, user) {
+  const by = new Map();
+  for (const r of inbox({ state, values: {} }).json) {
+    if (r.waits_on === user) continue;
+    const who = r.waits_on ?? "unassigned";
+    const g = by.get(who) ?? { who, count: 0, blocks: 0 };
+    g.count += 1;
+    g.blocks += r.dependents;
+    by.set(who, g);
+  }
+  return [...by.values()].sort((a, b) => b.blocks - a.blocks || b.count - a.count || a.who.localeCompare(b.who)).slice(0, OTHERS);
 }
 
 export function dashboardModel(ctx, now = new Date()) {
@@ -60,6 +76,8 @@ export function dashboardModel(ctx, now = new Date()) {
     velocity: progress.velocity,
     inbox: { total: mail.json.length, items: mail.json.slice(0, SHOWN) },
     needsYou: mail.json.slice(0, NEEDS),
+    waitingOnOthers: othersWaiting(state, machine.user),
+    gaps: project.gaps ? gapSummary(project, now) : null,
     nextUp: next,
     user: machine.user,
   };
@@ -141,6 +159,27 @@ export function renderDashboard(m, { width = 100, color = false } = {}) {
   if (!m.needsYou.length) dimLine("nothing is waiting for you");
   columns(out, m.needsYou.map((q) => [q.title, `${q.id}${q.dependents ? `  blocks ${q.dependents}` : ""}`]), width, s);
 
+  const others = m.waitingOnOthers ?? [];
+  if (others.length) {
+    out.push("", s.dim("Waiting on others"));
+    for (const o of others) dimLine(`  ${o.who}  ${plural(o.count, "item")}, blocks ${o.blocks}`);
+  }
+
+  if (m.gaps) {
+    const g = m.gaps;
+    heading("Gaps");
+    if (!g.open) dimLine(g.unreadable ? `no readable open gaps; ${plural(g.unreadable, "file")} unreadable` : "no open gaps");
+    else {
+      const parts = [`${g.open} open: ${Object.entries(g.bySeverity).filter(([, n]) => n > 0).map(([sev, n]) => `${n} ${sev}`).join(", ")}`];
+      if (g.notReverified) parts.push(`${g.notReverified} not re-verified`);
+      if (g.unreadable) parts.push(`${g.unreadable} unreadable`);
+      if (g.trend) parts.push(`last ${g.trend.days} days: ${g.trend.opened} opened, ${g.trend.closed} closed`);
+      out.push(fit(parts.join("  ·  "), width));
+      for (const b of g.blocking.slice(0, BLOCKING_SHOWN)) out.push(fit(`  ${b.id}  ${b.sentence}`, width));
+      if (g.blocking.length > BLOCKING_SHOWN) dimLine(`  and ${g.blocking.length - BLOCKING_SHOWN} more blocking`);
+    }
+  }
+
   heading("Next up");
   if (!m.nextUp.length) dimLine("no eligible tasks");
   columns(out, m.nextUp.map((t) => [t.title, t.id]), width, s);
@@ -173,6 +212,8 @@ export function run(ctx) {
       overall: slim({ ...m.overall, phases: [] }),
       velocity: m.velocity,
       needsYou: m.needsYou,
+      waitingOnOthers: m.waitingOnOthers,
+      gaps: m.gaps,
       nextUp: m.nextUp,
     },
   };

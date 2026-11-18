@@ -8,7 +8,7 @@ import { createStore } from "../src/store.mjs";
 function resolveCommand(argv) {
   const [first, second] = argv;
   if (first === undefined || first.startsWith("-")) return ["overview", argv];
-  if (first === "store" || first === "lane") return [`${first}-${second}`, argv.slice(2)];
+  if (["store", "lane", "plan", "gap"].includes(first)) return [`${first}-${second}`, argv.slice(2)];
   return [first, argv.slice(1)];
 }
 

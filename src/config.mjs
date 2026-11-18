@@ -94,6 +94,34 @@ function parseRunner(file, v) {
   };
 }
 
+export const GAP_LIMIT_KEYS = ["gap", "safeToDoAnyway", "closedBy", "whatProvedIt", "detail"];
+const GAP_DEFAULT_SEVERITIES = ["blocking", "deferred", "watch"];
+
+function parseGaps(file, v) {
+  if (v === undefined) return null;
+  const g = plainObject(file, "gaps", v);
+  if (!nonEmptyString(g.dir) || !nonEmptyString(g.prefix)) throw new UsageError(`${file}: "gaps" needs "dir" and "prefix"`);
+  onlyKeys(file, "gaps", g, ["dir", "prefix", "severities", "blocking", "limits", "staleDays", "tags"]);
+  const severities = g.severities === undefined ? GAP_DEFAULT_SEVERITIES : stringList(file, "gaps.severities", g.severities);
+  if (severities.length === 0 || new Set(severities).size !== severities.length || severities.some((x) => !/^[a-z][a-z0-9-]*$/.test(x))) {
+    throw new UsageError(`${file}: "gaps.severities" must be a non-empty list of distinct lowercase names`);
+  }
+  const blocking = g.blocking === undefined ? severities.filter((x) => x === "blocking") : stringList(file, "gaps.blocking", g.blocking);
+  for (const b of blocking) if (!severities.includes(b)) throw new UsageError(`${file}: "gaps.blocking" names ${b}, which is not in "gaps.severities"`);
+  const limits = plainObject(file, "gaps.limits", g.limits);
+  onlyKeys(file, "gaps.limits", limits, GAP_LIMIT_KEYS);
+  for (const [name, n] of Object.entries(limits)) int(file, `gaps.limits.${name}`, n, 0, 1);
+  return {
+    dir: g.dir,
+    prefix: g.prefix,
+    severities,
+    blocking,
+    limits,
+    staleDays: int(file, "gaps.staleDays", g.staleDays, 60, 1),
+    tags: g.tags === undefined ? null : stringList(file, "gaps.tags", g.tags),
+  };
+}
+
 export const DEFAULT_PRIORITY = 100;
 
 function parseProjects(file, v) {
@@ -141,13 +169,7 @@ export function loadProject(projectDir, cwd) {
   if (json.store.branch !== undefined && !nonEmptyString(json.store.branch)) {
     throw new UsageError(`${file}: "store.branch" must be a non-empty string`);
   }
-  let gaps = null;
-  if (json.gaps !== undefined) {
-    if (!json.gaps || !nonEmptyString(json.gaps.dir) || !nonEmptyString(json.gaps.prefix)) {
-      throw new UsageError(`${file}: "gaps" needs "dir" and "prefix"`);
-    }
-    gaps = { dir: json.gaps.dir, prefix: json.gaps.prefix };
-  }
+  const gaps = parseGaps(file, json.gaps);
   if (json.integrationBranch !== undefined && !nonEmptyString(json.integrationBranch)) {
     throw new UsageError(`${file}: "integrationBranch" must be a non-empty string`);
   }

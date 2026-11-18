@@ -1,0 +1,326 @@
+import fs from "node:fs";
+import path from "node:path";
+import { GAP_LIMIT_KEYS } from "./config.mjs";
+import { UsageError } from "./errors.mjs";
+import { FrontmatterError, parse, serialise } from "./frontmatter.mjs";
+import { gitTry } from "./git.mjs";
+import { asList, gapIdPattern, overlaps } from "./items.mjs";
+
+export const SECTIONS = ["Gap", "Safe to do anyway", "Closed by", "What proved it", "Detail"];
+export const PLACEHOLDER = "TODO:";
+export const TREND_DAYS = 14;
+const LIMIT_KEY = Object.fromEntries(SECTIONS.map((name, i) => [name, GAP_LIMIT_KEYS[i]]));
+const KEYS = ["id", "sev", "surface", "verified", "closed"];
+const DAY = 86400000;
+const FRONT_KEY = /^([A-Za-z_][A-Za-z0-9_-]*):/;
+
+export function requireGaps(project) {
+  if (!project.gaps) {
+    throw new UsageError('this project has no gap register: add "gaps": { "dir": "docs/gaps", "prefix": "GAP" } to lanekit.json');
+  }
+  return project.gaps;
+}
+
+export const isTag = (t) => t.includes(":") && !t.includes("/");
+export const isGlob = (t) => t.includes("*");
+
+const isDate = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && Number.isFinite(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s;
+const flat = (s) => s.replace(/\s+/g, " ").trim();
+const chars = (s) => [...s].length;
+
+export function firstSentence(text) {
+  const clean = flat(text).replaceAll("**", "");
+  const m = /[.!?](?=\s|$)/.exec(clean);
+  return m ? clean.slice(0, m.index + 1) : clean;
+}
+
+function frontLines(lines) {
+  const at = {};
+  for (let i = 1; i < lines.length && lines[i] !== "---"; i++) {
+    const m = FRONT_KEY.exec(lines[i]);
+    if (m && !Object.hasOwn(at, m[1])) at[m[1]] = i + 1;
+  }
+  return at;
+}
+
+export function parseGap(text, rel) {
+  const { fm, body } = parse(text, rel);
+  const all = text.split("\n");
+  const rest = body.split("\n");
+  const offset = all.length - rest.length;
+  const issues = [];
+  const sections = {};
+  let current = null;
+  rest.forEach((raw, i) => {
+    const line = offset + i + 1;
+    const m = current?.name === "Detail" ? null : /^## (.*?)\s*$/.exec(raw);
+    if (m) {
+      const name = m[1];
+      const known = SECTIONS.includes(name);
+      if (!known) issues.push({ line, msg: `unknown section "## ${name}"` });
+      else if (sections[name]) issues.push({ line, msg: `section "${name}" appears twice` });
+      current = { name, line, lines: [] };
+      if (known && !sections[name]) sections[name] = current;
+      return;
+    }
+    if (current === null) {
+      if (raw.trim() !== "") issues.push({ line, msg: "text before the first ## section" });
+      return;
+    }
+    current.lines.push(raw);
+  });
+  for (const s of Object.values(sections)) {
+    s.text = s.name === "Detail" ? s.lines.join("\n").replace(/^\n+|\n+$/g, "") : flat(s.lines.join("\n"));
+  }
+  return { fm, sections, issues, keyLine: frontLines(all) };
+}
+
+function gapFrom(config, text, rel, stem, status) {
+  const gap = { id: stem, number: Number(/-(\d+)$/.exec(stem)?.[1] ?? 0), status, rel, issues: [] };
+  try {
+    Object.assign(gap, parseGap(text, rel));
+  } catch (e) {
+    if (!(e instanceof FrontmatterError)) throw e;
+    gap.unreadable = true;
+    const [, line, msg] = /^.*?:(\d+): (.*)$/s.exec(e.message) ?? [null, 1, e.message];
+    gap.issues.push({ line: Number(line), msg });
+    gap.fm = {};
+    gap.sections = {};
+    gap.keyLine = {};
+  }
+  gap.sev = typeof gap.fm.sev === "string" ? gap.fm.sev : null;
+  gap.surface = asList(gap.fm.surface);
+  gap.verified = typeof gap.fm.verified === "string" ? gap.fm.verified : null;
+  gap.sentence = firstSentence(gap.sections.Gap?.text ?? "");
+  gap.safe = gap.sections["Safe to do anyway"]?.text ?? "";
+  return gap;
+}
+
+function loadGap(config, file, status) {
+  const rel = path.relative(config.root, file).split(path.sep).join("/");
+  return { ...gapFrom(config, fs.readFileSync(file, "utf8"), rel, path.basename(file, ".md"), status), file };
+}
+
+export function gapsDir(config) {
+  return path.resolve(config.root, config.gaps.dir);
+}
+
+export function readRegister(config, { closed = true } = {}) {
+  const pattern = gapIdPattern(config.gaps.prefix);
+  const gaps = [];
+  const stray = [];
+  const parts = closed ? [["", "open"], ["closed", "closed"]] : [["", "open"]];
+  for (const [sub, status] of parts) {
+    const dir = path.join(gapsDir(config), sub);
+    let names = [];
+    try {
+      names = fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isFile() && d.name.endsWith(".md")).map((d) => d.name).sort();
+    } catch {}
+    for (const name of names) {
+      const file = path.join(dir, name);
+      if (pattern.test(name.slice(0, -3))) gaps.push(loadGap(config, file, status));
+      else if (name.toLowerCase() !== "readme.md") stray.push(path.relative(config.root, file).split(path.sep).join("/"));
+    }
+  }
+  return { gaps, stray };
+}
+
+export function findGap(config, id) {
+  if (!gapIdPattern(config.gaps.prefix).test(id)) throw new UsageError(`${id} is not a gap id (${config.gaps.prefix}-<number>)`);
+  for (const [sub, status] of [["", "open"], ["closed", "closed"]]) {
+    const file = path.join(gapsDir(config), sub, `${id}.md`);
+    if (fs.existsSync(file)) return loadGap(config, file, status);
+  }
+  throw new UsageError(`unknown gap ${id}`);
+}
+
+export function severityRank(config, sev) {
+  const i = config.gaps.severities.indexOf(sev);
+  return i < 0 ? config.gaps.severities.length : i;
+}
+
+export function sortGaps(config, gaps) {
+  return [...gaps].sort((a, b) => Number(a.status === "closed") - Number(b.status === "closed") || severityRank(config, a.sev) - severityRank(config, b.sev) || a.number - b.number || a.id.localeCompare(b.id));
+}
+
+export function isStale(config, gap, now = new Date()) {
+  return gap.status === "open" && isDate(gap.verified) && (now.getTime() - Date.parse(gap.verified)) / DAY > config.gaps.staleDays;
+}
+
+function globRe(glob) {
+  return new RegExp(`^${[...glob].map((c) => (c === "*" ? ".*" : c.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))).join("")}$`);
+}
+
+export function surfaceMatches(token, query) {
+  if (isTag(query)) return isTag(token) && token.startsWith(query);
+  if (isTag(token)) return false;
+  if (isGlob(token)) {
+    const literal = token.slice(0, token.indexOf("*"));
+    const dir = literal.slice(0, Math.max(0, literal.lastIndexOf("/")));
+    return globRe(token).test(query) || (dir !== "" && (dir === query || dir.startsWith(`${query}/`)));
+  }
+  return overlaps(token, query);
+}
+
+export function gapMatches(gap, queries) {
+  return queries.length === 0 || gap.surface.some((t) => queries.some((q) => surfaceMatches(t, q)));
+}
+
+export function queryPath(config, cwd, p) {
+  if (isTag(p)) return p;
+  const rel = path.relative(config.root, path.resolve(cwd, p));
+  if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) throw new UsageError(`${p} is outside the project`);
+  return rel.split(path.sep).join("/");
+}
+
+function validate(config, gap, now) {
+  const issues = [];
+  const err = (line, msg) => issues.push({ level: "error", line, msg });
+  const warn = (line, msg) => issues.push({ level: "warning", line, msg });
+  const { fm, sections, keyLine } = gap;
+  const at = (k) => keyLine[k] ?? 1;
+  const open = gap.status === "open";
+  const g = config.gaps;
+  for (const k of Object.keys(fm)) if (!KEYS.includes(k)) err(at(k), `unknown key ${k}`);
+  for (const [k, v] of Object.entries(fm)) if (k !== "surface" && Array.isArray(v)) err(at(k), `${k} must be a single value`);
+  if (!Object.hasOwn(fm, "id")) err(1, "missing key id");
+  else if (fm.id !== gap.id) err(at("id"), `id ${fm.id} does not match the file name ${gap.id}.md`);
+  const required = open ? ["sev", "surface", "verified"] : ["closed"];
+  for (const k of required) if (!Object.hasOwn(fm, k)) err(1, `missing key ${k}`);
+  if (open && Object.hasOwn(fm, "closed")) err(at("closed"), "an open gap has closed:; move the file to closed/");
+  if (open && sections["What proved it"]) err(sections["What proved it"].line, 'an open gap has a "What proved it" section; move the file to closed/');
+  if (Object.hasOwn(fm, "sev") && !Array.isArray(fm.sev) && !g.severities.includes(fm.sev)) {
+    err(at("sev"), `severity ${fm.sev} is not one of ${g.severities.join(", ")}`);
+  }
+  for (const k of ["verified", "closed"]) {
+    if (!Object.hasOwn(fm, k) || Array.isArray(fm[k])) continue;
+    if (!isDate(fm[k])) err(at(k), `${k} ${fm[k]} is not a YYYY-MM-DD date`);
+    else if (Date.parse(fm[k]) > now.getTime()) err(at(k), `${k} ${fm[k]} is in the future`);
+  }
+  if (Object.hasOwn(fm, "surface")) {
+    if (!Array.isArray(fm.surface)) err(at("surface"), "surface must be a list [a, b]");
+    else if (fm.surface.length === 0) err(at("surface"), "surface needs at least one path");
+    for (const t of Array.isArray(fm.surface) ? fm.surface : []) {
+      if (/\s/.test(t)) err(at("surface"), `surface token "${t}" contains a space; separate tokens with commas`);
+      else if (isTag(t)) {
+        if (g.tags && !g.tags.includes(t)) err(at("surface"), `unknown surface tag ${t}`);
+      } else if (open && !isGlob(t) && !fs.existsSync(path.resolve(config.root, t))) warn(at("surface"), `surface path ${t} does not exist`);
+    }
+  }
+  for (const name of open ? ["Gap", "Safe to do anyway", "Closed by"] : ["Gap"]) {
+    if (!sections[name]) err(1, `missing section ## ${name}`);
+  }
+  for (const s of Object.values(sections)) {
+    if (s.text === "") err(s.line, `empty section ## ${s.name}`);
+    else if (s.text.startsWith(PLACEHOLDER)) warn(s.line, `section ## ${s.name} still has the ${PLACEHOLDER} placeholder`);
+    const limit = g.limits[LIMIT_KEY[s.name]];
+    if (limit !== undefined && chars(s.text) > limit) err(s.line, `section ## ${s.name} is ${chars(s.text)} characters (limit ${limit})`);
+  }
+  if (isStale(config, gap, now)) {
+    warn(at("verified"), `not re-verified in ${Math.floor((now.getTime() - Date.parse(gap.verified)) / DAY)} days (limit ${g.staleDays})`);
+  }
+  return issues;
+}
+
+export function checkGapText(config, text, rel, id, now = new Date()) {
+  const gap = gapFrom(config, text, rel, id, "open");
+  return [...gap.issues.map((i) => ({ level: "error", ...i })), ...(gap.unreadable ? [] : validate(config, gap, now))];
+}
+
+export function checkRegister(config, now = new Date()) {
+  const { gaps, stray } = readRegister(config);
+  const issues = [];
+  for (const rel of stray) issues.push({ level: "error", file: rel, line: 1, msg: `not a ${config.gaps.prefix}-<number>.md gap file` });
+  const byNumber = new Map();
+  for (const gap of gaps) {
+    for (const i of gap.issues) issues.push({ level: "error", file: gap.rel, ...i });
+    if (!gap.unreadable) for (const i of validate(config, gap, now)) issues.push({ file: gap.rel, ...i });
+    byNumber.set(gap.number, [...(byNumber.get(gap.number) ?? []), gap]);
+  }
+  for (const same of byNumber.values()) {
+    if (same.length < 2) continue;
+    for (const gap of same.slice(1)) {
+      const first = same[0];
+      const both = gap.status !== first.status ? `${gap.id} is both open and closed` : `duplicate id ${gap.id}`;
+      issues.push({ level: "error", file: gap.rel, line: 1, msg: `${both} (also ${first.rel})` });
+    }
+  }
+  return {
+    open: gaps.filter((g) => g.status === "open").length,
+    closed: gaps.filter((g) => g.status === "closed").length,
+    issues,
+  };
+}
+
+export function trend(config, now = new Date()) {
+  const cwd = config.root;
+  if (gitTry(["rev-parse", "--is-shallow-repository"], { cwd }).stdout.trim() !== "false") return null;
+  const dir = path.posix.normalize(config.gaps.dir.split(path.sep).join("/")).replace(/^\.\/|\/+$/g, "");
+  const since = new Date(now.getTime() - TREND_DAYS * DAY).toISOString();
+  const r = gitTry(["log", `--since=${since}`, "--diff-filter=A", "--name-only", "--no-renames", "--format=", "--relative", "--", dir], { cwd });
+  if (r.code !== 0) return null;
+  const pattern = gapIdPattern(config.gaps.prefix);
+  const opened = new Set();
+  const closed = new Set();
+  for (const name of r.stdout.split("\n")) {
+    if (!name.startsWith(`${dir}/`) || !name.endsWith(".md")) continue;
+    const rest = name.slice(dir.length + 1);
+    if (rest.startsWith("closed/")) {
+      const stem = rest.slice(7, -3);
+      if (pattern.test(stem)) closed.add(stem);
+    } else if (pattern.test(rest.slice(0, -3))) opened.add(rest.slice(0, -3));
+  }
+  return { days: TREND_DAYS, opened: opened.size, closed: closed.size };
+}
+
+export function gapSummary(config, now = new Date()) {
+  const { gaps } = readRegister(config, { closed: false });
+  const readable = gaps.filter((g) => !g.unreadable);
+  const bySeverity = Object.fromEntries(config.gaps.severities.map((s) => [s, 0]));
+  for (const g of readable) bySeverity[g.sev] = (bySeverity[g.sev] ?? 0) + 1;
+  return {
+    open: readable.length,
+    bySeverity,
+    blocking: sortGaps(config, readable.filter((g) => config.gaps.blocking.includes(g.sev))).map((g) => ({ id: g.id, sentence: g.sentence, surface: g.surface })),
+    notReverified: readable.filter((g) => isStale(config, g, now)).length,
+    unreadable: gaps.length - readable.length,
+    trend: trend(config, now),
+  };
+}
+
+export function blockingCount(config) {
+  const { gaps } = readRegister(config, { closed: false });
+  return gaps.filter((g) => config.gaps.blocking.includes(g.sev)).length;
+}
+
+export function stillOpen(state, ids) {
+  return state.config.gaps ? ids.filter((id) => state.gaps.get(id) === "open") : [];
+}
+
+export function newGapText(fm, sections) {
+  return serialise(fm, sections.map(([name, text]) => `\n## ${name}\n\n${text}\n`).join(""));
+}
+
+export function closedText(text, date, note) {
+  const lines = text.split("\n");
+  lines.splice(lines.indexOf("---", 1), 0, `closed: ${date}`);
+  if (note !== undefined) {
+    const at = lines.findIndex((l, i) => i > 0 && /^## Detail\s*$/.test(l));
+    const block = ["## What proved it", "", note, ""];
+    if (at >= 0) lines.splice(at, 0, ...block);
+    else {
+      while (lines.length && lines.at(-1) === "") lines.pop();
+      lines.push("", ...block.slice(0, -1), "");
+    }
+  }
+  return lines.join("\n");
+}
+
+export function verifiedText(text, date) {
+  const lines = text.split("\n");
+  const end = lines.indexOf("---", 1);
+  const at = lines.findIndex((l, i) => i > 0 && i < end && /^verified:/.test(l));
+  if (at >= 0) lines[at] = `verified: ${date}`;
+  else lines.splice(end, 0, `verified: ${date}`);
+  return lines.join("\n");
+}

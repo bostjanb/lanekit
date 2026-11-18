@@ -28,6 +28,7 @@ export function run(ctx) {
       r.nothingPlanned ? "nothing planned" : `${String(r.percent).padStart(3)}%`,
       `${r.inFlight.count} in flight`,
       `${plural(r.waitingOnUser, "item")} waiting on you`,
+      ...(r.blockingGaps === null ? [] : [plural(r.blockingGaps, "blocking gap")]),
     ];
     lines.push(fit(`${head}${parts.join("  ")}`, width));
     lines.push(fit(`${" ".repeat([...head].length)}next: ${r.next ?? "nothing eligible"}`, width));

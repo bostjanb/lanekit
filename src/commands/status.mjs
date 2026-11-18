@@ -65,7 +65,7 @@ export function run(ctx) {
     .filter((p) => values.plan === undefined || p.stem === values.plan)
     .map((p) => groupOf(state, p, work.filter((r) => r.fm.plan === p.stem), progress.get(p.stem)));
   if (values.plan === undefined) {
-    const loose = work.filter((r) => !plans.some((p) => p.stem === r.fm.plan));
+    const loose = work.filter((r) => !plans.some((p) => p.stem === r.fm.plan) && !isResolved(state, r.stem));
     if (loose.length) groups.push(groupOf(state, null, loose));
   }
   const lines = [];

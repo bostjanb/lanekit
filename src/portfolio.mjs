@@ -1,5 +1,6 @@
 import { expandHome, loadProject } from "./config.mjs";
 import { eligibleTasks } from "./eligibility.mjs";
+import { blockingCount } from "./gaps.mjs";
 import { claimedTasks, machineClaims } from "./lanes.mjs";
 import { isLive, overall, planProgress } from "./progress.mjs";
 import { createStore } from "./store.mjs";
@@ -49,6 +50,7 @@ export function portfolioRows(machine, home, { offline = false, group, now = new
         inFlight: total.inFlight,
         total: total.total,
         waitingOnUser: mail.length,
+        blockingGaps: read.project.gaps ? blockingCount(read.project) : null,
         next: eligibleTasks(state)[0]?.fm.title ?? null,
       };
     });

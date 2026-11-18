@@ -30,7 +30,7 @@ const KEYS = {
   question: [...COMMON, "plan", "phase", "answered_at"],
   plan: [...COMMON, "phases", "exit", "priority"],
 };
-const ORDER = [
+export const ORDER = [
   "id",
   "kind",
   "title",
@@ -86,18 +86,29 @@ function listDir(dir) {
   }
 }
 
+export function gapIdPattern(prefix) {
+  return new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-\\d+$`);
+}
+
+export function orderedFm(values) {
+  const fm = {};
+  for (const k of ORDER) if (values[k] !== undefined) fm[k] = values[k];
+  return fm;
+}
+
 export function readGaps(config) {
   const map = new Map();
   const problems = [];
   if (!config.gaps) return { map, problems };
   const base = path.resolve(config.root, config.gaps.dir);
+  const pattern = gapIdPattern(config.gaps.prefix);
   for (const [sub, status] of [
     ["", "open"],
     ["closed", "closed"],
   ]) {
     const dir = path.join(base, sub);
     for (const name of listDir(dir)) {
-      if (name.startsWith(`${config.gaps.prefix}-`)) map.set(name.slice(0, -3), status);
+      if (pattern.test(name.slice(0, -3))) map.set(name.slice(0, -3), status);
     }
   }
   return { map, problems };
@@ -415,8 +426,7 @@ export function buildEntries(state, entries) {
       internal: e.internal === undefined ? undefined : String(e.internal),
       created,
     };
-    const fm = {};
-    for (const k of ORDER) if (values[k] !== undefined) fm[k] = values[k];
+    const fm = orderedFm(values);
     const dir = e.kind === "plan" ? "plans" : "items";
     const body = e.body ? `\n${e.body}\n` : "";
     return { file: `${dir}/${id}.md`, stem: id, dir, fm, body };

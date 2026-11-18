@@ -3,7 +3,7 @@ import { git, gitTry } from "../git.mjs";
 import { claimedTasks, machineClaims, refuseIfDirty, requireKey, requireLane } from "../lanes.mjs";
 import { takeLock } from "../lock.mjs";
 import { runCommands } from "../shell.mjs";
-import { markDone } from "./done.mjs";
+import { markDone, reminderLines } from "./done.mjs";
 import { down } from "./down.mjs";
 
 export const meta = {
@@ -48,11 +48,11 @@ export function landAndMark(ctx, cwd, target, id) {
     for (let round = 0; round < ROUNDS && !landed; round++) landed = landOnce(ctx, cwd, target);
     if (!landed) throw new Refused(`origin/${target} kept moving; gave up after ${ROUNDS} rounds`);
     const range = landed.old ? `${landed.old}..${landed.head}` : landed.head;
-    if (id) markDone(ctx.store, id, ctx.actor, { landed: true, commits: range });
+    const openGaps = id ? markDone(ctx.store, id, ctx.actor, { landed: true, commits: range }).openGaps : [];
     if (ctx.project.services.down.length && machineClaims(ctx.store.load({ strict: false }), ctx.machine).length === 0) {
       down(ctx);
     }
-    return { text: `landed ${range} on ${target}`, json: { range, target, id } };
+    return { text: [`landed ${range} on ${target}`, ...reminderLines(id, openGaps)].join("\n"), json: { range, target, id, openGaps } };
   } finally {
     release();
   }

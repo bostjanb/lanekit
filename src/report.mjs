@@ -1,4 +1,5 @@
 import { eligibleTasks } from "./eligibility.mjs";
+import { gapSummary } from "./gaps.mjs";
 import { holders, staleReviews } from "./hygiene.mjs";
 import { bar, calloutText, comparePlans, overall, planProgress, roughNote } from "./progress.mjs";
 import { ago } from "./term.mjs";
@@ -21,7 +22,7 @@ function forecastLine(f, client) {
 
 const slim = ({ done, inFlight, total, percent, nothingPlanned }) => ({ done, inFlight, total, percent, nothingPlanned });
 
-export function reportModel(state, { audience = "team", since, planKey, now = new Date() }) {
+export function reportModel(state, { audience = "team", since, planKey, now = new Date(), gaps = null }) {
   const client = audience === "client";
   const from = Date.parse(since);
   const tasks = state.records.filter((r) => r.fm.kind === "task");
@@ -62,6 +63,10 @@ export function reportModel(state, { audience = "team", since, planKey, now = ne
   for (const p of plans) kept.add(p.planKey);
   const total = overall(state, visible.filter((p) => kept.has(p.key)), now);
   const model = { audience, project: state.config.project ?? null, generated: now.toISOString().slice(0, 10), since, overall: slim(total), overallForecast: forecastLine(total.forecast, client), rough: roughNote(total), plans, sentence: SENTENCE };
+  if (gaps) {
+    const blocking = gaps.blocking.map((b) => (client ? { sentence: b.sentence } : { id: b.id, sentence: b.sentence, surface: b.surface }));
+    model.gaps = { open: gaps.open, bySeverity: gaps.bySeverity, blocking, ...(client ? {} : { notReverified: gaps.notReverified, trend: gaps.trend }) };
+  }
   if (!client) {
     model.stale = holders(state, now).filter((h) => h.stale).map((h) => `${h.id} (${h.actor}, ${ago(h.ageMs)})`);
     model.staleReviews = staleReviews(state, now).map((h) => `${h.id} (${h.actor}, ${ago(h.ageMs)})`);
@@ -71,6 +76,15 @@ export function reportModel(state, { audience = "team", since, planKey, now = ne
     delete p.planKey;
   }
   return model;
+}
+
+const gapLine = (b) => (b.id ? `${b.id}: ${b.sentence} (${b.surface.join(", ")})` : b.sentence);
+
+function gapFacts(g) {
+  const facts = [];
+  if (g.notReverified) facts.push(`${g.notReverified} not re-verified`);
+  if (g.trend) facts.push(`${g.trend.opened} opened and ${g.trend.closed} closed in the last ${g.trend.days} days`);
+  return facts.join("; ");
 }
 
 const pct = (g) => (g.nothingPlanned ? "nothing planned" : `${g.percent}%`);
@@ -94,6 +108,16 @@ export function renderMarkdown(m, project) {
       out.push("", "**Waiting on**", "");
       for (const w of p.waiting) for (const i of w.items) out.push(client ? `- Waiting on ${w.who}: ${i.title}` : `- ${w.who}: ${line(i)}`);
     }
+  }
+  if (m.gaps) {
+    const g = m.gaps;
+    out.push("", "## Gaps", "");
+    if (client) out.push(`${g.open} open: ${Object.entries(g.bySeverity).filter(([, n]) => n > 0).map(([sev, n]) => `${n} ${sev}`).join(", ") || "none"}.`);
+    else {
+      out.push("| Severity | Open |", "| --- | --- |", ...Object.entries(g.bySeverity).map(([sev, n]) => `| ${sev} | ${n} |`));
+      if (gapFacts(g)) out.push("", `${gapFacts(g)}.`);
+    }
+    if (g.blocking.length) out.push("", "**Blocking**", "", ...g.blocking.map((b) => `- ${gapLine(b)}`));
   }
   if (!client && (m.stale.length || m.staleReviews.length)) {
     out.push("", "## Needs attention", "");
@@ -131,11 +155,14 @@ export function renderHtml(m, project) {
       return `<section><h2>${esc(p.title)}${p.key ? ` <span class="meta">${esc(p.key)}</span>` : ""}</h2>${p.summary ? `<p>${esc(p.summary)}</p>` : ""}${cssBar(p.group)}<p><span class="pct">${esc(pct(p.group))}</span> <span class="meta">${esc(counts(p.group))}. Forecast: ${esc(p.forecast)}</span></p>${list(`Delivered since ${m.since}`, p.delivered)}${list("In progress", p.inProgress)}${list("Next", p.next)}${list("Waiting on", waiting, (x) => x)}</section>`;
     })
     .join("");
+  const gaps = m.gaps
+    ? `<section><h2>Gaps</h2><p>${esc(client ? `${m.gaps.open} open: ${Object.entries(m.gaps.bySeverity).filter(([, n]) => n > 0).map(([sev, n]) => `${n} ${sev}`).join(", ") || "none"}.` : Object.entries(m.gaps.bySeverity).map(([sev, n]) => `${n} ${sev}`).join(", ") + (gapFacts(m.gaps) ? `. ${gapFacts(m.gaps)}` : "") + ".")}</p>${list("Blocking", m.gaps.blocking, gapLine)}</section>`
+    : "";
   const attention = !client && (m.stale.length || m.staleReviews.length) ? `<section><h2>Needs attention</h2><ul>${[...m.stale.map((s) => `Claim older than 24h: ${s}`), ...m.staleReviews.map((s) => `Review older than 48h: ${s}`)].map((s) => `<li>${esc(s)}</li>`).join("")}</ul></section>` : "";
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(project)} progress report</title><style>${STYLE}</style></head>
 <body><main><header><h1>${esc(project)}</h1><p class="meta">Progress report generated ${esc(m.generated)}. Changes since ${esc(m.since)}.</p></header>
 <section><h2>Overall</h2>${cssBar(m.overall)}<p><span class="pct">${esc(pct(m.overall))}</span> <span class="meta">${esc(counts(m.overall))}. Forecast: ${esc(m.overallForecast)}</span></p>${m.rough ? `<p class="note">${esc(m.rough)}</p>` : ""}</section>
-${sections}${attention}<footer>${esc(m.sentence)}</footer></main></body></html>
+${sections}${gaps}${attention}<footer>${esc(m.sentence)}</footer></main></body></html>
 `;
 }
