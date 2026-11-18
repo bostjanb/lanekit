@@ -63,12 +63,31 @@ export function createStore(project, home) {
     }
   }
 
-  function write(fn, { init = false } = {}) {
+  let staged = [];
+
+  // Writes that ride along with the next write() instead of a commit of their own. Each
+  // function gets the state the write sees and returns more { file: text } writes.
+  function stage(more) {
+    staged.push(more);
+  }
+
+  function write(fn, opts = {}) {
+    try {
+      return attemptWrite(fn, opts);
+    } finally {
+      staged = [];
+    }
+  }
+
+  function attemptWrite(fn, { init = false } = {}) {
     ensure();
     for (let i = 0; i <= MAX_RETRIES; i++) {
       const state = init ? null : requireClean(loadState(dir, project));
       const out = fn(state);
-      for (const [file, text] of Object.entries(out.writes)) {
+      const writes = {};
+      for (const more of staged) Object.assign(writes, more(state));
+      Object.assign(writes, out.writes);
+      for (const [file, text] of Object.entries(writes)) {
         const target = path.join(dir, file);
         if (text === null) fs.rmSync(target, { force: true });
         else {
@@ -95,5 +114,5 @@ export function createStore(project, home) {
     return strict ? requireClean(state) : state;
   }
 
-  return { dir, ensure, requireCheckout, sync, write, load };
+  return { dir, ensure, requireCheckout, sync, write, stage, load };
 }

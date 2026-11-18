@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { stageActivity } from "../activity.mjs";
 import { Refused, UsageError } from "../errors.mjs";
 import { git, gitTry } from "../git.mjs";
 import { claimedTasks, machineClaims, refuseIfDirty, requireKey, requireLane } from "../lanes.mjs";
@@ -14,7 +15,7 @@ export const meta = {
   options: { stacked: { type: "boolean" }, tier: { type: "string" } },
 };
 
-export function startLane(ctx, id, { stacked = false, tier = undefined } = {}) {
+export function startLane(ctx, id, { stacked = false, tier = undefined, heartbeatSec = null } = {}) {
   const { lane } = ctx;
   const target = requireKey(ctx.project.landBranch, "landBranch");
   const cwd = lane.path;
@@ -36,6 +37,7 @@ export function startLane(ctx, id, { stacked = false, tier = undefined } = {}) {
   if (gitTry(["rev-parse", "--verify", "-q", from], { cwd }).code !== 0) throw new Refused(`${from} does not exist`);
   if (ctx.project.services.up.length) up(ctx);
   git(["checkout", "--quiet", "-B", branch, from], { cwd });
+  stageActivity(ctx.store, ctx.actor, `building ${rec.stem}`, { heartbeatSec });
   return claimTask(ctx.store, rec.stem, ctx.actor, lane.kind ?? "dev", stacked, tier);
 }
 

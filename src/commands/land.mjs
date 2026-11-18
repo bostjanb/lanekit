@@ -1,3 +1,4 @@
+import { activityOf, setActivity, stageActivity } from "../activity.mjs";
 import { Refused, UsageError } from "../errors.mjs";
 import { git, gitTry } from "../git.mjs";
 import { claimedTasks, machineClaims, refuseIfDirty, requireKey, requireLane } from "../lanes.mjs";
@@ -22,7 +23,7 @@ function originSha(cwd, target) {
   return r.code === 0 ? r.stdout.trim() : null;
 }
 
-function landOnce(ctx, cwd, target) {
+function landOnce(ctx, cwd, target, what) {
   git(["fetch", "--quiet", "origin"], { cwd });
   const old = originSha(cwd, target);
   if (old !== null) {
@@ -35,7 +36,9 @@ function landOnce(ctx, cwd, target) {
   }
   const head = git(["rev-parse", "HEAD"], { cwd }).trim();
   if (head === old) throw new Refused("nothing to land");
+  setActivity(ctx.store, ctx.actor, `gate${what}`);
   runCommands(ctx.project.gate, cwd, ctx.lane.name, target, heavyOf(ctx));
+  setActivity(ctx.store, ctx.actor, `landing${what}`);
   const pushed = gitTry(["push", "origin", `HEAD:refs/heads/${target}`], { cwd });
   if (pushed.code === 0) return { old, head };
   git(["fetch", "--quiet", "origin"], { cwd });
@@ -45,11 +48,21 @@ function landOnce(ctx, cwd, target) {
 
 export function landAndMark(ctx, cwd, target, id) {
   const release = takeLock(ctx.home, "land.lock", "landing");
+  const before = activityOf(ctx.store.dir, ctx.actor) ?? "idle";
   try {
     let landed = null;
-    for (let round = 0; round < ROUNDS && !landed; round++) landed = landOnce(ctx, cwd, target);
-    if (!landed) throw new Refused(`origin/${target} kept moving; gave up after ${ROUNDS} rounds`);
+    try {
+      for (let round = 0; round < ROUNDS && !landed; round++) landed = landOnce(ctx, cwd, target, id ? ` ${id}` : "");
+      if (!landed) throw new Refused(`origin/${target} kept moving; gave up after ${ROUNDS} rounds`);
+    } catch (e) {
+      try {
+        setActivity(ctx.store, ctx.actor, before);
+      } catch {}
+      throw e;
+    }
     const range = landed.old ? `${landed.old}..${landed.head}` : landed.head;
+    if (id) stageActivity(ctx.store, ctx.actor, "idle");
+    else setActivity(ctx.store, ctx.actor, before);
     const openGaps = id ? markDone(ctx.store, id, ctx.actor, { landed: true, commits: range, force: ctx.values.force, user: ctx.machine.user }).openGaps : [];
     if (ctx.project.services.down.length && machineClaims(ctx.store.load({ strict: false }), ctx.machine).length === 0) {
       down(ctx);

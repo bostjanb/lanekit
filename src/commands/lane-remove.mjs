@@ -1,3 +1,4 @@
+import { removeActivity } from "../activity.mjs";
 import { laneActor, saveLanes } from "../config.mjs";
 import { Refused, UsageError } from "../errors.mjs";
 import { claimedTasks } from "../lanes.mjs";
@@ -19,5 +20,11 @@ export function run(ctx) {
   const task = claimedTasks(ctx.state, (by) => by === actor)[0];
   if (task) throw new Refused(`lane ${name} has ${task.stem} claimed; land or release it first`);
   saveLanes(ctx.machine.lanes.filter((l) => l !== lane));
-  return { text: `removed lane ${name}; the directory is untouched`, json: { name } };
+  let warning = null;
+  try {
+    removeActivity(ctx.store, ctx.machine.machine, name);
+  } catch (e) {
+    warning = `could not delete the lane's activity record: ${e.message.split("\n")[0]}`;
+  }
+  return { text: `removed lane ${name}; the directory is untouched${warning ? `\nwarning: ${warning}` : ""}`, json: { name, ...(warning ? { warning } : {}) } };
 }

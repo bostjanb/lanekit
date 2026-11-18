@@ -50,10 +50,11 @@ items/DEMO-0001.md     tasks and questions
 plans/<key>.md         plans (key is a lowercase slug)
 counters.json          {"DEMO": 12, "GAP": 40}: last allocated number per prefix
 control/<machine>.json runner pause state (see 8.7)
+activity/<machine>/<lane>.json  what a lane is doing, with a heartbeat (see 8.10)
 archive/               anything; ignored by lanekit
 ```
 
-`check` ignores `control/` and `archive/`.
+`check` ignores `control/`, `activity/` and `archive/`.
 
 The checkout of a store is `$LANEKIT_HOME/stores/<project>`. `LANEKIT_HOME` defaults to
 `~/.local/share/lanekit`. lanekit clones the store on first use. `lk store init` creates
@@ -481,6 +482,7 @@ Machine file `runner` block (all keys optional; unknown keys are errors):
 | `idleSleepSec` | 300 | number >= 0 |
 | `limitSleepSec` | 1800 | number >= 0 |
 | `heavy` | `[]` | list of command prefixes that run under the machine-wide lock `heavy` (13.5) |
+| `heartbeatSec` | 300 | integer >= 60; the heartbeat interval of the lane's activity record (8.10) |
 
 `lk run` needs a `run` block, a land branch and a `server` lane. Gate commands run as `<wrap>
 sh -c <command>`, with `{lane}` and `{base}` expanded first.
@@ -621,6 +623,35 @@ Idempotence: killing the runner at any point and running a tick again never clai
 item, never loses commits, never pushes to the integration branch, and ends in the same
 final state as an uninterrupted run.
 
+### 8.10 Activity and heartbeat
+
+The store holds one record per lane, `activity/<machine>/<lane>.json`, so every machine sees
+what every lane is doing: `{ "activity": "<short text>", "since": "<ISO>", "heartbeat":
+"<ISO>", "heartbeatSec": <n> | null }`. `activity` is free text set by the commands
+themselves; `since` is when it last changed; `heartbeat` is when it was last written;
+`heartbeatSec` is the interval the writer promises to keep, `null` for a command run by hand
+(no heartbeat follows).
+
+| Writer | Activity |
+| --- | --- |
+| `lk start`, `lk claim` inside a lane for itself | `building <id>`, in the claim commit |
+| `lk precheck` | `precheck <id>` (or `precheck`) while it runs; afterwards the earlier activity again, in the commit that records the pass |
+| `lk land`, `lk accept` | `gate <id>` while the gate runs, then `landing <id>`; `idle` in the commit that marks the task landed. On a failure the earlier activity is put back |
+| `lk done` of the lane's own claimed task | `idle`, in the done commit |
+| the runner (8.3) | `building <id>`, `review of <id>`, `gate <id>`, `precheck <id>` at each phase; `idle`, `paused: <reason>` or `waiting for resources: <what>` at the start of a tick; `idle` in the publish or block commit |
+| `lk lane remove` | deletes the record |
+
+Each write is a store commit, so a record rides on a commit the command makes anyway
+wherever there is one. A standalone write is skipped when the activity is unchanged and the
+last heartbeat is younger than `heartbeatSec` (for a record by hand: always skipped when
+unchanged). While a tick works, a timer rewrites the record every `runner.heartbeatSec`
+seconds, so a long agent run or gate keeps its heartbeat. A failed activity write is logged
+and never stops the tick. No record holds a progress percentage.
+
+Readers (9.4, 9.6) ignore records of this machine's lanes that are no longer registered.
+A heartbeat older than three times `heartbeatSec` reads `no heartbeat since <UTC time>`
+instead of the activity's duration.
+
 ## 9. Progress and forecast, dashboard, reports
 
 ### 9.1 Weight
@@ -683,7 +714,8 @@ fits the terminal width and truncates titles with `…`. Sections:
   configured and the runner has no model for it, `not startable by the runner: no model
   for tier <t>` (8.1);
 - **Lanes and hosts** (last): per machine, then per actor `<machine>:<lane>`, computed from
-  `claimed_by`, `claimed_at`, `review_at` and `landed_at`; see 9.6.
+  `claimed_by`, `claimed_at`, `review_at` and `landed_at` and the lane activity records
+  (8.10); see 9.6.
 
 JSON output keeps the keys `project`, `paused`, `landAhead`, `runs`, `lane`, `plans`,
 `inbox` and adds `working`, `overall`, `velocity`, `needsYou`, `waitingOnOthers`
@@ -722,7 +754,11 @@ A footer states how the forecast is computed.
 For each actor (a `claimed_by` value; the machine is the part before the first `:`) and, summed,
 for each machine:
 
-- the current item and its age since `claimed_at`, or `idle since <UTC date time>` when the
+- when the lane has an activity record (8.10): `<activity> for <time since since>`, then
+  `, heartbeat <age> ago` for a record with a `heartbeatSec`, or `, no heartbeat since <UTC
+  date time>` when the heartbeat is older than three intervals. A claimed item that the
+  activity does not name is shown before it. A lane with a record and no tasks gets a row;
+- otherwise the current item and its age since `claimed_at`, or `idle since <UTC date time>` when the
   actor holds no `claimed` task (the time of its latest `review_at` or `landed_at`; plain
   `idle` when it has none; a task in `review` is not a claim);
 - the tasks landed in the last 7 and 14 days (`landed_at`);
@@ -735,7 +771,8 @@ of its own is `n/a`. A machine's figures pool the tasks of its lanes. The dashbo
 the section last; the team report has a table `Machine or lane | Now | History` in Markdown
 and a list in HTML; JSON holds `lanesAndHosts: { machines: [{ machine, working, history,
 landed7, landed14, claimToReview, claimToLanded, share, actors: [...] }] }`, durations in
-milliseconds. The client report has none. No per-task progress percentage is shown anywhere.
+milliseconds; each actor adds `activity`: `null` or `{ text, since, heartbeat, heartbeatSec,
+ageMs, heartbeatAgeMs, stale }`. The client report has none. No per-task progress percentage is shown anywhere.
 
 ## 10. Portfolio and priority
 

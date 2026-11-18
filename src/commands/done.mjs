@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { stageActivity } from "../activity.mjs";
 import { Refused, UsageError } from "../errors.mjs";
 import { stillOpen } from "../gaps.mjs";
 import { gitTry } from "../git.mjs";
@@ -107,6 +108,7 @@ export function run(ctx) {
   const { values } = ctx;
   const resultDoc = values["result-file"] === undefined ? undefined : readResultFile(values["result-file"]);
   const head = gitTry(["rev-parse", "HEAD"], { cwd: ctx.lane?.path ?? ctx.project.root });
+  if (ctx.lane) stageActivity(ctx.store, ctx.actor, "idle", {}, (state) => state.byId.get(id)?.fm.claimed_by === ctx.actor && state.byId.get(id)?.fm.state === "claimed");
   const { to, openGaps, questions, red, warnings } = markDone(ctx.store, id, ctx.actor, { ...values, resultDoc, user: ctx.machine.user, head: head.code === 0 ? head.stdout.trim() : null });
   const lines = [`${id} -> ${to}`, ...questions.map((q) => `question ${q} created`), ...reminderLines(id, openGaps), ...warnings.map((w) => `warning: ${w}`)];
   if (red.length) lines.push(`result is red: ${red.map((c) => `${c.name} ${c.passed}/${c.total}`).join(", ")}; landing needs --force`);

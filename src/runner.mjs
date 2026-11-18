@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { setActivity, stageActivity } from "./activity.mjs";
 import { agentAdapter, DEFAULT_AGENT } from "./agents/index.mjs";
 import { blockTask } from "./commands/block.mjs";
 import { down } from "./commands/down.mjs";
@@ -97,6 +98,7 @@ function park(t, j) {
 
 function blockAndPark(t, j, question) {
   const note = hasWork(t) ? `\n\nWork is parked at ${wipRef(t, j.id)}.` : "";
+  t.stage("idle");
   blockTask(t.ctx.store, j.id, `${question}${note}`, "user");
   park(t, j);
   return "done";
@@ -182,6 +184,7 @@ async function runAgent(t, j, { model, prompt }) {
 
 function pauseForLimit(t, res) {
   const until = res.retryAt ?? new Date(Date.now() + t.ctx.machine.runner.limitSleepSec * 1000).toISOString();
+  t.stage("paused: limit");
   writeControl(t.ctx.store, t.ctx.machine.machine, { pausedUntil: until, reason: "limit" }, `pause(${t.ctx.machine.machine}): limit`);
   t.log(`usage limit, paused until ${until}`);
   return "stop";
@@ -295,6 +298,7 @@ async function execLine(t, line, merge = false) {
 }
 
 async function precheck(t, j) {
+  if (t.ctx.project.precheck.length) t.activity(`precheck ${j.id}`);
   for (const command of t.ctx.project.precheck) {
     const line = expandCommand(command, t.ctx.lane.name, t.target);
     const r = await execLine(t, line, true);
@@ -311,6 +315,7 @@ async function precheck(t, j) {
     save(t, j);
     return "next";
   }
+  if (t.ctx.project.precheck.length) t.stage(`gate ${j.id}`);
   if (t.ctx.project.precheck.length) recordPrecheck(t.ctx.store, j.id, lanGit(t, ["rev-parse", "HEAD"]).trim());
   return null;
 }
@@ -352,6 +357,7 @@ async function publish(t, j) {
   const fork = lanGit(t, ["merge-base", "HEAD", `origin/${t.target}`]).trim();
   const pushed = lanTry(t, ["push", "--force", "origin", `HEAD:refs/heads/review/${j.id}`]);
   if (pushed.code !== 0) throw new Refused(`push of review/${j.id} failed: ${pushed.stderr.trim()}`);
+  t.stage("idle");
   const result = [
     `lane=${lane.name}`,
     `model=${j.models.join("+")}`,
@@ -369,6 +375,7 @@ async function publish(t, j) {
 }
 
 const PHASES = { implement, review, gate, publish };
+const DOING = { implement: (id) => `building ${id}`, review: (id) => `review of ${id}`, gate: (id) => `gate ${id}` };
 
 function newJournal(t, rec) {
   const target = `origin/${t.target}`;
@@ -410,11 +417,13 @@ async function locked(t) {
   if (pausedNow(control)) {
     const until = control.pausedUntil;
     t.log(`paused ${until ? `until ${until}` : "until resumed"}: ${control.reason}`);
+    t.activity(`paused: ${control.reason}`);
     return { status: "paused", until, note: control.reason };
   }
   const short = shortOf(machine.runner, lane.path);
   if (short) {
     t.log(`resources short: ${short}`);
+    t.activity(`waiting for resources: ${short}`);
     return { status: "resources", note: short };
   }
   healLane(t);
@@ -455,12 +464,14 @@ async function locked(t) {
         if (project.services.down.length && readActive(home) === project.project && machineClaims(state, machine).length === 0) {
           down(ctx);
         }
+        t.activity("idle");
         return { status: "idle" };
       }
       const decision = startDecision(ctx, state, (other, r) => resolveModel(other, r).model !== null);
       if (decision.action === "wait") {
         const note = `${decision.active} task(s) already claimed on this machine across projects (maxActiveLanes ${decision.cap})`;
         t.log(`waiting: ${note}`);
+        t.activity("idle");
         return { status: "idle", note };
       }
       if (decision.action === "yield") {
@@ -468,7 +479,7 @@ async function locked(t) {
         return { status: "yielded", note: `yielding to ${decision.to}` };
       }
       try {
-        startLane({ ...ctx, state }, next.stem);
+        startLane({ ...ctx, state }, next.stem, { heartbeatSec: t.heartbeatSec });
       } catch (e) {
         if (!(e instanceof Refused)) throw e;
         t.log(`cannot take ${next.stem}: ${e.message}`);
@@ -490,6 +501,7 @@ async function locked(t) {
     checkpoint();
     const phase = PHASES[journal.phase];
     if (!phase) throw new Refused(`journal has an unknown phase ${journal.phase}`);
+    if (DOING[journal.phase]) t.activity(DOING[journal.phase](journal.id));
     const out = await phase(t, journal);
     if (out === "done") return { status: "finished", id: journal.id };
     if (out === "stop") return { status: "stopped", id: journal.id, note: journal.lastError ?? "limit" };
@@ -508,6 +520,25 @@ export async function tick(ctx) {
     target: project.landBranch,
     wrap: machine.runner.wrap === "" ? [] : machine.runner.wrap.split(/\s+/),
     log: (message) => appendLog(files.log, `${new Date().toISOString()} ${message}`),
+    heartbeatSec: machine.runner.heartbeatSec,
+    doing: null,
+  };
+  // The lane's activity record in the store (SPEC 8.10): written when it changes and, while
+  // the tick works, at most once per heartbeat interval. A failed write is logged, never fatal.
+  const record = (fn) => {
+    try {
+      fn();
+    } catch (e) {
+      t.log(`activity write failed: ${e.message.split("\n")[0]}`);
+    }
+  };
+  t.activity = (text) => {
+    t.doing = text;
+    record(() => setActivity(ctx.store, ctx.actor, text, { heartbeatSec: t.heartbeatSec }));
+  };
+  t.stage = (text) => {
+    t.doing = text;
+    stageActivity(ctx.store, ctx.actor, text, { heartbeatSec: t.heartbeatSec });
   };
   let release;
   try {
@@ -516,9 +547,12 @@ export async function tick(ctx) {
     if (e instanceof Refused) return { status: "locked", note: e.message };
     throw e;
   }
+  const beat = setInterval(() => t.doing && record(() => setActivity(ctx.store, ctx.actor, t.doing, { heartbeatSec: t.heartbeatSec })), t.heartbeatSec * 1000);
+  beat.unref();
   try {
     return await locked(t);
   } finally {
+    clearInterval(beat);
     release();
   }
 }

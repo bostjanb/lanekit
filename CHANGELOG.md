@@ -78,6 +78,15 @@ and command behaviour may change between minor versions.
   the rules reject; `lk gap close` needs `--note` when `What proved it` is required. See
   SPEC 12.1 and 12.3.
 
+- Lane activity in the store: `activity/<machine>/<lane>.json` holds what a lane is doing
+  (`building <id>`, `precheck <id>`, `gate <id>`, `landing <id>`, `review of <id>`, `idle`,
+  `paused: <reason>`), since when, and a heartbeat. Written by `lk start`, `lk claim`, `lk
+  precheck`, `lk land`, `lk accept`, `lk done` and the runner, batched into commits they make
+  anyway; deleted by `lk lane remove`. Machine file key `runner.heartbeatSec` (default 300,
+  at least 60). The dashboard's and team report's Lanes and hosts show it, and `no heartbeat
+  since <time>` past three intervals. JSON: each `lanesAndHosts` actor adds `activity`. See
+  SPEC 8.10.
+
 ### Fixed
 
 - `lk plan apply` no longer loses the allocated ids when writing the document fails: the

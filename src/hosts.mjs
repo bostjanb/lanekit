@@ -1,3 +1,4 @@
+import { heartbeatStale } from "./activity.mjs";
 import { weightOf } from "./progress.mjs";
 
 const DAY = 86400000;
@@ -38,7 +39,15 @@ function stats(state, tasks, now, totalWeight) {
   };
 }
 
-export function lanesAndHosts(state, now = new Date()) {
+function activityRow(a, now) {
+  if (!a) return null;
+  const age = (iso) => (iso === null ? null : Math.max(0, now.getTime() - Date.parse(iso)));
+  return { text: a.activity, since: a.since, heartbeat: a.heartbeat, heartbeatSec: a.heartbeatSec, ageMs: age(a.since), heartbeatAgeMs: age(a.heartbeat), stale: heartbeatStale(a, now) };
+}
+
+// `activities` are the lane activity records of the store (SPEC 8.10); a lane with a record
+// and no task yet still gets a row.
+export function lanesAndHosts(state, now = new Date(), activities = []) {
   const tasks = state.records.filter((r) => r.fm.kind === "task" && r.fm.claimed_by);
   const t = now.getTime();
   const totalWeight = state.records
@@ -46,6 +55,8 @@ export function lanesAndHosts(state, now = new Date()) {
     .reduce((w, r) => w + weightOf(state, r), 0);
   const byActor = new Map();
   for (const r of tasks) byActor.set(r.fm.claimed_by, [...(byActor.get(r.fm.claimed_by) ?? []), r]);
+  const doing = new Map(activities.map((a) => [`${a.machine}:${a.lane}`, a]));
+  for (const actor of doing.keys()) if (!byActor.has(actor)) byActor.set(actor, []);
   const machines = new Map();
   for (const [actor, mine] of [...byActor].sort((a, b) => a[0].localeCompare(b[0]))) {
     const [machine, ...lane] = actor.split(":");
@@ -58,6 +69,7 @@ export function lanesAndHosts(state, now = new Date()) {
       lane: lane.length ? lane.join(":") : null,
       current: current ? { id: current.stem, title: current.fm.title, ageMs: claimedAt === null ? null : Math.max(0, t - claimedAt) } : null,
       idleSince: !current && stamps.length ? new Date(Math.max(...stamps)).toISOString() : null,
+      activity: activityRow(doing.get(actor), now),
       ...stats(state, mine, now, totalWeight),
     };
     const m = machines.get(machine) ?? { machine, tasks: [], actors: [] };
@@ -73,7 +85,18 @@ export function lanesAndHosts(state, now = new Date()) {
 export function hostsLines(model, { ago, fmtShare = (s) => `${Math.round(s * 100)}%` }) {
   const dur = (v) => (v === null ? "n/a" : ago(v));
   const stat = (x) => (x.history ? `7d ${x.landed7}  14d ${x.landed14}  claim to review ${dur(x.claimToReview)}  claim to landed ${dur(x.claimToLanded)}  share ${x.share === null ? "n/a" : fmtShare(x.share)}` : "no history yet");
-  const now = (a) => (a.current ? `${a.current.id}${a.current.ageMs === null ? "" : ` ${ago(a.current.ageMs)}`}` : a.idleSince ? `idle since ${a.idleSince.slice(0, 16).replace("T", " ")}` : "idle");
+  const claim = (a) => (a.current ? `${a.current.id}${a.current.ageMs === null ? "" : ` ${ago(a.current.ageMs)}`}` : a.idleSince ? `idle since ${a.idleSince.slice(0, 16).replace("T", " ")}` : "idle");
+  const at = (iso) => iso.slice(0, 16).replace("T", " ");
+  const doing = (x) => {
+    const since = x.ageMs === null ? "" : ` for ${ago(x.ageMs)}`;
+    if (x.stale) return `${x.text}${since}, no heartbeat since ${at(x.heartbeat)}`;
+    return x.heartbeatSec === null || x.heartbeatAgeMs === null ? `${x.text}${since}` : `${x.text}${since}, heartbeat ${ago(x.heartbeatAgeMs)} ago`;
+  };
+  const now = (a) => {
+    if (!a.activity) return claim(a);
+    const text = doing(a.activity);
+    return a.current && !a.activity.text.includes(a.current.id) ? `${claim(a)}  ${text}` : text;
+  };
   return model.machines.map((m) => ({
     machine: m.machine,
     summary: `${m.working} working  ${stat(m)}`,

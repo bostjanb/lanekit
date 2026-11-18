@@ -738,12 +738,14 @@ Machine file, `runner` block (every key optional):
 ```json
 {
   "machine": "server",
-  "runner": { "agent": "claude-code", "bin": "claude", "wrap": "systemd-run --user --scope -q -p MemoryMax=3500M --", "minFreeMemMb": 1500, "minFreeDiskGb": 5, "idleSleepSec": 300, "limitSleepSec": 1800, "heavy": ["pnpm run test"] },
+  "runner": { "agent": "claude-code", "bin": "claude", "wrap": "systemd-run --user --scope -q -p MemoryMax=3500M --", "minFreeMemMb": 1500, "minFreeDiskGb": 5, "idleSleepSec": 300, "limitSleepSec": 1800, "heartbeatSec": 300, "heavy": ["pnpm run test"] },
   "lanes": [ { "project": "demo", "name": "s", "path": "~/dev/demo-lane-s", "kind": "server" } ]
 }
 ```
 
-`agent` is the adapter name. `bin` is the agent executable; the adapter supplies the default (`claude` for `claude-code`). `claude` is a deprecated alias of `bin`; giving both with different values is an error. `wrap` is put in front of every agent and gate command line, split on spaces, with no shell; use it to limit memory. `minFreeMemMb` and `minFreeDiskGb` stop the runner from taking work when the machine is short. `idleSleepSec` is the wait after a tick that did nothing. `limitSleepSec` is the pause after a usage limit when the error gives no reset time. `heavy` lists command prefixes (here a full test run) whose gate and precheck commands take a machine-wide lock, so two lanes never run them at once; see `lk exclusive`.
+`agent` is the adapter name. `bin` is the agent executable; the adapter supplies the default (`claude` for `claude-code`). `claude` is a deprecated alias of `bin`; giving both with different values is an error. `wrap` is put in front of every agent and gate command line, split on spaces, with no shell; use it to limit memory. `minFreeMemMb` and `minFreeDiskGb` stop the runner from taking work when the machine is short. `idleSleepSec` is the wait after a tick that did nothing. `limitSleepSec` is the pause after a usage limit when the error gives no reset time. `heavy` lists command prefixes (here a full test run) whose gate and precheck commands take a machine-wide lock, so two lanes never run them at once; see `lk exclusive`. `heartbeatSec` (at least 60) is how often a working runner refreshes its lane's activity record.
+
+Every lane keeps a small record in the store, `activity/<machine>/<lane>.json`: what it is doing (`building DEMO-0042`, `review of DEMO-0042`, `gate DEMO-0042`, `precheck DEMO-0042`, `landing DEMO-0042`, `idle`, `paused: limit`), since when, and a heartbeat. `lk start`, `lk claim`, `lk precheck`, `lk land`, `lk accept`, `lk done` and the runner write it, inside a commit they make anyway where they can; an unchanged record is not written again before its heartbeat is due. The dashboard's "Lanes and hosts" shows it on every machine, for example `server:s  review of DEMO-0042 for 1h, heartbeat 2m ago`. When the heartbeat is older than three intervals it says `no heartbeat since 2026-11-18 09:12` instead: the runner died or lost the network. There is no progress percentage.
 
 Register the lane with `lk lane create s --kind server`. Run the runner under a supervisor, for example a systemd user service, `~/.config/systemd/user/lanekit-runner.service`:
 

@@ -1,3 +1,4 @@
+import { liveActivities } from "../activity.mjs";
 import { pausedNow, readControl } from "../control.mjs";
 import { eligibleTasks } from "../eligibility.mjs";
 import { gitTry } from "../git.mjs";
@@ -88,7 +89,7 @@ export function dashboardModel(ctx, now = new Date()) {
     waitingOnOthers: othersWaiting(state, machine.user),
     gaps: project.gaps ? gapSummary(project, now) : null,
     nextUp: next,
-    lanesAndHosts: lanesAndHosts(state, now),
+    lanesAndHosts: lanesAndHosts(state, now, liveActivities(store.dir, machine, project.project)),
     user: machine.user,
   };
 }
