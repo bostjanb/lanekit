@@ -96,6 +96,13 @@ and command behaviour may change between minor versions.
 - Machine file key `runner.claude`. Use `runner.bin`. It still works; giving both with
   different values is an error.
 
+- Questions a person can answer in one word: `lk ask` and `lk block` take `--option
+  <key>=<text>` (repeatable) and `--default <key>`, stored as `options` and `recommended`;
+  `lk answer <id> <key>` selects an option and records `answer_option`. `lk inbox` shows the
+  options inline, `lk show` in full, and `lk inbox --format md [--ids]` prints a digest to
+  paste into a message. Plan documents accept `options` and `recommended` on a question.
+  See SPEC 2.6 and 5.1.
+
 ### Changed
 
 - `lk results`: a task without a structured result needs attention only while it is in

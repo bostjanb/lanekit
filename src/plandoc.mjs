@@ -1,4 +1,5 @@
 import { FrontmatterError, formatLine, parse, parseLine, serialise } from "./frontmatter.mjs";
+import { normaliseOption } from "./options.mjs";
 import { agentOf } from "./tiers.mjs";
 import { allocate, asList, findDefects, getRecord, numberOf, orderedFm, pathsOverlap, recordText, today, updated, withRecords } from "./items.mjs";
 
@@ -7,11 +8,12 @@ const HEADER = /^([a-z0-9]+(?:-[a-z0-9]+)*)(?: = (\S+))?$/;
 const DOC_KEYS = ["key", "title", "summary", "priority", "phases", "exit", "internal"];
 const FIELDS = {
   task: ["title", "phase", "depends", "waits_on", "lane", "stamp", "role", "tier", "effort", "paths", "closes", "exit", "estimate", "summary", "internal", "priority"],
-  question: ["title", "phase", "depends", "waits_on", "summary", "internal"],
+  question: ["title", "phase", "depends", "waits_on", "options", "recommended", "summary", "internal"],
 };
 const ALL_FIELDS = new Set([...FIELDS.task, ...FIELDS.question]);
-const LIST_FIELDS = new Set(["depends", "paths", "closes"]);
-const OWNED = ["title", "plan", "phase", "depends_on", "waits_on", "lane", "stamp", "role", "tier", "effort", "paths", "closes", "exit", "estimate", "priority", "summary", "internal"];
+const LIST_FIELDS = new Set(["depends", "paths", "closes", "options"]);
+const TASK_OWNED = ["title", "plan", "phase", "depends_on", "waits_on", "lane", "stamp", "role", "tier", "effort", "paths", "closes", "exit", "estimate", "priority", "summary", "internal"];
+const OWNED = { task: TASK_OWNED, question: [...TASK_OWNED, "options", "recommended"] };
 const SKIP = Symbol("skip");
 
 const nonEmpty = (list) => (list.length ? list : undefined);
@@ -92,7 +94,7 @@ export function parseDoc(text, file) {
     if (!FIELDS[cur.kind].includes(key)) err(line, ALL_FIELDS.has(key) ? `field ${key} is not valid for a ${cur.kind}` : `unknown field ${key}`);
     else if (Object.hasOwn(cur.fields, key)) err(line, `duplicate field ${key}`);
     else if (!LIST_FIELDS.has(key) && Array.isArray(value)) err(line, `${key} must be a single value`);
-    else cur.fields[key] = { value: LIST_FIELDS.has(key) ? asList(value) : value, line };
+    else cur.fields[key] = { value: key === "options" ? asList(value).map(normaliseOption) : LIST_FIELDS.has(key) ? asList(value) : value, line };
   }
   const cut = start > first && lines[start - 1].trim() === "" ? start - 1 : start;
   const body = [...lines.slice(first, cut), ...lines.slice(end + 1)].join("\n");
@@ -209,6 +211,7 @@ export function planDoc(state, doc, { dropDependencies = [] } = {}) {
       phase: f("phase"),
       depends_on: nonEmpty(dependsOn),
       waits_on: f("waits_on"),
+      ...(e.kind === "question" ? { options: nonEmpty(f("options") ?? []), recommended: f("recommended") } : {}),
       lane: f("lane"),
       stamp: f("stamp"),
       role: f("role"),
@@ -279,7 +282,7 @@ export function planDoc(state, doc, { dropDependencies = [] } = {}) {
       result.relinked.push({ line: e.line, handle: e.handle, id });
     }
     const change = {};
-    for (const k of OWNED) {
+    for (const k of OWNED[e.kind]) {
       if (!same(rec.fm[k], want[k])) {
         change[k] = want[k];
         result.changes.push({ id, field: k, from: rec.fm[k], to: want[k] });
@@ -308,7 +311,7 @@ export function planDoc(state, doc, { dropDependencies = [] } = {}) {
   return result;
 }
 
-const FIELD_ORDER = ["title", "phase", "depends", "waits_on", "lane", "stamp", "role", "tier", "effort", "paths", "closes", "exit", "estimate", "priority", "summary", "internal"];
+const FIELD_ORDER = ["title", "phase", "depends", "waits_on", "options", "recommended", "lane", "stamp", "role", "tier", "effort", "paths", "closes", "exit", "estimate", "priority", "summary", "internal"];
 
 export function exportDoc(state, key) {
   const plan = getRecord(state, key, "plan");
@@ -322,7 +325,7 @@ export function exportDoc(state, key) {
     lines.push(`${r.fm.kind}: ${handleOf.get(r.stem)} = ${r.stem}`);
     for (const k of FIELD_ORDER) {
       const v = k === "depends" ? r.fm.depends_on?.map((d) => handleOf.get(d) ?? d) : r.fm[k];
-      if (v !== undefined) lines.push(formatLine(k, v));
+      if (v !== undefined && FIELDS[r.fm.kind].includes(k)) lines.push(formatLine(k, v));
     }
   });
   lines.push("```", "");

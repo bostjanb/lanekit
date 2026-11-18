@@ -1,4 +1,5 @@
 import { UsageError } from "../errors.mjs";
+import { choiceFields } from "../options.mjs";
 import {
   asList,
   buildEntries,
@@ -11,7 +12,7 @@ import {
 } from "../items.mjs";
 
 export const meta = {
-  usage: "lk ask --title <text> --who <name> [--blocks a,b] [--body <text>]",
+  usage: "lk ask --title <text> --who <name> [--blocks a,b] [--body <text>] [--option <key>=<text>]... [--default <key>]",
   summary: "Create a question and make the listed items depend on it",
   mode: "write",
   options: {
@@ -19,6 +20,8 @@ export const meta = {
     who: { type: "string" },
     blocks: { type: "string" },
     body: { type: "string" },
+    option: { type: "string", multiple: true },
+    default: { type: "string" },
   },
 };
 
@@ -27,8 +30,9 @@ export function run(ctx) {
   if (ctx.positionals.length) throw new UsageError("usage: lk ask --title ... --who <name> [--blocks a,b]");
   if (!who) throw new UsageError("--who is required");
   const targets = splitList(blocks) ?? [];
+  const choices = choiceFields(ctx.values);
   const id = ctx.store.write((state) => {
-    const built = buildEntries(state, [{ kind: "question", title, waits_on: who, body }]);
+    const built = buildEntries(state, [{ kind: "question", title, waits_on: who, ...choices, body }]);
     const question = built.records[0];
     const blocked = targets.map((t) => {
       const rec = getRecord(state, t);

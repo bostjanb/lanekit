@@ -39,8 +39,8 @@ did not check. Never leave out a failing check.
 
 Do not guess. Ask.
 
-- A decision belongs to a person: `lk block DEMO-0003 --question "Is the limit 5 or 10?" --who user`
-  (the task goes to needs-input and you stop).
+- A decision belongs to a person: `lk block DEMO-0003 --question "Is the limit 5 or 10?" --who user --option A=5 --option B=10 --default A`
+  (the task goes to needs-input and you stop). Offer options when you can, so one word answers it.
 - You found a shortcoming that is not yours to fix: `lk gap new --sev deferred --surface src/reader/ --title "Header check ignores BOM"`
 - You want to give the task back: `lk release DEMO-0003`
 

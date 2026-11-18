@@ -157,6 +157,27 @@ The second task is blocked by the open question. Answer it with `lk answer DEMO-
 
 **Questions and the inbox.** `lk ask` creates a question and makes tasks depend on it. `lk block` moves a claimed task to `needs-input` with a question. `lk inbox` lists what is waiting, most-blocking first. `lk answer` resolves it.
 
+**Questions with options.** A question a person can answer in one word carries its options and a recommendation:
+
+```
+$ lk ask --title "Which parser should the importer use?" --who sam --blocks DEMO-0001,DEMO-0002 \
+    --option "A=Keep the current parser" --option "B=Rewrite it, with tests" --default A
+$ lk inbox --who sam --format md
+1 open question, most blocking first.
+
+1. Which parser should the importer use?
+   - Blocks 2: Import CSV files; Import JSON files
+   - A) Keep the current parser
+   - B) Rewrite it, with tests
+   - Recommended: A
+
+Reply with the question number and an option, for example "1 A", or answer in your own words.
+$ lk answer DEMO-0003 B
+DEMO-0003 -> answered: B) Rewrite it, with tests
+```
+
+The digest has no ids (add `--ids` for them) and no actor or machine names, so it can be pasted into a message. `lk answer` with a bare option key records the key in `answer_option` and the option's text as the answer; anything else is free text. `lk block` takes the same `--option` and `--default`, and a plan document takes `options` and `recommended` on a `question:` stanza.
+
 **Dashboard.** `lk` with no arguments shows who holds what, plan progress, what needs you and what is next. See the samples below.
 
 **Progress and forecast.** Every task has a weight: its `estimate`, or a weight derived from how long similar landed tasks took, or 1. Plans report percent done by weight. The forecast divides the remaining weight by the speed of the last 14 days and shows a range of dates. With fewer than 3 landings in that window it says "no forecast yet". Nothing is written back to the store.
@@ -335,10 +356,10 @@ This table is generated from the `meta` block of each command.
 | `lk claim <id> [--as <actor>] [--stacked] [--tier <t>]` | Claim an eligible task |
 | `lk release <id>` | Give a claimed task back |
 | `lk done <id> [--landed] [--commits <range>] [--result <text>] [--result-file <path>] [--note <text>] [--force]` | Move a task to review, or to landed with --landed |
-| `lk block <id> --question <text> [--who <name>]` | Move a claimed task to needs-input |
-| `lk ask --title <text> --who <name> [--blocks a,b] [--body <text>]` | Create a question and make the listed items depend on it |
-| `lk answer <id> <text>` | Answer a question or a needs-input task |
-| `lk inbox [--who <name>]` | Open questions and needs-input tasks, most-blocking first |
+| `lk block <id> --question <text> [--who <name>] [--option <key>=<text>]... [--default <key>]` | Move a claimed task to needs-input |
+| `lk ask --title <text> --who <name> [--blocks a,b] [--body <text>] [--option <key>=<text>]... [--default <key>]` | Create a question and make the listed items depend on it |
+| `lk answer <id> <key or text>` | Answer a question or a needs-input task; an option key selects that option |
+| `lk inbox [--who <name>] [--format md] [--ids]` | Open questions and needs-input tasks, most-blocking first; --format md is a digest to send to a person |
 
 **Seeing progress**
 
@@ -421,7 +442,7 @@ created: 2026-01-15
 Free text.
 ```
 
-Keys: `id`, `kind`, `title`, `handle`, `state`, `plan`, `phase`, `phases` (plans), `depends_on`, `waits_on`, `lane` (`dev`, `server`, `any`), `stamp`, `role`, `tier`, `effort`, `paths`, `closes`, `exit`, `priority` (lower runs first, default 50; on a plan it orders plans in views), `estimate` (a positive number), `summary` (one plain sentence for reports, no ids), `internal` (`true` hides the item or plan from client reports) and `created`. lanekit sets `claimed_by`, `claimed_at`, `review_at`, `landed_at`, `answered_at`, `stacked_on`, `result_red`, `precheck` and the `agent_*` usage keys. An unknown key is an error in `lk check`. SPEC.md has the full rules.
+Keys: `id`, `kind`, `title`, `handle`, `state`, `plan`, `phase`, `phases` (plans), `depends_on`, `waits_on`, `lane` (`dev`, `server`, `any`), `stamp`, `role`, `tier`, `effort`, `paths`, `closes`, `exit`, `priority` (lower runs first, default 50; on a plan it orders plans in views), `estimate` (a positive number), `summary` (one plain sentence for reports, no ids), `internal` (`true` hides the item or plan from client reports), `options` and `recommended` (questions and tasks: a list of `<key>=<text>` and one of its keys) and `created`. lanekit sets `claimed_by`, `claimed_at`, `review_at`, `landed_at`, `answered_at`, `answer_option`, `stacked_on`, `result_red`, `precheck` and the `agent_*` usage keys. An unknown key is an error in `lk check`. SPEC.md has the full rules.
 
 An id is resolved when its task is `landed`, its question `answered`, its plan `done`, or its gap closed. `dropped` is not resolved.
 

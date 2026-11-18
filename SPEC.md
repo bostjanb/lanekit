@@ -182,6 +182,9 @@ byte for byte. A malformed line is an error with file and line number.
 | `precheck` | task | `passed <ISO time> <commit>`, written by `lk precheck` on the claimed task (13.6) |
 | `agent_runs`, `agent_turns`, `agent_cost`, `agent_cost_unit`, `agent_tier` | task | what the runner spent on the task, appended across runs (13.7) |
 | `answered_at` | question | ISO date-time; stamped when the state changes to `answered` |
+| `options` | task, question | list of at least two `<key>=<text>` entries: the answers offered (2.6) |
+| `recommended` | task, question | one key of `options`, the recommended answer |
+| `answer_option` | task, question | the key of `options` that `lk answer` selected; written by `answer`, removed by a new `block` |
 | `created` | all | ISO date, set by `new` |
 
 `review_at`, `landed_at` and `answered_at` are stamped whenever the state changes to those values (so
@@ -214,7 +217,7 @@ unknown id; a dependency cycle (it prints the cycle); a non-resolved item depend
 `dropped` one; two `claimed`/`review` tasks with overlapping paths (a stacked item's own
 base excepted); a counter lower than the highest allocated number of its prefix; a `claimed`
 task without `claimed_by`; an `estimate` that is not a positive number; an `internal` that
-is not `true` or `false`; a bad timestamp; a `tier` or `effort` outside the configured lists; a `role` that is not one word.
+is not `true` or `false`; a bad timestamp; a `tier` or `effort` outside the configured lists; a `role` that is not one word; a defect of `options`, `recommended` or `answer_option` (2.6).
 
 It also prints warnings, which do not change the exit code: a task with the legacy stamp `[<role> @ <effort>]` and no `role` or `effort` (`DEMO-0001 has the legacy stamp "[assay @ high]": set role=assay effort=high`); claims older than 24 hours and
 reviews older than 48 hours (both by `claimed_at`); tasks whose dependencies are all
@@ -223,6 +226,34 @@ dropped or is missing; and, when `gaps` is configured, a task that is not `dropp
 `closes` an id that is no gap (`DEMO-0004 closes GAP-0099, which does not exist`), and a
 `landed` task that `closes` a gap that is still open. The JSON output holds the warnings
 under `warnings`.
+
+### 2.6 Options
+
+A question, or a task in `needs-input`, may offer answers a person can pick with one word.
+They are held in the grammar of 2.1, with no nesting: `options` is a list whose entries are
+`<key>=<text>`, split at the first `=`. A key matches `[A-Za-z0-9][A-Za-z0-9_-]*`; the text
+is not blank and may contain `=`, `,` or `]` (the serialiser quotes such an entry). For
+example:
+
+```
+options: [A=Keep the current parser, "B=Rewrite it, with tests"]
+recommended: A
+```
+
+`lk check` reports, as errors: an entry that is not `<key>=<text>` with such a key, an entry
+with blank text, a key used twice (keys are compared without case, so `a` and `A` collide),
+fewer than two entries, and a `recommended` or `answer_option` that is not a key of
+`options` (compared exactly) or that is set without `options`. Input given as `--option`
+or in a plan document is trimmed around the `=`.
+
+`lk ask` and `lk block` take `--option <key>=<text>` (repeatable) and `--default <key>`,
+which sets `recommended`; `--default` without `--option` is a usage error. `lk block` replaces
+the options of an earlier round of the task, and removes them and `answer_option` when given
+none. `lk answer <id> <words>`: when the item has `options` and the words, trimmed, equal a
+key without regard to case, the key is stored as `answer_option` and the option's text is
+appended as the answer; otherwise the words are the answer, `answer_option` is removed, and
+the output adds `(free text, not one of the options A, B)` when the item has options.
+`answered_at` and the commit are as for any answer.
 
 ## 3. Eligibility and stacking
 
@@ -293,18 +324,18 @@ is always released on exit, including on failure.
 | `lk sync` | Runs sync only |
 | `lk status [--plan <key>]` | Per plan: state, bar and percent; per phase the counts by state, bar and percent, and each non-resolved item (`id state title`, plus `waits_on` and unresolved dependencies). Items with no plan last, and only the unresolved ones. JSON gains `progress` |
 | `lk next [--lane dev\|server] [-n N]` | The first N eligible tasks (default 5) with stamp, tier (when set) and paths. JSON gains `role`, `tier`, `effort` |
-| `lk inbox [--who <name>]` | Open questions and `needs-input` tasks, filtered by `waits_on` when `--who` is given, each with the count of items that transitively depend on it, most-blocking first |
+| `lk inbox [--who <name>] [--format md] [--ids]` | Open questions and `needs-input` tasks, filtered by `waits_on` when `--who` is given, each with the count of items that transitively depend on it, most-blocking first. A row with options ends with them inline: `A) <text>  B) <text>  recommended: A`. JSON rows gain `options` (`[{ key, text }]`) and `recommended`. `--format md` prints the digest of 5.1 |
 | `lk graph [--plan <key>]` | Mermaid `flowchart LR` of items and dependency edges, one class per state, to stdout |
-| `lk show <id>` | Prints the file. JSON: `{ id, frontmatter, body, result }` |
+| `lk show <id>` | Prints the file; an item with options is followed by a blank line, `Options:`, one line per option `  <key>) <text>` (`  (recommended)` after the recommended one) and `answered: <key>` when one was selected. JSON: `{ id, frontmatter, body, result, usage, options, recommended, answerOption }` |
 | `lk new <task\|question\|plan> --title ...` | Creates the item, prints its id. Flags: `--id <slug>` (plans), `--plan`, `--phase`, `--phases`, `--depends a,b`, `--waits-on`, `--lane`, `--stamp`, `--paths a,b`, `--closes a,b`, `--exit`, `--priority`, `--estimate`, `--summary`, `--internal`, `--body` |
 | `lk new --batch <file.json>` | Creates many items in one commit. Entries are objects with the same keys plus an optional `ref` and an optional `state` (for imports); `depends_on` and `plan` may name another entry's `ref`, replaced by its allocated id. Prints a ref to id map. Gap ids come from file names |
 | `lk id <PREFIX> [-n N]` | Allocates N ids (default 1) for a prefix and prints them |
 | `lk claim <id> [--as <actor>] [--stacked] [--tier <t>]` | Requires eligibility; sets `claimed`, `claimed_by`, `claimed_at`. With `--tier` (the tier of the claiming session) a task whose `tier` is stronger is refused with exit 2: `DEMO-0001 needs tier deep; this session is tier standard`. A tier outside `agent.tiers` is refused too. Without `--tier` there is no check |
 | `lk release <id>` | `claimed` to `open`, clears the claim |
 | `lk done <id> [--landed] [--commits <range>] [--result <text>] [--result-file <path>] [--note <text>] [--force]` | `claimed` to `review`, or `claimed`/`review` to `landed` with `--landed`; appends a run record. With `--landed` and `gaps` configured it prints `reminder: <id> closes <gap>, which is still open: run lk gap close <gap> and commit it` for each gap the task `closes` that is still open; the JSON holds them as `openGaps` |
-| `lk block <id> --question <text> [--who <name>]` | `claimed` to `needs-input`, sets `waits_on` (default `user`), appends the question to the body |
-| `lk ask --title ... --who <name> [--blocks a,b] [--body ...]` | Creates a question with `waits_on`, and adds it to `depends_on` of each `--blocks` item, in one commit |
-| `lk answer <id> <text>` | Question to `answered` with the answer appended and `waits_on` cleared; or a `needs-input` task to `open` with the answer appended and `waits_on` cleared |
+| `lk block <id> --question <text> [--who <name>] [--option <key>=<text>]... [--default <key>]` | `claimed` to `needs-input`, sets `waits_on` (default `user`), appends the question to the body, sets `options` and `recommended` (2.6) |
+| `lk ask --title ... --who <name> [--blocks a,b] [--body ...] [--option <key>=<text>]... [--default <key>]` | Creates a question with `waits_on`, `options` and `recommended`, and adds it to `depends_on` of each `--blocks` item, in one commit |
+| `lk answer <id> <key or text>` | Question to `answered` with the answer appended and `waits_on` cleared; or a `needs-input` task to `open` with the answer appended and `waits_on` cleared. A bare option key selects that option (2.6). JSON: `{ id, state, option, answer }` |
 | `lk set <id> <key>=<value>...` | Edits frontmatter keys, validated like `check`. An empty value removes the key. List keys take `a,b` or `[a, b]`. `id` and `kind` cannot be changed |
 | `lk check` | See 2.5 |
 | `lk plan check\|apply\|show\|export` | See 11 |
@@ -320,6 +351,24 @@ is always released on exit, including on failure.
 | `lk run`, `lk pause`, `lk resume`, `lk accept <id> [--force]`, `lk reject` | See 8 |
 | `lk agent-guide`, `lk brief`, `lk results`, `lk exclusive`, `lk precheck` | See 13 |
 | `lk help`, `lk <command> --help` | Print usage |
+
+### 5.1 The inbox digest
+
+`lk inbox [--who <name>] --format md [--ids]` prints Markdown a person can paste into a
+message. It covers the same items as `lk inbox`. First `N open question(s), most blocking
+first.`, then per item a numbered entry: the question (the title of a question; the text of
+the last `## Question` section of a `needs-input` task, else its title), then a list: `Blocks
+N: <title>; <title>; <title>; and M more` (the items that transitively depend on it, a
+`needs-input` task itself first, at most three titles, breadth first and by id within one
+level; `Blocks nothing yet` when there are none), one line `<key>) <text>` per option and
+`Recommended: <key>`. Entries are ordered by the number of blocked items, most first, then
+by id. The last line says how to answer: `Reply with the question number and an option, for
+example "1 A", or answer in your own words.` when any entry has options, else `Reply with
+the question number and your answer.` An empty digest is `No open questions.` The digest
+holds no ids, unless `--ids` adds `(<id>)` after the question and each blocked title, and
+never an actor or machine name. `--ids` without `--format md`, and a `--format` other than
+`md`, are usage errors. JSON: a list of `{ id, question, blocked: [{ id, title }], options,
+recommended }`.
 
 ## 6. Lanes and services
 
@@ -767,8 +816,10 @@ blank lines are ignored. A stanza is:
   bare scalar, a quoted string or an inline list. A field appears at most once.
 - Fields of a `task`: `title`, `phase`, `depends`, `waits_on`, `lane`, `stamp`, `paths`,
   `closes`, `exit`, `estimate`, `priority`, `summary`, `internal`. Fields of a `question`:
-  `title`, `phase`, `depends`, `waits_on`, `summary`, `internal`. `depends`, `paths` and
-  `closes` are lists (a bare scalar is a list of one); every other field is a single value.
+  `title`, `phase`, `depends`, `waits_on`, `options`, `recommended`, `summary`, `internal`.
+  `depends`, `paths`, `closes` and `options` are lists (a bare scalar is a list of one);
+  every other field is a single value. `options` and `recommended` follow 2.6; a defect in
+  them is reported on their line.
   `depends` becomes `depends_on` and names handles of this document or existing item or gap
   ids.
 - An unknown field, a field that does not belong to the kind, a duplicate field, a line
@@ -830,8 +881,10 @@ Exit code 1 when there is an error, else 0. The JSON is `{ ok, errors, warnings 
   keys (state, `depends_on`, ...) are untouched.
 - **Items.** A new item has state `open`, `plan` set to the key and `created` today. For an
   existing item the document owns `title`, `plan`, `phase`, `depends_on`, `waits_on`, `lane`,
-  `stamp`, `paths`, `closes`, `exit`, `estimate`, `priority`, `summary` and `internal`: a
-  field the entry omits is removed. The workflow owns `id`, `kind`, `state`, `claimed_by`,
+  `stamp`, `paths`, `closes`, `exit`, `estimate`, `priority`, `summary` and `internal`, and
+  for a question also `options` and `recommended`: a field the entry omits is removed. The
+  options `lk block` sets on a task are not the document's, and `answer_option` is the
+  workflow's. The workflow owns `id`, `kind`, `state`, `claimed_by`,
   `claimed_at`, `landed_at`, `answered_at`, `stacked_on`, `created` and the body; apply never
   writes them for an existing item, and nothing is said when the store differs from what a
   person might expect there. An existing item without a plan is adopted.
@@ -865,7 +918,8 @@ forecast, phases: [{ phase, percent, bar, forecast, items }] }`.
 or to `--out`. Front matter keys appear in the order of 11.1 when set; the prose is the
 plan body; the block lists every item of the plan by id number. Handles are
 `<kind>-<number>` (`task-42`); a dependency on an item of the plan is written as its handle,
-any other as the id. Fields appear in the order of 11.2. Applying an exported document
+any other as the id. Fields appear in the order of 11.2, only those valid for the stanza's
+kind. Applying an exported document
 changes nothing.
 
 ## 12. Gaps

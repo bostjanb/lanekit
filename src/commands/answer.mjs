@@ -1,9 +1,10 @@
 import { Refused, UsageError } from "../errors.mjs";
 import { appendSection, getRecord, saveOne, updated } from "../items.mjs";
+import { chosen, optionsOf } from "../options.mjs";
 
 export const meta = {
-  usage: "lk answer <id> <text>",
-  summary: "Answer a question or a needs-input task",
+  usage: "lk answer <id> <key or text>",
+  summary: "Answer a question or a needs-input task; an option key selects that option",
   mode: "write",
   options: {},
 };
@@ -11,16 +12,21 @@ export const meta = {
 export function run(ctx) {
   const [id, ...words] = ctx.positionals;
   const text = words.join(" ");
-  if (!id || !text) throw new UsageError("usage: lk answer <id> <text>");
-  const to = ctx.store.write((state) => {
+  if (!id || !text) throw new UsageError("usage: lk answer <id> <key or text>");
+  const done = ctx.store.write((state) => {
     const rec = getRecord(state, id);
     let change;
     if (rec.fm.kind === "question" && rec.fm.state === "open") change = { state: "answered", waits_on: undefined };
     else if (rec.fm.kind === "task" && rec.fm.state === "needs-input") {
       change = { state: "open", waits_on: undefined, claimed_by: undefined, claimed_at: undefined, stacked_on: undefined };
     } else throw new Refused(`${id} is a ${rec.fm.kind} in state ${rec.fm.state}; nothing to answer`);
-    const next = updated(rec, change, appendSection(rec.body, "Answer", text));
-    return saveOne(state, next, `answer(${id}): ${text}`, change.state);
+    const option = chosen(rec.fm, text);
+    change.answer_option = option?.key;
+    const answer = option ? option.text : text;
+    const next = updated(rec, change, appendSection(rec.body, "Answer", answer));
+    const keys = optionsOf(rec.fm).map((o) => o.key);
+    return saveOne(state, next, `answer(${id}): ${option ? `${option.key}) ` : ""}${answer}`, { state: change.state, option: option?.key ?? null, answer, keys });
   });
-  return { text: `${id} -> ${to}`, json: { id, state: to } };
+  const picked = done.option !== null ? `: ${done.option}) ${done.answer}` : done.keys.length ? ` (free text, not one of the options ${done.keys.join(", ")})` : "";
+  return { text: `${id} -> ${done.state}${picked}`, json: { id, state: done.state, option: done.option, answer: done.answer } };
 }

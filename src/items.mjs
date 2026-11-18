@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { FrontmatterError, parse, serialise } from "./frontmatter.mjs";
 import { UsageError } from "./errors.mjs";
+import { optionDefects } from "./options.mjs";
 import { PRECHECK_VALUE } from "./precheck.mjs";
 import { agentOf } from "./tiers.mjs";
 
@@ -40,8 +41,11 @@ const KEYS = {
     "agent_cost_unit",
     "agent_tier",
     "stacked_on",
+    "options",
+    "recommended",
+    "answer_option",
   ],
-  question: [...COMMON, "handle", "plan", "phase", "answered_at"],
+  question: [...COMMON, "handle", "plan", "phase", "answered_at", "options", "recommended", "answer_option"],
   plan: [...COMMON, "phases", "exit", "priority"],
 };
 export const ORDER = [
@@ -55,6 +59,8 @@ export const ORDER = [
   "phases",
   "depends_on",
   "waits_on",
+  "options",
+  "recommended",
   "lane",
   "stamp",
   "role",
@@ -69,8 +75,8 @@ export const ORDER = [
   "internal",
   "created",
 ];
-const ALL_KEYS = new Set([...ORDER, "claimed_by", "claimed_at", "review_at", "landed_at", "answered_at", "stacked_on", "result_red", "precheck", "agent_runs", "agent_turns", "agent_cost", "agent_cost_unit", "agent_tier"]);
-export const LIST_KEYS = ["phases", "depends_on", "paths", "closes", "stacked_on"];
+const ALL_KEYS = new Set([...ORDER, "claimed_by", "claimed_at", "review_at", "landed_at", "answered_at", "answer_option", "stacked_on", "result_red", "precheck", "agent_runs", "agent_turns", "agent_cost", "agent_cost_unit", "agent_tier"]);
+export const LIST_KEYS = ["phases", "depends_on", "paths", "closes", "stacked_on", "options"];
 const REQUIRED = ["id", "kind", "title", "state", "created"];
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
@@ -289,6 +295,7 @@ export function findDefects(state) {
     if (fm.agent_cost !== undefined && !/^\d+(\.\d+)?$/.test(String(fm.agent_cost))) at(`agent_cost ${fm.agent_cost} is not a non-negative number`);
     for (const k of ["agent_cost_unit", "agent_tier"]) if (fm[k] !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(String(fm[k]))) at(`${k} ${fm[k]} is not a single word`);
     if (fm.result_red !== undefined && fm.result_red !== "true") at(`result_red ${fm.result_red} is not true`);
+    for (const msg of optionDefects(fm)) at(msg);
     for (const k of ["claimed_at", "review_at", "landed_at", "answered_at"]) {
       if (fm[k] !== undefined && !isDateTime(fm[k])) at(`${k} ${fm[k]} is not an ISO date-time`);
     }
@@ -393,6 +400,8 @@ const ENTRY_FIELDS = new Set([
   "phases",
   "depends_on",
   "waits_on",
+  "options",
+  "recommended",
   "lane",
   "stamp",
   "role",
@@ -456,6 +465,8 @@ export function buildEntries(state, entries) {
       phases: nonEmpty(asList(e.phases)),
       depends_on: nonEmpty(asList(e.depends_on).map(sub)),
       waits_on: e.waits_on,
+      options: nonEmpty(asList(e.options)),
+      recommended: e.recommended,
       lane: e.lane,
       stamp: e.stamp,
       role: e.role,
@@ -524,7 +535,7 @@ export function appendRun(body, line) {
   return `${before}${sep}${line}\n${rest ? `\n${rest}` : ""}`;
 }
 
-export function dependents(state, id) {
+export function dependentIds(state, id) {
   const reverse = new Map();
   for (const r of state.records) {
     for (const dep of asList(r.fm.depends_on)) {
@@ -533,16 +544,22 @@ export function dependents(state, id) {
     }
   }
   const seen = new Set();
+  const order = [];
   const queue = [id];
   while (queue.length) {
-    for (const d of reverse.get(queue.pop()) ?? []) {
+    for (const d of [...(reverse.get(queue.shift()) ?? [])].sort()) {
       if (!seen.has(d) && d !== id) {
         seen.add(d);
+        order.push(d);
         queue.push(d);
       }
     }
   }
-  return seen.size;
+  return order;
+}
+
+export function dependents(state, id) {
+  return dependentIds(state, id).length;
 }
 
 export function getRecord(state, id, kind) {

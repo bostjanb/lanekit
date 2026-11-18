@@ -2,11 +2,20 @@ import fs from "node:fs";
 import path from "node:path";
 import { UsageError } from "../errors.mjs";
 import { parse } from "../frontmatter.mjs";
+import { optionsOf } from "../options.mjs";
 import { readStored } from "../result.mjs";
 
 function usageOf(fm) {
   if (fm.agent_runs === undefined) return null;
   return { runs: Number(fm.agent_runs), turns: Number(fm.agent_turns ?? 0), cost: fm.agent_cost === undefined ? null : Number(fm.agent_cost), costUnit: fm.agent_cost_unit ?? null, tier: fm.agent_tier ?? null };
+}
+
+export function choicesText(fm) {
+  const options = optionsOf(fm);
+  if (!options.length) return "";
+  const lines = options.map((o) => `  ${o.key}) ${o.text}${o.key === fm.recommended ? "  (recommended)" : ""}`);
+  if (fm.answer_option !== undefined) lines.push(`answered: ${fm.answer_option}`);
+  return `\n\nOptions:\n${lines.join("\n")}`;
 }
 
 export const meta = {
@@ -24,9 +33,11 @@ export function run(ctx) {
   if (!file) throw new UsageError(`unknown id ${id}`);
   const text = fs.readFileSync(file, "utf8");
   let json = { id, text };
+  let choices = "";
   try {
     const { fm, body } = parse(text, file);
-    json = { id, frontmatter: fm, body, result: readStored(body), usage: usageOf(fm) };
+    json = { id, frontmatter: fm, body, result: readStored(body), usage: usageOf(fm), options: optionsOf(fm), recommended: fm.recommended ?? null, answerOption: fm.answer_option ?? null };
+    choices = choicesText(fm);
   } catch {}
-  return { text: text.replace(/\n$/, ""), json };
+  return { text: `${text.replace(/\n$/, "")}${choices}`, json };
 }
