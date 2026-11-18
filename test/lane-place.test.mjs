@@ -91,3 +91,18 @@ test("lk lane remove works from any lane of the project, the one removed include
     assert.match(r.stderr, /unknown lane c/);
   }
 });
+
+test("a project reached through a symlinked directory: lanes are placed, recognised and refused by their real paths", () => {
+  const env = world();
+  const link = path.join(fs.mkdtempSync(path.join(path.dirname(env.root), "lk-link-")), "via");
+  fs.symlinkSync(env.root, link);
+  const proj = path.join(link, "proj");
+  lkOkIn(env, proj, ["lane", "create", "a"]);
+  const a = pathOf(env, "a");
+  assert.equal(fs.realpathSync(a), fs.realpathSync(`${env.proj}-lane-a`));
+  const viaLink = path.join(link, "proj-lane-a");
+  assert.match(lkOkIn(env, viaLink, []), /you are in lane a/);
+  const r = lkIn(env, proj, ["lane", "create", "b", "--path", path.join(viaLink, "inner")]);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /inside lane a/);
+});

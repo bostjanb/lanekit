@@ -347,7 +347,7 @@ export function saveProject(entry) {
   fs.writeFileSync(file, `${JSON.stringify(json, null, 2)}\n`);
 }
 
-function real(p) {
+export function real(p) {
   try {
     return fs.realpathSync(p);
   } catch {

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { expandHome, loadMachine, samePath, saveLanes } from "../config.mjs";
+import { expandHome, loadMachine, real, samePath, saveLanes } from "../config.mjs";
 import { UsageError } from "../errors.mjs";
 
 export const meta = {
@@ -23,14 +23,6 @@ const inside = (child, parent) => {
   const rel = path.relative(parent, child);
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 };
-
-function real(p) {
-  try {
-    return fs.realpathSync(p);
-  } catch {
-    return path.resolve(p);
-  }
-}
 
 // A lane inside another lane's directory, or around one, would make the current lane
 // ambiguous (SPEC 6.2).

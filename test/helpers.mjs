@@ -18,7 +18,7 @@ export function git(cwd, ...args) {
 }
 
 export function setup({ gaps = false, init = true } = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "lk-test-"));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "lk-test-")));
   const remote = path.join(root, "remote.git");
   git(root, "init", "--bare", "-q", "-b", "main", remote);
   const proj = path.join(root, "proj");
@@ -112,7 +112,7 @@ export function lkSpawn(env, cwd, args, name = "a") {
     child.on("close", finish);
     child.on("exit", (status, signal) => setTimeout(() => finish(status, signal), 1000));
   });
-  return { child, done };
+  return { child, done, stderr: () => stderr };
 }
 
 export async function waitFor(check, what, ms = 20000) {
