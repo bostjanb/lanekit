@@ -209,13 +209,13 @@ export function planDoc(state, doc) {
   if (issues.length) return result;
 
   const records = [];
-  const lineOf = new Map();
+  const owner = new Map();
   const created = today();
   const planValues = { title: fm.title, summary: fm.summary, priority: fm.priority, phases: nonEmpty(phases), exit: fm.exit, internal: fm.internal };
   if (!planRec) {
     records.push({ file: `plans/${key}.md`, stem: key, dir: "plans", fm: orderedFm({ id: key, kind: "plan", state: "proposed", ...planValues, created }), body: doc.body });
     result.changes.push({ new: "plan", id: key, title: fm.title });
-    lineOf.set(`plans/${key}.md`, 1);
+    owner.set(`plans/${key}.md`, null);
   } else {
     const change = {};
     for (const [k, v] of Object.entries(planValues)) {
@@ -228,7 +228,7 @@ export function planDoc(state, doc) {
     if (bodyChanged) result.changes.push({ id: key, field: "body" });
     if (Object.keys(change).length || bodyChanged) {
       records.push(updated(planRec, change, bodyChanged ? doc.body : planRec.body));
-      lineOf.set(planRec.file, 1);
+      owner.set(planRec.file, null);
     }
   }
   for (const e of entries) {
@@ -238,7 +238,7 @@ export function planDoc(state, doc) {
       records.push({ file: `items/${id}.md`, stem: id, dir: "items", fm: orderedFm({ id, kind: e.kind, state: "open", ...want, created }), body: "" });
       result.changes.push({ new: e.kind, id: null, handle: e.handle, title: want.title });
       result.assigned.push({ line: e.line, handle: e.handle, id });
-      lineOf.set(`items/${id}.md`, e.line);
+      owner.set(`items/${id}.md`, e);
       continue;
     }
     const rec = state.byId.get(e.id);
@@ -251,7 +251,7 @@ export function planDoc(state, doc) {
     }
     if (Object.keys(change).length) {
       records.push(updated(rec, change));
-      lineOf.set(rec.file, e.line);
+      owner.set(rec.file, e);
     }
   }
   const touched = new Set(records.map((r) => r.file));
@@ -260,13 +260,15 @@ export function planDoc(state, doc) {
     const file = d.files.find((f) => touched.has(f));
     let msg = d.msg.replace(/^(items|plans)\/[^:]+: /, "");
     for (const [id, handle] of names) msg = msg.replace(new RegExp(`\\b${id}\\b`, "g"), handle);
-    err(lineOf.get(file) ?? 1, msg);
+    const e = owner.get(file);
+    const word = /^([a-z_]+) /.exec(msg)?.[1];
+    err(e ? (e.fields[word === "depends_on" ? "depends" : word]?.line ?? e.line) : 1, msg);
   }
   if (issues.length || records.length === 0) return result;
   for (const r of records) result.writes[r.file] = recordText(r);
   if (fresh.length) result.writes["counters.json"] = `${JSON.stringify(allocation.counters, null, 2)}\n`;
   const made = result.assigned.length;
-  result.message = `plan(${key}): apply ${made} new, ${records.length - made} changed`;
+  result.message = `plan(${key}): apply ${made} new, ${records.length - made - (planRec ? 0 : 1)} changed`;
   return result;
 }
 
