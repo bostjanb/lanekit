@@ -469,6 +469,7 @@ Project file `run` block (all keys optional; unknown keys are errors):
 | `maxTasksPerDay` | none | integer >= 1; see 8.11 |
 | `stopAfterFailures` | none | integer >= 1; see 8.11 |
 | `unansweredPolicy` | `next` | `next` or `wait`; see 8.11 |
+| `whenIdle` | none | `{ "gaps": { "max", "severity", "paths", "tier" } }`; see 8.12 |
 
 In prompt files `{id}`, `{item}` (the item file text), `{lane}`, `{target}` (the land
 branch), `{outcome}` (absolute path of the outcome file), `{result}` (absolute path of the result file, 13.1) and `{findings}` are replaced.
@@ -522,7 +523,8 @@ exit 0, nothing done. Steps, in order:
    - the journal names X but the store no longer has X claimed by this lane (released,
      dropped, re-planned): **park** (see 8.5);
    - neither: **take** the first task eligible for `server` whose stamp maps to a model,
-     unless a limit of 8.11 holds the lane back; `lk start` it; write the journal. None: `lk down` if this machine holds no claims; the
+     unless a limit of 8.11 holds the lane back; with none and `whenIdle` set, make the
+     fallback task of 8.12; `lk start` it; write the journal. None: `lk down` if this machine holds no claims; the
      tick does nothing.
 5. **Body check**: if the item body's hash differs from `bodyHash`, record the new hash; the
    next agent prompt is prefixed with one line saying the item text changed.
@@ -689,6 +691,35 @@ which is the behaviour without the key.
   and clears `claimed_by`, which ends the wait.
 
 A tick that ends a task in `needs-input` reports `finished <id> (needs input)`.
+
+### 8.12 Fallback work when nothing is eligible
+
+`run.whenIdle.gaps` lets an idle lane close gaps of the register (12) instead of doing
+nothing. Keys: `max` (required, integer >= 1), `severity` (list of `gaps.severities`;
+default all), `paths` (list of paths inside the project; default none, meaning anywhere)
+and `tier` (one of `agent.tiers`; default none). It needs a `gaps` register; every name is
+checked when the project file is read.
+
+When a tick finds no eligible task with a model, the runner makes one task itself, if all
+of these hold:
+
+- no task with `handle: when-idle-gaps` and `claimed_by` this lane is in a state other
+  than `landed` or `dropped` (at most one such task per lane, including one in review);
+- the rule selects at least one gap: open gaps of the given severities, readable, with at
+  least one path in their `surface` (tags are not paths; a glob stands for its literal
+  directory), all of those paths under one of `paths`, and no surface entry overlapping
+  the `paths` of a `claimed` or `review` task. Order: severity, then number;
+- the runner has a model for `tier` (8.1);
+- the limits of 8.11 allow a start; the task counts in `maxTasksPerDay`;
+- the machine's start decision (10.4) lets this project start.
+
+The task is an ordinary item, made in one store commit `new(<id>): Close up to <max> gaps
+(whenIdle)` and then claimed by `lk start` like any task: title `Close up to <max> gaps`,
+`lane: server`, `tier` when given, `handle: when-idle-gaps`, `closes` the first `max`
+selected gaps, `paths` the paths of their surfaces, and a body that states the selection
+rule and lists the selected gaps with severity, first sentence and surface. It runs,
+publishes, is accepted or rejected through the same flow as any task. While a real task is
+eligible no such task is made.
 
 ## 9. Progress and forecast, dashboard, reports
 

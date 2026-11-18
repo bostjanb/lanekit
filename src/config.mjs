@@ -72,7 +72,7 @@ function onlyKeys(file, name, obj, allowed) {
 function parseRun(file, v) {
   if (v === undefined) return null;
   const run = plainObject(file, "run", v);
-  onlyKeys(file, "run", run, ["models", "maxTurns", "implementPrompt", "reviewPrompt", "reviewModel", "reviewRounds", "attempts", "maxTasksPerDay", "stopAfterFailures", "unansweredPolicy"]);
+  onlyKeys(file, "run", run, ["models", "maxTurns", "implementPrompt", "reviewPrompt", "reviewModel", "reviewRounds", "attempts", "maxTasksPerDay", "stopAfterFailures", "unansweredPolicy", "whenIdle"]);
   const models = plainObject(file, "run.models", run.models);
   for (const [stamp, model] of Object.entries(models)) {
     if (!nonEmptyString(model)) throw new UsageError(`${file}: "run.models.${stamp}" must be a non-empty string`);
@@ -88,7 +88,33 @@ function parseRun(file, v) {
     maxTasksPerDay: int(file, "run.maxTasksPerDay", run.maxTasksPerDay, null, 1),
     stopAfterFailures: int(file, "run.stopAfterFailures", run.stopAfterFailures, null, 1),
     unansweredPolicy: oneOf(file, "run.unansweredPolicy", run.unansweredPolicy, ["next", "wait"], "next"),
+    whenIdle: parseWhenIdle(file, run.whenIdle),
   };
+}
+
+function parseWhenIdle(file, v) {
+  if (v === undefined) return null;
+  const w = plainObject(file, "run.whenIdle", v);
+  onlyKeys(file, "run.whenIdle", w, ["gaps"]);
+  if (w.gaps === undefined) return null;
+  const g = plainObject(file, "run.whenIdle.gaps", w.gaps);
+  onlyKeys(file, "run.whenIdle.gaps", g, ["max", "severity", "paths", "tier"]);
+  if (g.max === undefined) throw new UsageError(`${file}: "run.whenIdle.gaps.max" is required`);
+  const severity = g.severity === undefined ? null : stringList(file, "run.whenIdle.gaps.severity", g.severity);
+  if (severity !== null && severity.length === 0) throw new UsageError(`${file}: "run.whenIdle.gaps.severity" must not be empty`);
+  const paths = stringList(file, "run.whenIdle.gaps.paths", g.paths);
+  if (paths.some((p) => path.isAbsolute(p) || p.split("/").includes(".."))) throw new UsageError(`${file}: "run.whenIdle.gaps.paths" are paths inside the project`);
+  return { gaps: { max: int(file, "run.whenIdle.gaps.max", g.max, null, 1), severity, paths, tier: optionalString(file, "run.whenIdle.gaps.tier", g.tier, null) } };
+}
+
+// The keys of run.whenIdle.gaps that name things of the gap register and the tiers.
+function checkWhenIdle(file, run, gaps, agent) {
+  const rule = run?.whenIdle?.gaps;
+  if (!rule) return;
+  if (!gaps) throw new UsageError(`${file}: "run.whenIdle.gaps" needs a "gaps" register`);
+  rule.severity ??= gaps.severities;
+  for (const sev of rule.severity) if (!gaps.severities.includes(sev)) throw new UsageError(`${file}: "run.whenIdle.gaps.severity" names ${sev}, which is not in "gaps.severities"`);
+  if (rule.tier !== null && !agent.tiers.includes(rule.tier)) throw new UsageError(`${file}: "run.whenIdle.gaps.tier" names ${rule.tier}, which is not in "agent.tiers"`);
 }
 
 function parseRunner(file, v) {
@@ -236,6 +262,9 @@ export function loadProject(projectDir, cwd) {
   }
   const lane = plainObject(file, "lane", json.lane);
   const services = plainObject(file, "services", json.services);
+  const run = parseRun(file, json.run);
+  const agent = parseAgent(file, json.agent, path.dirname(file));
+  checkWhenIdle(file, run, gaps, agent);
   return {
     project: json.project,
     integrationBranch: json.integrationBranch ?? null,
@@ -243,8 +272,8 @@ export function loadProject(projectDir, cwd) {
     lane: { setup: stringList(file, "lane.setup", lane.setup), copy: stringList(file, "lane.copy", lane.copy) },
     gate: stringList(file, "gate", json.gate),
     precheck: stringList(file, "precheck", json.precheck),
-    run: parseRun(file, json.run),
-    agent: parseAgent(file, json.agent, path.dirname(file)),
+    run,
+    agent,
     services: { up: stringList(file, "services.up", services.up), down: stringList(file, "services.down", services.down) },
     idPrefix: json.idPrefix,
     store: { remote: json.store.remote, branch: json.store.branch ?? "main" },

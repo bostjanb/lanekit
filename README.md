@@ -730,7 +730,8 @@ Project file, `run` block (every key optional):
     "attempts": 3,
     "maxTasksPerDay": 6,
     "stopAfterFailures": 3,
-    "unansweredPolicy": "next"
+    "unansweredPolicy": "next",
+    "whenIdle": { "gaps": { "max": 3, "severity": ["blocking", "deferred"], "paths": ["src"], "tier": "standard" } }
   }
 }
 ```
@@ -738,6 +739,8 @@ Project file, `run` block (every key optional):
 `models` is the older way to choose a model, for tasks without a `tier`: it maps the `role` (or the first word of the `stamp`; `[deep @ high]` gives `deep`) to a model name. A task with no match uses `default`; with no `default` the runner does not take it. Prefer `agent.models` (see Agents). `implementPrompt` and `reviewPrompt` are files read from the lane. They may use `{id}`, `{item}`, `{lane}`, `{target}`, `{outcome}`, `{result}` and `{findings}`. Without `reviewPrompt` the review step is skipped. `reviewRounds` bounds the review loop; `attempts` bounds failed runs of one task before it is blocked with a question.
 
 Three keys keep a machine that works alone for days in bounds; each is off when absent. `maxTasksPerDay` caps the tasks the lane starts per calendar day (local time); at the cap the runner idles until the next day and its activity on the status page says so. `stopAfterFailures` pauses the machine, as `lk pause` would, after that many tasks in a row ended waiting for input; `lk resume` lifts it. `unansweredPolicy` says what happens when a task waits for an answer, whether the agent wrote a `blocked` outcome or ran `lk block` itself: `next` (the default) parks the work and goes on with the next eligible task; `wait` starts nothing in the lane until the question is answered.
+
+`whenIdle.gaps` gives an idle lane something useful to do. When no task is eligible, the runner makes one ordinary task, `Close up to 3 gaps`, at the given tier, claims it and runs it like any other. Its text states the rule and lists the gaps it picked: open gaps of the given severities whose surface lies under `paths` and touches no path of a claimed or review task. The task `closes` those gaps and holds their paths, so no other lane collides with it. A lane has at most one such task until it is landed or dropped, none is made while a real task is eligible, and it counts in `maxTasksPerDay`. Off when absent.
 
 Machine file, `runner` block (every key optional):
 

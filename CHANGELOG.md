@@ -95,6 +95,10 @@ and command behaviour may change between minor versions.
   after that many tasks in a row ended in needs-input, until `lk resume`) and
   `run.unansweredPolicy` (`next`, the default, or `wait`). A tick that ends a task in
   needs-input reports `finished <id> (needs input)`. See SPEC 8.11.
+- Fallback work: `run.whenIdle.gaps` (`max`, `severity`, `paths`, `tier`). When no task is
+  eligible, the runner makes and claims one ordinary task `Close up to <n> gaps` whose text
+  states the selection rule and lists the gaps it picked; at most one open per lane, counted
+  in `maxTasksPerDay`. Off by default. See SPEC 8.12.
 
 ### Fixed
 

@@ -17,6 +17,7 @@ import { appendLog, readJournal, readLaneState, runFiles, writeJournal } from ".
 import { takeLock } from "./lock.mjs";
 import { readActive } from "./machine-state.mjs";
 import { startDecision } from "./portfolio.mjs";
+import { createIdleTask, idleGapCandidates, openIdleTask } from "./idle-work.mjs";
 import { writeStatusPage } from "./status-page.mjs";
 import { resolveModel } from "./tiers.mjs";
 import { shortOf } from "./resources.mjs";
@@ -460,6 +461,24 @@ function holdBack(t, state, now = new Date()) {
   return null;
 }
 
+// Whether the lane may make its fallback task (SPEC 8.12): at most one open per lane, only
+// when the rule selects at least one gap and the runner has a model for its tier. The limits
+// of 8.11 are checked afterwards, as for any start.
+function idleWork(t, state) {
+  const rule = t.run.whenIdle?.gaps;
+  if (!rule) return false;
+  const { actor, project } = t.ctx;
+  const open = openIdleTask(state, actor);
+  if (open) {
+    t.log(`whenIdle: ${open.stem} is still open`);
+    return false;
+  }
+  if (!idleGapCandidates(project, state, rule).length) return false;
+  const { model, why } = resolveModel(project, { fm: { kind: "task", tier: rule.tier ?? undefined } });
+  if (model === null) t.log(`whenIdle: not making a task: ${why}`);
+  return model !== null;
+}
+
 async function locked(t) {
   const { ctx, files } = t;
   const { store, machine, lane, actor, home, project } = ctx;
@@ -511,12 +530,13 @@ async function locked(t) {
     if (mine.length) {
       journal = newJournal(t, mine[0]);
     } else {
-      const next = eligibleTasks(state, "server").find((r) => {
+      let next = eligibleTasks(state, "server").find((r) => {
         const { model, why } = resolveModel(project, r);
         if (model === null) t.log(`not starting ${r.stem}: ${why}`);
         return model !== null;
       });
-      if (!next) {
+      const fallback = next ? false : idleWork(t, state);
+      if (!next && !fallback) {
         if (project.services.down.length && readActive(home) === project.project && machineClaims(state, machine).length === 0) {
           down(ctx);
         }
@@ -525,7 +545,7 @@ async function locked(t) {
       }
       const held = holdBack(t, state);
       if (held) {
-        t.log(`not starting ${next.stem}: ${held}`);
+        t.log(`not starting ${next?.stem ?? "a whenIdle task"}: ${held}`);
         t.activity(`idle: ${held}`);
         return { status: "idle", note: held };
       }
@@ -539,6 +559,13 @@ async function locked(t) {
       if (decision.action === "yield") {
         t.log(`yielding to ${decision.to}`);
         return { status: "yielded", note: `yielding to ${decision.to}` };
+      }
+      if (!next) {
+        const id = createIdleTask(store, project, actor, t.run.whenIdle.gaps);
+        if (!id) return { status: "idle" };
+        t.log(`whenIdle: made ${id}`);
+        state = store.load();
+        next = state.byId.get(id);
       }
       try {
         startLane({ ...ctx, state }, next.stem, { heartbeatSec: t.heartbeatSec });
