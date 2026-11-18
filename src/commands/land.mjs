@@ -2,6 +2,7 @@ import { Refused, UsageError } from "../errors.mjs";
 import { git, gitTry } from "../git.mjs";
 import { claimedTasks, machineClaims, refuseIfDirty, requireKey, requireLane } from "../lanes.mjs";
 import { takeLock } from "../lock.mjs";
+import { heavyOf } from "../heavy.mjs";
 import { runCommands } from "../shell.mjs";
 import { refuseRed } from "../result.mjs";
 import { markDone, reminderLines } from "./done.mjs";
@@ -34,7 +35,7 @@ function landOnce(ctx, cwd, target) {
   }
   const head = git(["rev-parse", "HEAD"], { cwd }).trim();
   if (head === old) throw new Refused("nothing to land");
-  runCommands(ctx.project.gate, cwd, ctx.lane.name, target);
+  runCommands(ctx.project.gate, cwd, ctx.lane.name, target, heavyOf(ctx));
   const pushed = gitTry(["push", "origin", `HEAD:refs/heads/${target}`], { cwd });
   if (pushed.code === 0) return { old, head };
   git(["fetch", "--quiet", "origin"], { cwd });

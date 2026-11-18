@@ -53,7 +53,7 @@ async function main(argv) {
   }
   if (mode === "read") ctx.state = store.load({ strict: !mod.meta.lenient });
   const result = await mod.run(ctx);
-  console.log(values.json ? JSON.stringify(result.json, null, 2) : result.text);
+  if (values.json || result.text !== null) console.log(values.json ? JSON.stringify(result.json, null, 2) : result.text);
   return result.exit ?? 0;
 }
 

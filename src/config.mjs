@@ -5,7 +5,7 @@ import { DEFAULT_AGENT } from "./agents/index.mjs";
 import { UsageError } from "./errors.mjs";
 import { DEFAULT_EFFORTS, DEFAULT_TIERS } from "./tiers.mjs";
 
-const KNOWN = ["project", "idPrefix", "store", "gaps", "integrationBranch", "landBranch", "lane", "gate", "services", "stamps", "run", "agent"];
+const KNOWN = ["project", "idPrefix", "store", "gaps", "integrationBranch", "landBranch", "lane", "gate", "services", "stamps", "run", "agent", "precheck"];
 
 function findUp(start, name) {
   for (let dir = start; ; dir = path.dirname(dir)) {
@@ -78,7 +78,7 @@ function parseRun(file, v) {
 
 function parseRunner(file, v) {
   const runner = plainObject(file, "runner", v);
-  onlyKeys(file, "runner", runner, ["agent", "bin", "claude", "wrap", "minFreeMemMb", "minFreeDiskGb", "idleSleepSec", "limitSleepSec"]);
+  onlyKeys(file, "runner", runner, ["agent", "bin", "claude", "wrap", "minFreeMemMb", "minFreeDiskGb", "idleSleepSec", "limitSleepSec", "heavy"]);
   const claude = optionalString(file, "runner.claude", runner.claude, null);
   const bin = optionalString(file, "runner.bin", runner.bin, null);
   if (claude !== null && bin !== null && claude !== bin) {
@@ -88,6 +88,7 @@ function parseRunner(file, v) {
     agent: optionalString(file, "runner.agent", runner.agent, DEFAULT_AGENT),
     bin: bin ?? claude,
     wrap: optionalString(file, "runner.wrap", runner.wrap, ""),
+    heavy: stringList(file, "runner.heavy", runner.heavy),
     minFreeMemMb: number(file, "runner.minFreeMemMb", runner.minFreeMemMb, 1500),
     minFreeDiskGb: number(file, "runner.minFreeDiskGb", runner.minFreeDiskGb, 5),
     idleSleepSec: number(file, "runner.idleSleepSec", runner.idleSleepSec, 300),
@@ -210,6 +211,7 @@ export function loadProject(projectDir, cwd) {
     landBranch: json.landBranch ?? json.integrationBranch ?? null,
     lane: { setup: stringList(file, "lane.setup", lane.setup), copy: stringList(file, "lane.copy", lane.copy) },
     gate: stringList(file, "gate", json.gate),
+    precheck: stringList(file, "precheck", json.precheck),
     run: parseRun(file, json.run),
     agent: parseAgent(file, json.agent, path.dirname(file)),
     services: { up: stringList(file, "services.up", services.up), down: stringList(file, "services.down", services.down) },
