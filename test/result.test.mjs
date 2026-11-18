@@ -202,7 +202,7 @@ test("the dashboard Now row of a review item shows open questions, unverified an
   lkOk(env, ["done", "DEMO-0001", "--result-file", "result.txt"]);
   assert.match(lkOk(env, []), /tester\s+DEMO-0001\s+work\s+red, 2 questions, unverified\s+review \d+m/);
   const working = JSON.parse(lkOk(env, ["--json"])).working[0];
-  assert.deepEqual(working.result, { structured: true, red: true, openQuestions: 2, unverified: true });
+  assert.deepEqual(working.result, { structured: true, red: true, openQuestions: 2, unverified: true, needs: ["red", "open-questions", "unverified"] });
   lkOk(env, ["answer", "DEMO-0003", "ok"]);
   assert.match(lkOk(env, []), /red, 1 question, unverified/);
 });

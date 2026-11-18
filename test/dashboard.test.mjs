@@ -41,7 +41,7 @@ const SNAPSHOT = [
   "",
   "Now",
   "srv:a  DEMO-0004  Parse the instrument file and report every row that fails the checksum  3h",
-  "srv:a  DEMO-0010  task 10  review 5h",
+  "srv:a  DEMO-0010  task 10  no result  review 5h",
   "srv:b  DEMO-0005  task 5  stacked on DEMO-0010  30h  stale?",
   "",
   "Plans",

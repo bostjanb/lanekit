@@ -12,9 +12,23 @@ export function holders(state, now = new Date()) {
     .map((r) => {
       const at = Date.parse(r.fm.claimed_at ?? "");
       const ageMs = Number.isFinite(at) ? Math.max(0, now.getTime() - at) : null;
-      return { actor: r.fm.claimed_by, id: r.stem, title: r.fm.title, state: r.fm.state, claimedAt: r.fm.claimed_at ?? null, stackedOn: asList(r.fm.stacked_on), result: r.fm.state === "review" ? facts(state, r) : null, ageMs, stale: r.fm.state === "claimed" && ageMs !== null && ageMs > CLAIM_STALE_HOURS * HOUR };
+      return { actor: r.fm.claimed_by, id: r.stem, title: r.fm.title, state: r.fm.state, claimedAt: r.fm.claimed_at ?? null, stackedOn: asList(r.fm.stacked_on), result: r.fm.state === "review" ? { ...needsAttention(state, r, now).facts, needs: needsAttention(state, r, now).needs } : null, ageMs, stale: r.fm.state === "claimed" && ageMs !== null && ageMs > CLAIM_STALE_HOURS * HOUR };
     })
     .sort((a, b) => a.actor.localeCompare(b.actor) || a.id.localeCompare(b.id));
+}
+
+export const NEEDS_TEXT = { red: "red result", "open-questions": "open questions", unverified: "unverified", "no-result": "no structured result", "stale-review": "stale review" };
+
+export function needsAttention(state, rec, now = new Date()) {
+  const f = facts(state, rec);
+  const needs = [];
+  if (f.red) needs.push("red");
+  if (f.openQuestions) needs.push("open-questions");
+  if (f.unverified) needs.push("unverified");
+  if (!f.structured) needs.push("no-result");
+  const at = Date.parse(rec.fm.review_at ?? rec.fm.claimed_at ?? "");
+  if (rec.fm.state === "review" && Number.isFinite(at) && now.getTime() - at > REVIEW_STALE_HOURS * HOUR) needs.push("stale-review");
+  return { facts: f, needs };
 }
 
 export function staleReviews(state, now = new Date()) {

@@ -1,0 +1,130 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { parseSince, resultsModel } from "../src/commands/results.mjs";
+import { needsAttention } from "../src/hygiene.mjs";
+import { buildState } from "../src/items.mjs";
+import { NOW, hoursAgo, rec } from "./fixtures.mjs";
+import { lk, lkOk, setup } from "./helpers.mjs";
+
+const task = (n, fm, body = "") => ({ ...rec(`DEMO-${String(n).padStart(4, "0")}`, { kind: "task", title: `task ${n}`, ...fm }), body });
+const green = "\n## Result\n\nbuilt: x\nchecks: unit: 2/2\nattack: y\n";
+const state = (records) => buildState({ config: { idPrefix: "DEMO" }, counters: {}, gaps: new Map(), problems: [] }, records);
+
+test("a result needs attention when it is red, has open questions, is unverified, is missing or its review is stale", () => {
+  const q = rec("DEMO-0090", { kind: "question", title: "q", state: "open" });
+  const s = state([
+    q,
+    task(1, { state: "review", review_at: hoursAgo(1) }, green),
+    task(2, { state: "review", review_at: hoursAgo(1), result_red: "true" }, "\n## Result\n\nbuilt: x\nchecks: unit: 1/2\n"),
+    task(3, { state: "review", review_at: hoursAgo(1) }, "\n## Result\n\nbuilt: x\nquestions: DEMO-0090 q\n"),
+    task(4, { state: "review", review_at: hoursAgo(1) }, "\n## Result\n\nbuilt: x\nunverified: load\n"),
+    task(5, { state: "review", review_at: hoursAgo(1) }),
+    task(6, { state: "review", review_at: hoursAgo(60) }, green),
+    task(7, { state: "review", review_at: hoursAgo(47) }, green),
+  ]);
+  const needs = (n) => needsAttention(s, s.byId.get(`DEMO-000${n}`), NOW).needs;
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7].map(needs), [[], ["red"], ["open-questions"], ["unverified"], ["no-result"], ["stale-review"], []]);
+  const answered = state([rec("DEMO-0090", { kind: "question", title: "q", state: "answered" }), task(3, { state: "review", review_at: hoursAgo(1) }, "\n## Result\n\nbuilt: x\nquestions: DEMO-0090 q\n")]);
+  assert.deepEqual(needsAttention(answered, answered.byId.get("DEMO-0003"), NOW).needs, []);
+});
+
+test("the window holds tasks that reached review or landed since the date, once each", () => {
+  const s = state([
+    task(1, { state: "landed", review_at: hoursAgo(30), landed_at: hoursAgo(2) }, green),
+    task(2, { state: "review", review_at: hoursAgo(3) }, green),
+    task(3, { state: "landed", landed_at: hoursAgo(100) }, green),
+    task(4, { state: "claimed", claimed_at: hoursAgo(1) }),
+    task(5, { state: "landed", review_at: hoursAgo(100), landed_at: hoursAgo(50) }, green),
+  ]);
+  assert.deepEqual(resultsModel(s, new Date(NOW.getTime() - 24 * 3600000), NOW).map((t) => t.id), ["DEMO-0001", "DEMO-0002"]);
+  const rows = resultsModel(s, new Date(NOW.getTime() - 24 * 3600000), NOW);
+  assert.deepEqual(rows[0], { id: "DEMO-0001", title: "task 1", state: "landed", checks: { passed: 2, total: 2 }, questions: 0, gaps: 0, unverified: 0, needs: [] });
+});
+
+test("--since takes dates, date-times and durations and refuses anything else", () => {
+  assert.equal(parseSince("2d", NOW).toISOString(), "2026-06-13T12:00:00.000Z");
+  assert.equal(parseSince("90m", NOW).toISOString(), "2026-06-15T10:30:00.000Z");
+  assert.equal(parseSince("6h", NOW).toISOString(), "2026-06-15T06:00:00.000Z");
+  assert.equal(parseSince("2026-06-01", NOW).toISOString(), "2026-06-01T00:00:00.000Z");
+  assert.equal(parseSince("2026-06-01T10:00:00Z", NOW).toISOString(), "2026-06-01T10:00:00.000Z");
+  for (const bad of ["yesterday", "2x", "", "2026-6-1"]) assert.throws(() => parseSince(bad, NOW), /--since must be a date/);
+});
+
+function world() {
+  const env = setup();
+  for (const t of ["clean", "red", "plain"]) lkOk(env, ["new", "task", "--title", t]);
+  const file = path.join(env.proj, "r.txt");
+  for (const [id, text] of [["DEMO-0001", "built: ok\nchecks: unit: 2/2\nattack: x\n"], ["DEMO-0002", "built: ok\nchecks: unit: 1/2\nquestions: Why?\nunverified: load\n"]]) {
+    lkOk(env, ["claim", id]);
+    fs.writeFileSync(file, text);
+    lkOk(env, ["done", id, "--result-file", "r.txt"]);
+  }
+  lkOk(env, ["claim", "DEMO-0003"]);
+  lkOk(env, ["done", "DEMO-0003", "--result", "text only"]);
+  return env;
+}
+
+test("lk results prints the tasks that need attention in full and folds the clean ones", () => {
+  const env = world();
+  const out = lkOk(env, ["results", "--since", "1d"]);
+  const lines = out.split("\n");
+  assert.match(lines[0], /^since \d{4}-\d\d-\d\d \d\d:\d\d UTC$/);
+  assert.equal(lines[1], "DEMO-0002  review  red  checks 1/2  questions 1  gaps 0  unverified 1  needs: red result, open questions, unverified");
+  assert.equal(lines[2], "DEMO-0003  review  plain  checks -  questions 0  gaps 0  unverified 0  needs: no structured result");
+  assert.equal(lines[3], "1 more finished cleanly");
+  assert.equal(lines.length, 4);
+});
+
+test("--all lists every finished task, clean ones without needs", () => {
+  const env = world();
+  const lines = lkOk(env, ["results", "--since", "1d", "--all"]).split("\n");
+  assert.equal(lines[1], "DEMO-0001  review  clean  checks 2/2  questions 0  gaps 0  unverified 0");
+  assert.equal(lines.length, 4);
+  assert.doesNotMatch(lines.join("\n"), /more finished cleanly/);
+});
+
+test("--json carries the rows, the counts and the window", () => {
+  const env = world();
+  const json = JSON.parse(lkOk(env, ["results", "--since", "1d", "--json"]));
+  assert.equal(json.needsAttention, 2);
+  assert.equal(json.clean, 1);
+  assert.deepEqual(json.tasks.map((t) => t.id), ["DEMO-0002", "DEMO-0003"]);
+  assert.deepEqual(json.tasks[0].needs, ["red", "open-questions", "unverified"]);
+  assert.equal(JSON.parse(lkOk(env, ["results", "--since", "1d", "--all", "--json"])).tasks.length, 3);
+});
+
+test("without --since the window starts at the last lk results of this machine, kept outside the store", () => {
+  const env = world();
+  const first = lkOk(env, ["results"]);
+  assert.match(first.split("\n")[0], /\(no earlier lk results: last 7 days\)$/);
+  assert.match(first, /DEMO-0002/);
+  const home = path.join(env.root, "home-a");
+  const saved = JSON.parse(fs.readFileSync(path.join(home, "results", "demo.json"), "utf8"));
+  assert.ok(Math.abs(Date.parse(saved.lastSeen) - Date.now()) < 60000);
+  const second = lkOk(env, ["results"]);
+  assert.match(second.split("\n")[0], /\(your last lk results\)$/);
+  assert.match(second, /nothing reached review or landed in this window/);
+  assert.doesNotMatch(second, /DEMO-0002/);
+  assert.match(lkOk(env, ["results", "--since", "1d"]), /DEMO-0002/);
+  assert.equal(fs.existsSync(path.join(home, "stores", "demo", "results")), false);
+  assert.equal(lk(env, ["results", "--since", "soon"]).status, 1);
+  assert.equal(lkOk(env, ["results", "--offline", "--since", "1d"]).split("\n")[0].startsWith("since"), true);
+});
+
+test("an explicit --since does not move the last-seen mark", () => {
+  const env = world();
+  lkOk(env, ["results"]);
+  const file = path.join(env.root, "home-a", "results", "demo.json");
+  const before = fs.readFileSync(file, "utf8");
+  lkOk(env, ["results", "--since", "3d"]);
+  assert.equal(fs.readFileSync(file, "utf8"), before);
+});
+
+test("the dashboard Now row flags a review without a structured result", () => {
+  const env = world();
+  assert.match(lkOk(env, []), /DEMO-0003\s+plain\s+no result\s+review/);
+  assert.match(lkOk(env, []), /DEMO-0002\s+red\s+red, 1 question, unverified\s+review/);
+  assert.match(lkOk(env, []), /DEMO-0001\s+clean\s+review/);
+});

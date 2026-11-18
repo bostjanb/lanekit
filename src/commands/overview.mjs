@@ -127,7 +127,7 @@ export function renderDashboard(m, { width = 100, color = false } = {}) {
     const age = h.ageMs === null ? "?" : ago(h.ageMs);
     const left = `${pad(h.actor, actorW)}  ${h.id}  `;
     const stack = h.stackedOn.length ? `  stacked on ${h.stackedOn.join(", ")}` : "";
-    const notes = h.result ? [h.result.red ? "red" : null, h.result.openQuestions ? plural(h.result.openQuestions, "question") : null, h.result.unverified ? "unverified" : null].filter(Boolean) : [];
+    const notes = h.result ? [h.result.red ? "red" : null, h.result.openQuestions ? plural(h.result.openQuestions, "question") : null, h.result.unverified ? "unverified" : null, h.result.needs.includes("no-result") ? "no result" : null].filter(Boolean) : [];
     const right = `${stack}${notes.length ? `  ${notes.join(", ")}` : ""}  ${h.state === "review" ? "review " : ""}${age}${h.stale ? "  stale?" : ""}`;
     const title = fit(h.title, Math.max(8, width - [...left].length - [...right].length));
     out.push(`${left}${title}${right}`.replace("stale?", s.red("stale?")));
