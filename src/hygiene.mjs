@@ -25,7 +25,7 @@ export function needsAttention(state, rec, now = new Date()) {
   if (f.red) needs.push("red");
   if (f.openQuestions) needs.push("open-questions");
   if (f.unverified) needs.push("unverified");
-  if (!f.structured) needs.push("no-result");
+  if (!f.structured && rec.fm.state === "review") needs.push("no-result");
   const at = Date.parse(rec.fm.review_at ?? rec.fm.claimed_at ?? "");
   if (rec.fm.state === "review" && Number.isFinite(at) && now.getTime() - at > REVIEW_STALE_HOURS * HOUR) needs.push("stale-review");
   return { facts: f, needs };

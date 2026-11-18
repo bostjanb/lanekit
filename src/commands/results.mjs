@@ -43,13 +43,14 @@ export function resultsModel(state, since, now = new Date()) {
     .sort((a, b) => a.stem.localeCompare(b.stem))
     .map((r) => {
       const stored = readStored(r.body);
-      const { needs } = needsAttention(state, r, now);
+      const { needs, facts } = needsAttention(state, r, now);
       const totals = stored && stored.checks.length ? checkTotals(stored) : null;
-      return { id: r.stem, title: r.fm.title, state: r.fm.state, checks: totals, questions: stored?.questions.length ?? 0, gaps: stored?.gaps.length ?? 0, unverified: stored?.unverified.length ?? 0, needs };
+      return { id: r.stem, title: r.fm.title, state: r.fm.state, checks: totals, questions: stored?.questions.length ?? 0, gaps: stored?.gaps.length ?? 0, unverified: stored?.unverified.length ?? 0, needs, noResult: !facts.structured };
     });
 }
 
-const facts = (t) => `checks ${t.checks ? `${t.checks.passed}/${t.checks.total}` : "-"}  questions ${t.questions}  gaps ${t.gaps}  unverified ${t.unverified}`;
+const NO_RESULT = "(no result recorded)";
+const factsText = (t) => `checks ${t.checks ? `${t.checks.passed}/${t.checks.total}` : "-"}  questions ${t.questions}  gaps ${t.gaps}  unverified ${t.unverified}`;
 
 export function run(ctx) {
   if (ctx.positionals.length) throw new UsageError(`usage: ${USAGE}`);
@@ -62,8 +63,13 @@ export function run(ctx) {
   const clean = rows.filter((t) => !t.needs.length);
   const shown = ctx.values.all ? rows : attention;
   const lines = [`since ${since.toISOString().slice(0, 16).replace("T", " ")} UTC${explicit ? "" : previous ? " (your last lk results)" : ` (no earlier lk results: last ${DEFAULT_DAYS} days)`}`];
-  for (const t of shown) lines.push(`${t.id}  ${t.state}  ${t.title}  ${facts(t)}${t.needs.length ? `  needs: ${t.needs.map((n) => NEEDS_TEXT[n]).join(", ")}` : ""}`);
-  if (!ctx.values.all && clean.length) lines.push(`${clean.length} more finished cleanly`);
+  for (const t of shown) {
+    const needs = t.needs.length ? `  needs: ${t.needs.map((n) => NEEDS_TEXT[n]).join(", ")}` : t.noResult ? `  ${NO_RESULT}` : "";
+    lines.push(`${t.id}  ${t.state}  ${t.title}  ${factsText(t)}${needs}`);
+  }
+  const bare = clean.filter((t) => t.noResult).length;
+  const marker = bare === 0 ? "" : bare === clean.length ? ` ${NO_RESULT}` : ` (${bare} with no result recorded)`;
+  if (!ctx.values.all && clean.length) lines.push(`${clean.length} more finished cleanly${marker}`);
   if (!rows.length) lines.push("nothing reached review or landed in this window");
   if (!explicit) {
     try {
@@ -71,5 +77,5 @@ export function run(ctx) {
       fs.writeFileSync(seenFile(ctx), `${JSON.stringify({ lastSeen: now.toISOString() })}\n`);
     } catch {}
   }
-  return { text: lines.join("\n"), json: { since: since.toISOString(), needsAttention: attention.length, clean: clean.length, tasks: shown } };
+  return { text: lines.join("\n"), json: { since: since.toISOString(), needsAttention: attention.length, clean: clean.length, cleanWithoutResult: bare, tasks: shown } };
 }

@@ -26,6 +26,8 @@ test("a result needs attention when it is red, has open questions, is unverified
   ]);
   const needs = (n) => needsAttention(s, s.byId.get(`DEMO-000${n}`), NOW).needs;
   assert.deepEqual([1, 2, 3, 4, 5, 6, 7].map(needs), [[], ["red"], ["open-questions"], ["unverified"], ["no-result"], ["stale-review"], []]);
+  const landed = state([task(8, { state: "landed", landed_at: hoursAgo(1) }), task(9, { state: "landed", landed_at: hoursAgo(1), result_red: "true" }, "\n## Result\n\nbuilt: x\nchecks: unit: 1/2\n")]);
+  assert.deepEqual(["DEMO-0008", "DEMO-0009"].map((id) => needsAttention(landed, landed.byId.get(id), NOW).needs), [[], ["red"]]);
   const answered = state([rec("DEMO-0090", { kind: "question", title: "q", state: "answered" }), task(3, { state: "review", review_at: hoursAgo(1) }, "\n## Result\n\nbuilt: x\nquestions: DEMO-0090 q\n")]);
   assert.deepEqual(needsAttention(answered, answered.byId.get("DEMO-0003"), NOW).needs, []);
 });
@@ -40,7 +42,7 @@ test("the window holds tasks that reached review or landed since the date, once 
   ]);
   assert.deepEqual(resultsModel(s, new Date(NOW.getTime() - 24 * 3600000), NOW).map((t) => t.id), ["DEMO-0001", "DEMO-0002"]);
   const rows = resultsModel(s, new Date(NOW.getTime() - 24 * 3600000), NOW);
-  assert.deepEqual(rows[0], { id: "DEMO-0001", title: "task 1", state: "landed", checks: { passed: 2, total: 2 }, questions: 0, gaps: 0, unverified: 0, needs: [] });
+  assert.deepEqual(rows[0], { id: "DEMO-0001", title: "task 1", state: "landed", checks: { passed: 2, total: 2 }, questions: 0, gaps: 0, unverified: 0, needs: [], noResult: false });
 });
 
 test("--since takes dates, date-times and durations and refuses anything else", () => {
@@ -127,4 +129,24 @@ test("the dashboard Now row flags a review without a structured result", () => {
   assert.match(lkOk(env, []), /DEMO-0003\s+plain\s+no result\s+review/);
   assert.match(lkOk(env, []), /DEMO-0002\s+red\s+red, 1 question, unverified\s+review/);
   assert.match(lkOk(env, []), /DEMO-0001\s+clean\s+review/);
+});
+
+test("a landed task without a structured result is folded into the clean line with a marker, a review one is not", () => {
+  const env = world();
+  lkOk(env, ["new", "task", "--title", "landed plain"]);
+  lkOk(env, ["claim", "DEMO-0005"]);
+  lkOk(env, ["done", "DEMO-0005", "--landed", "--result", "text only"]);
+  const lines = lkOk(env, ["results", "--since", "1d"]).split("\n");
+  assert.equal(lines[2], "DEMO-0003  review  plain  checks -  questions 0  gaps 0  unverified 0  needs: no structured result");
+  assert.equal(lines[3], "2 more finished cleanly (1 with no result recorded)");
+  assert.equal(lines.length, 4);
+  const all = lkOk(env, ["results", "--since", "1d", "--all"]).split("\n");
+  assert.equal(all[4], "DEMO-0005  landed  landed plain  checks -  questions 0  gaps 0  unverified 0  (no result recorded)");
+  const json = JSON.parse(lkOk(env, ["results", "--since", "1d", "--json"]));
+  assert.deepEqual([json.needsAttention, json.clean, json.cleanWithoutResult], [2, 2, 1]);
+  const only = setup();
+  lkOk(only, ["new", "task", "--title", "bare"]);
+  lkOk(only, ["claim", "DEMO-0001"]);
+  lkOk(only, ["done", "DEMO-0001", "--landed"]);
+  assert.deepEqual(lkOk(only, ["results", "--since", "1d"]).split("\n").slice(1), ["1 more finished cleanly (no result recorded)"]);
 });

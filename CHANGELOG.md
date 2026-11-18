@@ -98,6 +98,10 @@ and command behaviour may change between minor versions.
 
 ### Changed
 
+- `lk results`: a task without a structured result needs attention only while it is in
+  `review`. A landed one is counted in the `finished cleanly` line, marked `(no result
+  recorded)`; JSON adds `cleanWithoutResult` and a `noResult` flag per row. The dashboard Now
+  rows share the classification. See SPEC 13.4.
 - Documentation rewritten for first-time readers: README, a topic-organised SPEC,
   CONTRIBUTING.
 - Package metadata (`repository`, `keywords`, `author`, `files`).

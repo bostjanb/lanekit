@@ -1119,16 +1119,20 @@ instead of every result. It lists the tasks that reached `review` or `landed` in
 explicit `--since` does not move the mark.
 
 A task **needs attention** when its result is red (`result_red`), has an open question among
-its recorded questions, has a non-empty `unverified`, has no structured result (13.1), or is
-in `review` for more than 48 hours (`review_at`, else `claimed_at`). The reasons are the
+its recorded questions, has a non-empty `unverified`, is in `review` without a structured
+result (13.1), or is in `review` for more than 48 hours (`review_at`, else `claimed_at`). The reasons are the
 codes `red`, `open-questions`, `unverified`, `no-result`, `stale-review`; the dashboard Now
-row of a review task uses the same classification (9.4).
+row of a review task uses the same classification (9.4). A landed task without a structured
+result does not need attention: what landed is no longer waiting for a reader.
 
 The output is a line `since <UTC date time>` and one line per task that needs attention: `<id>
 <state> <title> checks <passed>/<total> questions <n> gaps <n> unverified <n> needs: <reasons>`
-(`checks -` without checks), then `N more finished cleanly`. `--all` lists the clean tasks as
-well, without the last line. JSON: `{ since, needsAttention, clean, tasks }`, `tasks` being the
-printed rows with `needs` as codes.
+(`checks -` without checks), then `N more finished cleanly`, followed by `(no result
+recorded)` when none of them has a structured result or `(M with no result recorded)` when
+some do not. `--all` lists the clean tasks as well, a clean one without a result ending in
+`(no result recorded)`, and leaves out the last line. JSON: `{ since, needsAttention, clean,
+cleanWithoutResult, tasks }`, `tasks` being the printed rows with `needs` as codes and
+`noResult` true for a task without a structured result.
 
 ### 13.5 `lk exclusive` and heavy commands
 
