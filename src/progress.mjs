@@ -6,9 +6,58 @@ export const MIN_LANDINGS = 3;
 const FAST = 1.3;
 const SLOW = 0.7;
 
-export function weightOf(rec) {
+const MIN_CLASS = 3;
+const CAP_HOURS = 48;
+const HOUR = 3600000;
+const cache = new WeakMap();
+
+const median = (xs) => {
+  const v = [...xs].sort((a, b) => a - b);
+  const m = v.length >> 1;
+  return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+};
+
+export const sizeClass = (rec) => asList(rec.fm.stamp).join(" ") || "none";
+
+function explicit(rec) {
   const n = Number(rec.fm.estimate);
-  return Number.isFinite(n) && n > 0 ? n : 1;
+  return rec.fm.estimate !== undefined && Number.isFinite(n) && n > 0 ? n : null;
+}
+
+export function weights(state) {
+  const hit = cache.get(state);
+  if (hit && hit.records === state.records) return hit.map;
+  const classes = new Map();
+  const all = [];
+  for (const r of state.records) {
+    if (r.fm.kind !== "task" || r.fm.state !== "landed") continue;
+    const from = Date.parse(r.fm.claimed_at ?? "");
+    const to = Date.parse(r.fm.landed_at ?? "");
+    if (!Number.isFinite(from) || !Number.isFinite(to) || to < from) continue;
+    const hours = Math.min(CAP_HOURS, (to - from) / HOUR);
+    all.push(hours);
+    const key = sizeClass(r);
+    classes.set(key, [...(classes.get(key) ?? []), hours]);
+  }
+  const base = all.length ? median(all) : 0;
+  const map = new Map();
+  for (const r of state.records) {
+    if (r.fm.kind !== "task") continue;
+    const own = explicit(r);
+    if (own !== null) {
+      map.set(r.stem, { weight: own, source: "explicit" });
+      continue;
+    }
+    const sample = classes.get(sizeClass(r)) ?? [];
+    const w = sample.length >= MIN_CLASS && base > 0 ? median(sample) / base : 0;
+    map.set(r.stem, w > 0 ? { weight: w, source: "calibrated" } : { weight: 1, source: "default" });
+  }
+  cache.set(state, { records: state.records, map });
+  return map;
+}
+
+export function weightOf(state, rec) {
+  return weights(state).get(rec.stem)?.weight ?? 1;
 }
 
 export function isInternal(state, rec) {
@@ -61,14 +110,15 @@ function waitingEntry(rec) {
 }
 
 export function summarise(state, tasks, questions = []) {
-  const g = { done: cell(), inFlight: cell(), todo: cell(), blocked: cell(), blockedOnAnswers: cell(), unestimated: 0 };
+  const g = { sources: { explicit: 0, calibrated: 0, default: 0 }, done: cell(), inFlight: cell(), todo: cell(), blocked: cell(), blockedOnAnswers: cell(), unestimated: 0 };
   const waiting = new Map();
   const wait = (rec) => waiting.has(rec.stem) || waiting.set(rec.stem, waitingEntry(rec));
   for (const q of questions) if (q.fm.state === "open") wait(q);
   for (const rec of tasks) {
     const kind = classify(state, rec);
     if (kind === null) continue;
-    const w = weightOf(rec);
+    const { weight: w, source } = weights(state).get(rec.stem) ?? { weight: 1, source: "default" };
+    g.sources[source] += 1;
     g[kind].weight += w;
     g[kind].count += 1;
     if (rec.fm.estimate === undefined) g.unestimated += 1;
@@ -103,7 +153,7 @@ export function velocity(state, now = new Date()) {
     if (r.fm.kind !== "task" || r.fm.state !== "landed") continue;
     const at = Date.parse(r.fm.landed_at ?? "");
     if (!Number.isFinite(at) || at < from || at > now.getTime()) continue;
-    weight += weightOf(r);
+    weight += weightOf(state, r);
     landings += 1;
   }
   return { landings, weight, perDay: weight / WINDOW_DAYS };
@@ -125,14 +175,23 @@ export function forecast(group, vel, now = new Date()) {
   };
 }
 
-export function forecastText(f) {
+export function forecastText(f, { callout = true } = {}) {
   if (!f.ok) return f.reason === "nothing remaining" ? "nothing remaining" : "no forecast yet";
   const base = f.from === f.to ? `ETA ${f.from}` : `ETA ${f.from} to ${f.to}`;
-  return f.waitingWeight > 0 ? `${base} (${fmt(f.waitingWeight)} of the remaining ${fmt(f.remainingWeight)} wait on answers)` : base;
+  return f.waitingWeight > 0 && callout ? `${base} (${calloutText(f)})` : base;
+}
+
+export function calloutText(f) {
+  return `${fmt(f.waitingWeight)} of the remaining ${fmt(f.remainingWeight)} wait on answers`;
 }
 
 export function fmt(n) {
   return String(Math.round(n * 100) / 100);
+}
+
+export function roughNote(g) {
+  const total = g.sources.explicit + g.sources.calibrated + g.sources.default;
+  return g.sources.default * 2 > total ? `estimates are rough: ${g.sources.default} of ${total} items have no size yet` : null;
 }
 
 export function percentText(g) {

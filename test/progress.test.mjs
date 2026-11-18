@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildState } from "../src/items.mjs";
-import { bar, forecast, forecastText, planProgress, summarise, velocity } from "../src/progress.mjs";
+import { bar, forecast, forecastText, planProgress, roughNote, summarise, velocity, weights } from "../src/progress.mjs";
 
 const NOW = new Date("2026-06-15T12:00:00.000Z");
 const daysAgo = (n) => new Date(NOW.getTime() - n * 86400000).toISOString();
@@ -139,4 +139,60 @@ test("plans carry phases in plan order with their own progress", () => {
   const [p] = planProgress(state, NOW).plans;
   assert.equal(p.priority, 3);
   assert.deepEqual(p.phases.map((x) => [x.phase, x.percent]), [["a", 100], ["b", 0], [null, 0]]);
+});
+
+function timed(n, hours, fm = {}) {
+  const landedAt = new Date(NOW.getTime() - n * 3600000).toISOString();
+  const claimedAt = new Date(NOW.getTime() - n * 3600000 - hours * 3600000).toISOString();
+  return task(100 + n, { state: "landed", claimed_at: claimedAt, landed_at: landedAt, ...fm });
+}
+
+test("weights are calibrated by size class once three tasks share it, normalised to the project median", () => {
+  const records = [
+    timed(1, 1, { stamp: "small" }),
+    timed(2, 1, { stamp: "small" }),
+    timed(3, 1, { stamp: "small" }),
+    timed(4, 4, { stamp: "big" }),
+    timed(5, 4, { stamp: "big" }),
+    timed(6, 4, { stamp: "big" }),
+    timed(7, 2),
+    task(1, { stamp: "small" }),
+    task(2, { stamp: "big" }),
+    task(3, { stamp: "rare" }),
+    task(4, { stamp: "big", estimate: "9" }),
+  ];
+  const state = world(records);
+  const w = weights(state);
+  assert.deepEqual(w.get("DEMO-0001"), { weight: 0.5, source: "calibrated" });
+  assert.deepEqual(w.get("DEMO-0002"), { weight: 2, source: "calibrated" });
+  assert.deepEqual(w.get("DEMO-0003"), { weight: 1, source: "default" });
+  assert.deepEqual(w.get("DEMO-0004"), { weight: 9, source: "explicit" });
+  const g = summarise(state, state.records.filter((r) => r.fm.kind === "task" && r.fm.state === "open"));
+  assert.deepEqual(g.sources, { explicit: 1, calibrated: 2, default: 1 });
+  assert.equal(g.todo.weight, 12.5);
+});
+
+test("calibration caps parked durations at 48 hours and ignores undated landings", () => {
+  const records = [
+    timed(1, 500, { stamp: "x" }),
+    timed(2, 500, { stamp: "x" }),
+    timed(3, 500, { stamp: "x" }),
+    timed(4, 24),
+    timed(5, 24),
+    timed(6, 24),
+    task(50, { stamp: "x", state: "landed" }),
+    task(1, { stamp: "x" }),
+  ];
+  const state = world(records);
+  assert.ok(Math.abs(weights(state).get("DEMO-0001").weight - 48 / 36) < 1e-9);
+});
+
+test("with fewer than three samples every unestimated weight is 1 and the rough note appears past half", () => {
+  const state = world([timed(1, 3, { stamp: "a" }), timed(2, 3, { stamp: "a" }), task(1, { stamp: "a" }), task(2, { estimate: "2" })]);
+  assert.equal(weights(state).get("DEMO-0001").source, "default");
+  const g = summarise(state, state.records);
+  assert.equal(g.sources.default, 3);
+  assert.equal(roughNote(g), "estimates are rough: 3 of 4 items have no size yet");
+  const sized = world([task(1, { estimate: "1" }), task(2, { estimate: "2" })]);
+  assert.equal(roughNote(summarise(sized, sized.records)), null);
 });
