@@ -49,7 +49,7 @@ export function costTable(state, from) {
 
 const costCell = (c) => (c.medianCost === null ? "not reported by the agent" : `${fmt(c.medianCost)} ${c.unit}`);
 
-export function reportModel(state, { audience = "team", since, planKey, now = new Date(), gaps = null, activities = [] }) {
+export function reportModel(state, { audience = "team", since, planKey, now = new Date(), gaps = null, activities = [], checkouts = [] }) {
   const client = audience === "client";
   const from = Date.parse(since);
   const tasks = state.records.filter((r) => r.fm.kind === "task");
@@ -103,7 +103,7 @@ export function reportModel(state, { audience = "team", since, planKey, now = ne
   if (!client) {
     model.cost = costTable(state, from);
     if (model.cost === null) delete model.cost;
-    model.lanesAndHosts = lanesAndHosts(state, now, activities);
+    model.lanesAndHosts = lanesAndHosts(state, now, activities, checkouts);
     model.stale = holders(state, now).filter((h) => h.stale).map((h) => `${h.id} (${h.actor}, ${ago(h.ageMs)})`);
     model.staleReviews = staleReviews(state, now).map((h) => `${h.id} (${h.actor}, ${ago(h.ageMs)})`);
   }

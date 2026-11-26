@@ -1,5 +1,5 @@
 import { stageActivity } from "../activity.mjs";
-import { eligibleTasks, ineligibility, stackableBases } from "../eligibility.mjs";
+import { eligibleTasks, ineligibility, stackBases } from "../eligibility.mjs";
 import { Refused } from "../errors.mjs";
 import { getRecord, oneId, saveOne, updated } from "../items.mjs";
 import { refuseTier, tierRank } from "../tiers.mjs";
@@ -27,8 +27,8 @@ export function pickTask(state, id, laneKind, stacked = false, tier = undefined)
 
 export function claimTask(store, id, actor, laneKind, stacked = false, tier = undefined) {
   return store.write((state) => {
-    const rec = pickTask(state, id, laneKind, stacked, tier);
-    const bases = stacked ? stackableBases(state, rec) : [];
+    const rec = pickTask(state, typeof id === "function" ? id(state) : id, laneKind, stacked, tier);
+    const bases = stacked ? stackBases(state, rec) : [];
     const next = updated(rec, { state: "claimed", claimed_by: actor, claimed_at: new Date().toISOString(), stacked_on: bases.length ? bases : undefined });
     return saveOne(state, next, `claim(${rec.stem}): ${actor}`, rec.stem);
   });

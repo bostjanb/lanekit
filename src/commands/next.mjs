@@ -1,17 +1,53 @@
-import { UsageError } from "../errors.mjs";
-import { eligibleTasks } from "../eligibility.mjs";
-import { asList } from "../items.mjs";
+import { activityWrites } from "../activity.mjs";
+import { Refused, UsageError } from "../errors.mjs";
+import { eligibleTasks, takeableTasks } from "../eligibility.mjs";
+import { asList, splitList } from "../items.mjs";
+import { agentOf, resolveModel } from "../tiers.mjs";
+import { claimTask } from "./claim.mjs";
 
 export const meta = {
-  usage: "lk next [--lane dev|server] [-n N]",
-  summary: "The first N eligible tasks",
+  usage: "lk next [--lane dev|server] [-n N]\n  lk next --take --max-tier <t> [--as <actor>] [--lane dev|server] [--skip <ids>] [--allow-held]",
+  summary: "The first N eligible tasks, or claim the first one with --take",
   mode: "read",
-  options: { lane: { type: "string" }, n: { type: "string", short: "n" } },
+  options: { lane: { type: "string" }, n: { type: "string", short: "n" }, take: { type: "boolean" }, as: { type: "string" }, "max-tier": { type: "string" }, skip: { type: "string" }, "allow-held": { type: "boolean" } },
 };
+
+class NothingToTake extends Error {}
+
+function take(ctx, lane) {
+  const { values } = ctx;
+  const maxTier = values["max-tier"];
+  if (maxTier === undefined) throw new UsageError("--take needs --max-tier <tier>");
+  const { tiers } = agentOf(ctx.state.config);
+  if (!tiers.includes(maxTier)) throw new UsageError(`--max-tier ${maxTier} is not one of ${tiers.join(", ")}`);
+  if (values.n !== undefined) throw new UsageError("--take takes one task; -n does not apply");
+  if (values.offline) throw new UsageError("--take writes; it refuses --offline");
+  const actor = values.as ?? ctx.actor;
+  const skip = new Set(splitList(values.skip) ?? []);
+  let taken = null;
+  if (ctx.lane && actor === ctx.actor) ctx.store.stage(() => (taken ? activityWrites(ctx.store.dir, actor, `building ${taken.id}`) : {}));
+  const pick = (state) => {
+    const held = state.records.find((r) => r.fm.kind === "task" && r.fm.state === "claimed" && r.fm.claimed_by === actor);
+    if (held && !values["allow-held"]) throw new Refused(`${actor} still holds ${held.stem}; finish, park or release it first, or pass --allow-held`);
+    const rec = takeableTasks(state, lane, maxTier).find((r) => !skip.has(r.stem));
+    if (!rec) throw new NothingToTake();
+    taken = { id: rec.stem, plan: rec.fm.plan ?? null, model: resolveModel(state.config, rec).model, tier: rec.fm.tier ?? null, stamp: rec.fm.stamp ?? null, claimed_by: actor };
+    return rec.stem;
+  };
+  try {
+    claimTask(ctx.store, pick, actor, lane, false, maxTier);
+  } catch (e) {
+    if (!(e instanceof NothingToTake)) throw e;
+    return { text: `nothing to take for tier ${maxTier}`, json: null, exit: 3 };
+  }
+  return { text: `${taken.id}:${taken.plan ?? "-"}:${taken.model}`, json: taken };
+}
 
 export function run(ctx) {
   const { lane, n } = ctx.values;
   if (lane !== undefined && !["dev", "server"].includes(lane)) throw new UsageError("--lane must be dev or server");
+  if (ctx.values.take) return take(ctx, lane);
+  if (["as", "max-tier", "skip", "allow-held"].some((k) => ctx.values[k] !== undefined)) throw new UsageError("--as, --max-tier, --skip and --allow-held need --take");
   const count = n === undefined ? 5 : Number(n);
   if (!Number.isInteger(count) || count < 1) throw new UsageError("-n must be a positive integer");
   const tasks = eligibleTasks(ctx.state, lane)

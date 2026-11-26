@@ -4,7 +4,7 @@ import { stageActivity } from "../activity.mjs";
 import { Refused, UsageError } from "../errors.mjs";
 import { git, gitTry } from "../git.mjs";
 import { claimedTasks, machineClaims, refuseIfDirty, requireKey, requireLane } from "../lanes.mjs";
-import { stackableBases } from "../eligibility.mjs";
+import { stackBases } from "../eligibility.mjs";
 import { claimTask, pickTask } from "./claim.mjs";
 import { up } from "./up.mjs";
 
@@ -31,7 +31,7 @@ export function startLane(ctx, id, { stacked = false, tier = undefined, heartbea
   refuseUnintegrated(cwd, branch, target);
   if (stacked && id === null) throw new Refused("--stacked needs an item id");
   const rec = pickTask(ctx.state, id, lane.kind ?? "dev", stacked, tier);
-  const bases = stacked ? stackableBases(ctx.state, rec) : [];
+  const bases = stacked ? stackBases(ctx.state, rec) : [];
   if (bases.length > 1) throw new Refused(`${rec.stem} would stack on ${bases.length} items; start it from the integration branch once they land`);
   const from = bases.length ? `origin/review/${bases[0]}` : `origin/${target}`;
   if (gitTry(["rev-parse", "--verify", "-q", from], { cwd }).code !== 0) throw new Refused(`${from} does not exist`);

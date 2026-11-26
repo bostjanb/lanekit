@@ -4,10 +4,31 @@ All notable changes to lanekit are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). lanekit is pre-1.0: file formats
 and command behaviour may change between minor versions.
 
-## [Unreleased]
+## [0.8.0] - 2026-11-26
 
 ### Added
 
+- `lk next --take --max-tier <t> [--as <actor>]` claims the first task a session of that tier
+  may take and prints `<id>:<plan>:<model>`, or exits 3 when none fits. A task without `tier`
+  counts as the strongest tier; a task without a model is never taken. Selection runs inside
+  the claim's write, so two lanes never take the same task. `docs/queue.md` holds the
+  reference queue loop. See SPEC 3.
+- `lk park <id> --note <text> [--patch <file>]` gives a claimed task back through the same
+  change as `lk release` and records the note and the patch location in a `## Parked`
+  section. `lk next --take` now refuses while the actor holds a claimed task (exit 2) unless
+  `--allow-held` is given, and passes over the tasks in `--skip <ids>`. The reference queue in
+  `docs/queue.md` resumes a turn-limit stop once, then saves the work as a patch beside the
+  agent's output, parks the task, resets the lane and takes the next one. See SPEC 3 and 5.
+- `lk ui [--who <name>]` shows the questions that wait on the owner in the terminal, oldest
+  first, with the recommended option first. A number key answers through the same write as
+  `lk answer`, which gains `--note <text>`. Without a terminal it prints the inbox. See SPEC 5.
+- Stacked claims may overlap tasks in `review` and record them in `stacked_on`; a claimed
+  task still collides. See SPEC 3.
+- Lanes and hosts: every registered lane of the project has a row, and a lane with a dirty
+  tree or unpushed commits but no claim shows `working, unclaimed`. See SPEC 9.6.
+- Lanes and hosts: a lane that lands another lane's task is credited with `landed for
+  others 14d <n>`, gets a row even when it never claims, and its latest such landing counts
+  for `idle since`. Read from the `landed` run record. See SPEC 9.6.
 - Plan documents: one Markdown file holds a plan and its work breakdown in a ```lanekit
   block. `lk plan check`, `lk plan apply [--dry-run]`, `lk plan show [--format md]` and
   `lk plan export`. Apply allocates ids, writes them back into the document, never changes

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { eligibleTasks, ineligibility } from "../src/eligibility.mjs";
+import { eligibleTasks, ineligibility, overlapBases } from "../src/eligibility.mjs";
 import { buildState } from "../src/items.mjs";
 import { commitIn, git, lk, lkIn, lkOk, lkOkIn, makeLane, projectRepo, setup, storeDir } from "./helpers.mjs";
 
@@ -104,4 +104,36 @@ test("lk start --stacked cuts the lane from the base's review branch and refuses
   assert.equal(git(laneB, "rev-parse", "HEAD").trim(), git(origin, "rev-parse", `refs/heads/review/${a}`).trim());
   assert.match(read(env, b), new RegExp(`^stacked_on: \\[${a}\\]$`, "m"));
   assert.equal(lkIn(env, laneB, ["start", "--stacked"]).status, 2);
+});
+
+test("a stacked claim may overlap items in review, records them, and still refuses a claimed collision", () => {
+  const state = world([
+    t(1, { state: "review", claimed_by: "m:a", paths: ["src/a/"] }),
+    t(2, { state: "review", claimed_by: "m:a", paths: ["src/b/"] }),
+    t(3, { state: "open", paths: ["src/a/"] }),
+    t(4, { paths: ["src/a/x.ts", "src/b/"] }),
+    t(5, { state: "claimed", claimed_by: "m:b", paths: ["src/b/y.ts"] }),
+    t(6, { paths: ["src/a/"] }),
+  ]);
+  const by = (n, opts) => ineligibility(state, state.byId.get(`DEMO-000${n}`), undefined, opts);
+  assert.deepEqual(by(4, { stacked: true }), ["paths overlap DEMO-0005"]);
+  assert.ok(by(4).some((r) => /overlap DEMO-0001/.test(r)));
+  assert.deepEqual(by(6, { stacked: true }), []);
+  assert.deepEqual(by(6), ["paths overlap DEMO-0001"]);
+  assert.deepEqual(overlapBases(state, state.byId.get("DEMO-0004")), ["DEMO-0001", "DEMO-0002"]);
+  assert.equal(eligibleTasks(state).some((r) => r.stem === "DEMO-0003"), false);
+});
+
+test("lk claim --stacked over review overlap records stacked_on and then locks its paths", () => {
+  const env = setup();
+  const a = lkOk(env, ["new", "task", "--title", "base", "--paths", "src/"]);
+  const b = lkOk(env, ["new", "task", "--title", "on top", "--paths", "src/x/"]);
+  const c = lkOk(env, ["new", "task", "--title", "other", "--paths", "src/x/y.ts"]);
+  lkOk(env, ["claim", a]);
+  lkOk(env, ["done", a]);
+  assert.equal(lk(env, ["claim", b]).status, 2);
+  lkOk(env, ["claim", b, "--stacked"]);
+  assert.match(read(env, b), new RegExp(`stacked_on:.*${a}`));
+  assert.match(lkOk(env, ["show", b]), new RegExp(a));
+  assert.equal(lk(env, ["claim", c, "--stacked"]).status, 2);
 });

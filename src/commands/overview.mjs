@@ -4,7 +4,7 @@ import { eligibleTasks } from "../eligibility.mjs";
 import { gitTry } from "../git.mjs";
 import { gapSummary } from "../gaps.mjs";
 import { holders } from "../hygiene.mjs";
-import { hostsLines, lanesAndHosts } from "../hosts.mjs";
+import { hostsLines, lanesAndHosts, probeLanes } from "../hosts.mjs";
 import { readJournal, runFiles } from "../journal.mjs";
 import { bar, calloutText, comparePlans, fmt, forecastText, isLive, overall, percentText, planProgress, roughNote } from "../progress.mjs";
 import { ago, colourWanted, fit, pad, paintBar, plural, styler, widthOf } from "../term.mjs";
@@ -89,7 +89,7 @@ export function dashboardModel(ctx, now = new Date()) {
     waitingOnOthers: othersWaiting(state, machine.user),
     gaps: project.gaps ? gapSummary(project, now) : null,
     nextUp: next,
-    lanesAndHosts: lanesAndHosts(state, now, liveActivities(store.dir, machine, project.project)),
+    lanesAndHosts: lanesAndHosts(state, now, liveActivities(store.dir, machine, project.project), probeLanes(machine, project.project)),
     user: machine.user,
   };
 }

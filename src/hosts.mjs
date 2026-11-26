@@ -1,4 +1,6 @@
 import { heartbeatStale } from "./activity.mjs";
+import { expandHome, laneActor } from "./config.mjs";
+import { gitTry } from "./git.mjs";
 import { weightOf } from "./progress.mjs";
 
 const DAY = 86400000;
@@ -14,6 +16,15 @@ function median(xs) {
   const v = [...xs].sort((a, b) => a - b);
   const m = v.length >> 1;
   return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+}
+
+// Who landed a task: the actor of the last `landed` line of its run log (SPEC 2.4). A lane
+// that gates and lands another lane's review does work that `claimed_by` never shows.
+const LANDED_RUN = /^- (\S+) (\S+) landed(?= |$)/gm;
+function lander(r) {
+  let last = null;
+  for (const m of (r.body ?? "").matchAll(LANDED_RUN)) if (ms(m[1]) !== null) last = { at: ms(m[1]), actor: m[2] };
+  return last;
 }
 
 function stats(state, tasks, now, totalWeight) {
@@ -39,6 +50,27 @@ function stats(state, tasks, now, totalWeight) {
   };
 }
 
+// What each registered lane of this project holds on disk (SPEC 9.6): `missing`, `not-a-repo`,
+// `working` (a dirty tree, or commits on no remote ref) or `clean`. Never an error.
+export function probeLanes(machine, project) {
+  return machine.lanes
+    .filter((l) => l.project === project)
+    .map((l) => {
+      const cwd = expandHome(l.path);
+      const actor = laneActor(machine, l);
+      let status;
+      try {
+        status = gitTry(["status", "--porcelain"], { cwd });
+      } catch {
+        return { actor, state: "missing" };
+      }
+      if (status.code !== 0) return { actor, state: "not-a-repo" };
+      const ahead = gitTry(["rev-list", "--count", "HEAD", "--not", "--remotes"], { cwd });
+      const unpushed = ahead.code === 0 ? Number(ahead.stdout.trim()) || 0 : 0;
+      return { actor, state: status.stdout.trim() !== "" || unpushed > 0 ? "working" : "clean" };
+    });
+}
+
 function activityRow(a, now) {
   if (!a) return null;
   const age = (iso) => (iso === null ? null : Math.max(0, now.getTime() - Date.parse(iso)));
@@ -47,7 +79,7 @@ function activityRow(a, now) {
 
 // `activities` are the lane activity records of the store (SPEC 8.10); a lane with a record
 // and no task yet still gets a row.
-export function lanesAndHosts(state, now = new Date(), activities = []) {
+export function lanesAndHosts(state, now = new Date(), activities = [], checkouts = []) {
   const tasks = state.records.filter((r) => r.fm.kind === "task" && r.fm.claimed_by);
   const t = now.getTime();
   const totalWeight = state.records
@@ -55,13 +87,24 @@ export function lanesAndHosts(state, now = new Date(), activities = []) {
     .reduce((w, r) => w + weightOf(state, r), 0);
   const byActor = new Map();
   for (const r of tasks) byActor.set(r.fm.claimed_by, [...(byActor.get(r.fm.claimed_by) ?? []), r]);
+  const disk = new Map(checkouts.map((c) => [c.actor, c.state]));
+  for (const actor of disk.keys()) if (!byActor.has(actor)) byActor.set(actor, []);
   const doing = new Map(activities.map((a) => [`${a.machine}:${a.lane}`, a]));
   for (const actor of doing.keys()) if (!byActor.has(actor)) byActor.set(actor, []);
+  const forOthers = new Map();
+  for (const r of state.records) {
+    if (r.fm.kind !== "task" || r.fm.state !== "landed") continue;
+    const by = lander(r);
+    if (!by || by.actor === r.fm.claimed_by || by.at > t) continue;
+    forOthers.set(by.actor, [...(forOthers.get(by.actor) ?? []), by.at]);
+    if (!byActor.has(by.actor)) byActor.set(by.actor, []);
+  }
   const machines = new Map();
   for (const [actor, mine] of [...byActor].sort((a, b) => a[0].localeCompare(b[0]))) {
     const [machine, ...lane] = actor.split(":");
     const current = mine.find((r) => r.fm.state === "claimed") ?? null;
-    const stamps = mine.flatMap((r) => [ms(r.fm.landed_at), ms(r.fm.review_at)]).filter((x) => x !== null);
+    const others = forOthers.get(actor) ?? [];
+    const stamps = [...mine.flatMap((r) => [ms(r.fm.landed_at), ms(r.fm.review_at)]).filter((x) => x !== null), ...others];
     const claimedAt = current ? ms(current.fm.claimed_at) : null;
     const row = {
       actor,
@@ -70,7 +113,9 @@ export function lanesAndHosts(state, now = new Date(), activities = []) {
       current: current ? { id: current.stem, title: current.fm.title, ageMs: claimedAt === null ? null : Math.max(0, t - claimedAt) } : null,
       idleSince: !current && stamps.length ? new Date(Math.max(...stamps)).toISOString() : null,
       activity: activityRow(doing.get(actor), now),
+      checkout: disk.get(actor) ?? null,
       ...stats(state, mine, now, totalWeight),
+      landedForOthers14: others.filter((x) => x >= t - 14 * DAY).length,
     };
     const m = machines.get(machine) ?? { machine, tasks: [], actors: [] };
     m.tasks.push(...mine);
@@ -78,13 +123,19 @@ export function lanesAndHosts(state, now = new Date(), activities = []) {
     machines.set(machine, m);
   }
   return {
-    machines: [...machines.values()].map(({ tasks: all, ...m }) => ({ machine: m.machine, ...stats(state, all, now, totalWeight), actors: m.actors })),
+    machines: [...machines.values()].map(({ tasks: all, ...m }) => ({
+      machine: m.machine,
+      ...stats(state, all, now, totalWeight),
+      landedForOthers14: m.actors.reduce((n, a) => n + a.landedForOthers14, 0),
+      actors: m.actors,
+    })),
   };
 }
 
 export function hostsLines(model, { ago, fmtShare = (s) => `${Math.round(s * 100)}%` }) {
   const dur = (v) => (v === null ? "n/a" : ago(v));
-  const stat = (x) => (x.history ? `7d ${x.landed7}  14d ${x.landed14}  claim to review ${dur(x.claimToReview)}  claim to landed ${dur(x.claimToLanded)}  share ${x.share === null ? "n/a" : fmtShare(x.share)}` : "no history yet");
+  const own = (x) => (x.history ? `7d ${x.landed7}  14d ${x.landed14}  claim to review ${dur(x.claimToReview)}  claim to landed ${dur(x.claimToLanded)}  share ${x.share === null ? "n/a" : fmtShare(x.share)}` : "no history yet");
+  const stat = (x) => (x.landedForOthers14 ? `${own(x)}  landed for others 14d ${x.landedForOthers14}` : own(x));
   const claim = (a) => (a.current ? `${a.current.id}${a.current.ageMs === null ? "" : ` ${ago(a.current.ageMs)}`}` : a.idleSince ? `idle since ${a.idleSince.slice(0, 16).replace("T", " ")}` : "idle");
   const at = (iso) => iso.slice(0, 16).replace("T", " ");
   const doing = (x) => {
@@ -92,7 +143,10 @@ export function hostsLines(model, { ago, fmtShare = (s) => `${Math.round(s * 100
     if (x.stale) return `${x.text}${since}, no heartbeat since ${at(x.heartbeat)}`;
     return x.heartbeatSec === null || x.heartbeatAgeMs === null ? `${x.text}${since}` : `${x.text}${since}, heartbeat ${ago(x.heartbeatAgeMs)} ago`;
   };
+  const gone = { missing: "path missing", "not-a-repo": "not a repo" };
   const now = (a) => {
+    if (!a.current && a.checkout === "working") return a.activity ? `working, unclaimed  ${doing(a.activity)}` : "working, unclaimed";
+    if (gone[a.checkout]) return `${claim(a)}; ${gone[a.checkout]}`;
     if (!a.activity) return claim(a);
     const text = doing(a.activity);
     return a.current && !a.activity.text.includes(a.current.id) ? `${claim(a)}  ${text}` : text;

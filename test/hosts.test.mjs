@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
-import { hostsLines, lanesAndHosts } from "../src/hosts.mjs";
+import { hostsLines, lanesAndHosts, probeLanes } from "../src/hosts.mjs";
 import { buildState } from "../src/items.mjs";
 import { renderHtml, renderMarkdown, reportModel } from "../src/report.mjs";
 import { ago } from "../src/term.mjs";
@@ -105,4 +109,81 @@ test("an actor that holds a claim is never idle, even with earlier landings", ()
   const a = actor(lanesAndHosts(s, NOW), "m:a");
   assert.equal(a.idleSince, null);
   assert.equal(a.current.id, n4(2));
+});
+
+test("a lane that lands another lane's task is credited: a row, the idle time and a count of the last 14 days", () => {
+  const by = (r, at, actor) => ({ ...r, body: `## Runs\n\n- ${hoursAgo(at + 1)} ${r.fm.claimed_by} review\n- ${hoursAgo(at)} ${actor} landed commits=a..b result=ok\n` });
+  const s = build([
+    by(landed(1, "server:s", { claimed: 30, at: 20 }), 20, "laptop:a"),
+    by(landed(2, "server:s", { claimed: 9, at: 4 }), 4, "laptop:a"),
+    by(landed(3, "server:s", { claimed: 500, at: 400 }), 400, "laptop:a"),
+    by(landed(4, "server:s", { claimed: 8, at: 6 }), 6, "server:s"),
+    { ...rec(n4(5), { kind: "task", title: "review", state: "review", claimed_by: "server:s", claimed_at: hoursAgo(3), review_at: hoursAgo(2) }), body: `## Runs\n\n- ${hoursAgo(50)} laptop:a landed\n` },
+  ]);
+  const model = lanesAndHosts(s, NOW);
+  const a = actor(model, "laptop:a");
+  assert.equal(a.landedForOthers14, 2);
+  assert.equal(a.history, false);
+  assert.equal(a.idleSince, hoursAgo(4));
+  assert.equal(actor(model, "server:s").landedForOthers14, 0);
+  assert.equal(machine(model, "laptop").landedForOthers14, 2);
+  const line = hostsLines(model, { ago }).find((l) => l.machine === "laptop").actors[0];
+  assert.equal(line.now, `idle since ${hoursAgo(4).slice(0, 16).replace("T", " ")}`);
+  assert.equal(line.stat, "no history yet  landed for others 14d 2");
+});
+
+test("a task without a run log, or landed by its own lane, credits nobody else", () => {
+  const model = lanesAndHosts(world(), NOW);
+  assert.ok(model.machines.flatMap((m) => [m, ...m.actors]).every((x) => x.landedForOthers14 === 0));
+  assert.equal(hostsLines(model, { ago }).find((l) => l.machine === "laptop").actors[1].stat, "no history yet");
+});
+
+test("a registered lane with no claim gets a row; unclaimed work on disk is marked, pushed commits are not", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lk-probe-"));
+  const run = (cwd, ...a) => execFileSync("git", a, { cwd, stdio: "pipe", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@x.invalid", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@x.invalid" } });
+  run(dir, "init", "-q", "--bare", "-b", "main", "origin.git");
+  const mk = (name) => {
+    const d = path.join(dir, name);
+    run(dir, "clone", "-q", "origin.git", name);
+    return d;
+  };
+  const first = mk("seed");
+  run(first, "checkout", "-q", "-B", "main");
+  fs.writeFileSync(path.join(first, "f"), "1");
+  run(first, "add", "-A");
+  run(first, "commit", "-q", "-m", "one");
+  run(first, "push", "-q", "origin", "main");
+  const clean = mk("clean");
+  const dirty = mk("dirty");
+  fs.writeFileSync(path.join(dirty, "new"), "x");
+  const ahead = mk("ahead");
+  fs.writeFileSync(path.join(ahead, "g"), "2");
+  run(ahead, "add", "-A");
+  run(ahead, "commit", "-q", "-m", "local");
+  const pushed = mk("pushed");
+  run(pushed, "checkout", "-q", "-b", "side");
+  fs.writeFileSync(path.join(pushed, "h"), "3");
+  run(pushed, "add", "-A");
+  run(pushed, "commit", "-q", "-m", "side");
+  run(pushed, "push", "-q", "origin", "side");
+  const plain = path.join(dir, "plain");
+  fs.mkdirSync(plain);
+  const lane = (name, p) => ({ project: "demo", name, path: p, kind: "dev" });
+  const machine = { machine: "m", lanes: [lane("clean", clean), lane("dirty", dirty), lane("ahead", ahead), lane("pushed", pushed), lane("plain", plain), lane("gone", path.join(dir, "gone")), { ...lane("other", clean), project: "else" }] };
+  const probed = probeLanes(machine, "demo");
+  assert.deepEqual(probed.map((p) => [p.actor, p.state]), [["m:clean", "clean"], ["m:dirty", "working"], ["m:ahead", "working"], ["m:pushed", "clean"], ["m:plain", "not-a-repo"], ["m:gone", "missing"]]);
+  const lines = hostsLines(lanesAndHosts(world(), NOW, [], probed), { ago }).find((l) => l.machine === "m").actors;
+  const now = (name) => lines.find((l) => l.actor === `m:${name}`).now;
+  assert.equal(now("clean"), "idle");
+  assert.equal(now("dirty"), "working, unclaimed");
+  assert.equal(now("ahead"), "working, unclaimed");
+  assert.equal(now("plain"), "idle; not a repo");
+  assert.equal(now("gone"), "idle; path missing");
+  assert.equal(actor(lanesAndHosts(world(), NOW, [], probed), "m:dirty").current, null);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("a lane with a claim is not marked working, unclaimed", () => {
+  const model = lanesAndHosts(world(), NOW, [], [{ actor: "laptop:b", state: "working" }]);
+  assert.equal(hostsLines(model, { ago }).find((l) => l.machine === "laptop").actors.find((a) => a.actor === "laptop:b").now.startsWith("DEMO-0007"), true);
 });

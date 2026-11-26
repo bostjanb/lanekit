@@ -40,6 +40,7 @@ if (step.hang) {
   console.log(
     JSON.stringify({
       type: "result",
+      ...(step.subtype ? { subtype: step.subtype } : {}),
       is_error: failed,
       result: step.error ?? "done",
       session_id: argv[argv.indexOf("--session-id") + 1] ?? argv[argv.indexOf("--resume") + 1],

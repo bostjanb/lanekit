@@ -353,14 +353,17 @@ This table is generated from the `meta` block of each command.
 
 | Command | What it does |
 | --- | --- |
-| `lk next [--lane dev\|server] [-n N]` | The first N eligible tasks |
+| `lk next [--lane dev\|server] [-n N]` | The first N eligible tasks, or claim the first one with --take |
+| `lk next --take --max-tier <t> [--as <actor>] [--lane dev\|server] [--skip <ids>] [--allow-held]` | The first N eligible tasks, or claim the first one with --take |
 | `lk claim <id> [--as <actor>] [--stacked] [--tier <t>]` | Claim an eligible task |
 | `lk release <id>` | Give a claimed task back |
+| `lk park <id> --note <text> [--patch <file>]` | Give a claimed task back with a note that says where its work is |
 | `lk done <id> [--landed] [--commits <range>] [--result <text>] [--result-file <path>] [--note <text>] [--force]` | Move a task to review, or to landed with --landed |
 | `lk block <id> --question <text> [--who <name>] [--option <key>=<text>]... [--default <key>]` | Move a claimed task to needs-input |
 | `lk ask --title <text> --who <name> [--blocks a,b] [--body <text>] [--option <key>=<text>]... [--default <key>]` | Create a question and make the listed items depend on it |
-| `lk answer <id> <key or text>` | Answer a question or a needs-input task; an option key selects that option |
+| `lk answer <id> <key or text> [--note <text>]` | Answer a question or a needs-input task; an option key selects that option |
 | `lk inbox [--who <name>] [--format md] [--ids]` | Open questions and needs-input tasks, most-blocking first; --format md is a digest to send to a person |
+| `lk ui [--who <name>]` | Answer the questions that wait on you in the terminal; without a terminal, print them |
 
 **Seeing progress**
 

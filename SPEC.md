@@ -277,9 +277,43 @@ Order: `priority` ascending, then the plan's `phases` order where both tasks sha
 then id number ascending.
 
 **Stacked claims.** With `--stacked`, a task may be claimed when every unresolved dependency
-is a task in `review`. The claim records `stacked_on: [ids]`. The paths rule skips a stacked
-item's own base, in eligibility and in `check`. `lk start --stacked` needs an id, refuses
-more than one base and cuts the lane from `origin/review/<base>`.
+is a task in `review`, and its paths may overlap tasks in `review`: that work exists and the
+claim builds upon it. Its bases are the unresolved dependencies plus every `review` task whose
+paths overlap. The claim records `stacked_on: [ids]` (shown by `lk show`). The paths rule
+skips the bases, in eligibility and in `check`; an overlap with a `claimed` task still refuses.
+Tasks in `open` never take part in the paths rule, stacked or not. Once claimed, the task
+locks its paths like any claim. `lk next` and plain claims are unchanged. `lk start --stacked`
+needs an id, refuses more than one base and cuts the lane from `origin/review/<base>`.
+
+**Taking.** `lk next --take --max-tier <t> [--as <actor>] [--lane dev|server] [--skip <ids>]
+[--allow-held]` claims one task
+for a queue that feeds itself (`docs/queue.md`). It takes the first task, in the order above,
+that is eligible (never stacked) for `--lane` (none given: any lane) and also:
+
+- is no stronger than `--max-tier`, by the order of `agent.tiers` (1.3). A task without
+  `tier` is of unknown strength and counts as the strongest tier, so only a session of the
+  strongest tier takes it;
+- has a model by the runner's rule (8.1): `agent.models` of its `tier`, or for a task without
+  `tier` the legacy `run.models` match, `run.models.default` or `agent.models.default`.
+- is not named in `--skip` (a comma-separated id list). A queue names the tasks it parked in
+  the same run, so it does not take a failing task again at once.
+
+A lane works one task at a time: while the actor holds a `claimed` task, `--take` refuses with
+exit 2, `<actor> still holds <id>; finish, park or release it first, or pass --allow-held`.
+A parked or released task is `open` and is not held. `--allow-held` turns the check off. The
+check runs inside the write, with the selection.
+
+It reads only the store of the project it runs in. Selection happens inside the claim's write
+(4.2): when the push is rejected because another lane claimed first, the retry re-reads the
+store and selects again, so two lanes taking at once never get the same task. The claim is the
+one `lk claim` makes (`claimed`, `claimed_by`, `claimed_at`; inside a lane for itself, the
+activity `building <id>` of 8.10). `--as` defaults as for `lk claim`. On success it prints one
+line `<id>:<plan>:<model>`, with `-` for a task without a plan; the model is last because a
+model name may hold `:`. JSON: `{ id, plan, model, tier, stamp, claimed_by }`. When no task
+fits it prints `nothing to take for tier <t>` (JSON `null`), changes nothing and exits 3.
+`--take` without `--max-tier`, a `--max-tier` outside `agent.tiers`, `--take` with `-n` or
+`--offline`, and `--as`, `--max-tier`, `--skip` or `--allow-held` without `--take` are usage
+errors.
 
 ## 4. Sync and writes
 
@@ -309,7 +343,8 @@ creates, so the same retry rule makes ids unique across machines.
 ### 4.3 Exit codes and output
 
 All commands accept `--json` for machine output and `--project <dir>`. Exit codes: 0 ok, 1
-usage or validation error, 2 operation refused (lost race, not eligible, wrong state).
+usage or validation error, 2 operation refused (lost race, not eligible, wrong state), 3
+nothing to take (`lk next --take`, 3).
 
 Every command module exports `meta.usage` and `meta.summary`. `lk help`, `lk --help` and
 `lk <command> --help` are generated from them.
@@ -327,6 +362,7 @@ is always released on exit, including on failure.
 | `lk sync` | Runs sync only |
 | `lk status [--plan <key>]` | Per plan: state, bar and percent; per phase the counts by state, bar and percent, and each non-resolved item (`id state title`, plus `waits_on` and unresolved dependencies). Items with no plan last, and only the unresolved ones. JSON gains `progress` |
 | `lk next [--lane dev\|server] [-n N]` | The first N eligible tasks (default 5) with stamp, tier (when set) and paths. JSON gains `role`, `tier`, `effort` |
+| `lk next --take --max-tier <t> [--as <actor>] [--lane dev\|server] [--skip <ids>] [--allow-held]` | Claims the first task a session of tier `t` may take and prints `<id>:<plan>:<model>`; exit 3 when none fits, exit 2 while the actor holds a claimed task (unless `--allow-held`). See 3 |
 | `lk inbox [--who <name>] [--format md] [--ids]` | Open questions and `needs-input` tasks, filtered by `waits_on` when `--who` is given, each with the count of items that transitively depend on it, most-blocking first. A row with options ends with them inline: `A) <text>  B) <text>  recommended: A`. JSON rows gain `options` (`[{ key, text }]`) and `recommended`. `--format md` prints the digest of 5.1 |
 | `lk graph [--plan <key>]` | Mermaid `flowchart LR` of items and dependency edges, one class per state, to stdout |
 | `lk show <id>` | Prints the file; an item with options is followed by a blank line, `Options:`, one line per option `  <key>) <text>` (`  (recommended)` after the recommended one) and `answered: <key>` when one was selected. JSON: `{ id, frontmatter, body, result, usage, options, recommended, answerOption }` |
@@ -335,10 +371,12 @@ is always released on exit, including on failure.
 | `lk id <PREFIX> [-n N]` | Allocates N ids (default 1) for a prefix and prints them |
 | `lk claim <id> [--as <actor>] [--stacked] [--tier <t>]` | Requires eligibility; sets `claimed`, `claimed_by`, `claimed_at`. With `--tier` (the tier of the claiming session) a task whose `tier` is stronger is refused with exit 2: `DEMO-0001 needs tier deep; this session is tier standard`. A tier outside `agent.tiers` is refused too. Without `--tier` there is no check |
 | `lk release <id>` | `claimed` to `open`, clears the claim |
+| `lk park <id> --note <text> [--patch <file>]` | The same change as `lk release`, in the same write, plus a `## Parked` section appended to the body: the note, `Patch: <absolute path>` when `--patch` is given, and `Parked by <claimed_by> at <ISO time>.` The patch must be an existing file; the store records only its path. Inside a lane, for a task the lane holds, the lane's activity becomes `idle` (8.10). The commit is `park(<id>): <title>`. A queue parks a task that stopped or failed (`docs/queue.md`). JSON: `{ id, note, patch, claimed_by }` |
 | `lk done <id> [--landed] [--commits <range>] [--result <text>] [--result-file <path>] [--note <text>] [--force]` | `claimed` to `review`, or `claimed`/`review` to `landed` with `--landed`; appends a run record. With `--landed` and `gaps` configured it prints `reminder: <id> closes <gap>, which is still open: run lk gap close <gap> and commit it` for each gap the task `closes` that is still open; the JSON holds them as `openGaps` |
 | `lk block <id> --question <text> [--who <name>] [--option <key>=<text>]... [--default <key>]` | `claimed` to `needs-input`, sets `waits_on` (default `user`), appends the question to the body, sets `options` and `recommended` (2.6) |
 | `lk ask --title ... --who <name> [--blocks a,b] [--body ...] [--option <key>=<text>]... [--default <key>]` | Creates a question with `waits_on`, `options` and `recommended`, and adds it to `depends_on` of each `--blocks` item, in one commit |
-| `lk answer <id> <key or text>` | Question to `answered` with the answer appended and `waits_on` cleared; or a `needs-input` task to `open` with the answer appended and `waits_on` cleared. A bare option key selects that option (2.6). JSON: `{ id, state, option, answer }` |
+| `lk answer <id> <key or text> [--note <text>]` | Question to `answered` with the answer appended and `waits_on` cleared; or a `needs-input` task to `open` with the answer appended and `waits_on` cleared. A bare option key selects that option (2.6). `--note` adds `Note: <text>` under the answer in the same `## Answer` section. JSON: `{ id, state, option, answer }` |
+| `lk ui [--who <name>]` | The inbox in the terminal: the open questions and `needs-input` tasks whose `waits_on` is `--who` (default the machine's `user`), oldest `created` first, each with its summary and options, the `recommended` option first and marked. A number key answers the marked item with that option, `n` adds a note to the answer, arrows or `j`/`k` move, `q` quits. The answer is the same write as `lk answer <id> <key> [--note]`; nothing else can be changed. An item without options is shown but answered with `lk answer`. Without a terminal on stdin and stdout, or with `--json`, it prints the inbox (JSON: the entries) and exits 0 |
 | `lk set <id> <key>=<value>...` | Edits frontmatter keys, validated like `check`. An empty value removes the key. List keys take `a,b` or `[a, b]`. `id` and `kind` cannot be changed |
 | `lk check` | See 2.5 |
 | `lk plan check\|apply\|show\|export` | See 11 |
@@ -846,13 +884,26 @@ for each machine:
 - the tasks landed in the last 7 and 14 days (`landed_at`);
 - the median time from `claimed_at` to `review_at` and from `claimed_at` to `landed_at`;
 - the share of the landed weight (9.1) of the last 14 days.
+- `landed for others 14d <n>`, shown when n > 0: the landed tasks of the last 14 days whose
+  last `landed` run record (2.4) names this actor while `claimed_by` names another. A lane
+  that gates and lands the reviews of other lanes has no claims of its own, so this is its
+  work. Such an actor gets a row even without a claimed task, and the time of its latest
+  such landing counts for `idle since`.
+
+- every lane of this project registered in the machine file (1.4) has a row, even without
+  claims. Its checkout is probed with `git status --porcelain` and `git rev-list --count HEAD
+  --not --remotes`. A lane without a `claimed` task whose tree is dirty or that has commits on
+  no remote ref shows `working, unclaimed`; commits on any remote branch are not unpushed. A
+  path that does not exist or is not a repository adds `path missing` or `not a repo`, never an
+  error. JSON: each actor has `checkout`: `null` (not probed), `clean`, `working`, `missing` or
+  `not-a-repo`.
 
 An actor or machine with fewer than three landed tasks with a `landed_at` shows `no history
 yet` instead of the counts, medians and share, and a median with fewer than three samples
 of its own is `n/a`. A machine's figures pool the tasks of its lanes. The dashboard prints
 the section last; the team report has a table `Machine or lane | Now | History` in Markdown
 and a list in HTML; JSON holds `lanesAndHosts: { machines: [{ machine, working, history,
-landed7, landed14, claimToReview, claimToLanded, share, actors: [...] }] }`, durations in
+landed7, landed14, claimToReview, claimToLanded, share, landedForOthers14, actors: [...] }] }`, durations in
 milliseconds; each actor adds `activity`: `null` or `{ text, since, heartbeat, heartbeatSec,
 ageMs, heartbeatAgeMs, stale }`. The client report has none. No per-task progress percentage is shown anywhere.
 
