@@ -1,4 +1,4 @@
-import { brokenStacks, CLAIM_STALE_HOURS, gapClosures, holders, legacyStamps, REVIEW_STALE_HOURS, staleReviews, waitingWithoutBlockers } from "../hygiene.mjs";
+import { brokenStacks, CLAIM_STALE_HOURS, gapClosures, holders, legacyStamps, longSummaries, REVIEW_STALE_HOURS, staleReviews, SUMMARY_LIMIT, waitingWithoutBlockers } from "../hygiene.mjs";
 import { findDefects } from "../items.mjs";
 
 export const meta = {
@@ -18,6 +18,7 @@ export function warnings(state, now = new Date()) {
   for (const r of waitingWithoutBlockers(state)) out.push(`${r.stem} has all dependencies resolved but still waits on ${r.fm.waits_on}`);
   for (const s of brokenStacks(state)) out.push(`${s.id} is stacked on ${s.base}, which was ${s.why}`);
   out.push(...legacyStamps(state), ...gapClosures(state));
+  for (const s of longSummaries(state)) out.push(`${s.id} has a summary of ${s.length} characters (over ${SUMMARY_LIMIT}): keep the first sentence and move the rest to lk note`);
   return out;
 }
 

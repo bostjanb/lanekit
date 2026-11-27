@@ -357,6 +357,7 @@ This table is generated from the `meta` block of each command.
 | `lk next --take --max-tier <t> [--as <actor>] [--lane dev\|server] [--skip <ids>] [--allow-held]` | The first N eligible tasks, or claim the first one with --take |
 | `lk claim <id> [--as <actor>] [--stacked] [--tier <t>]` | Claim an eligible task |
 | `lk release <id>` | Give a claimed task back |
+| `lk note <id> <text>` | Append a dated line under ## Log of an item |
 | `lk park <id> --note <text> [--patch <file>]` | Give a claimed task back with a note that says where its work is |
 | `lk done <id> [--landed] [--commits <range>] [--result <text>] [--result-file <path>] [--note <text>] [--nothing-to-merge] [--force]` | Move a task to review, or to landed with --landed |
 | `lk block <id> --question <text> [--who <name>] [--option <key>=<text>]... [--default <key>]` | Move a claimed task to needs-input |

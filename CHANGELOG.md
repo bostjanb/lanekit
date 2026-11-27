@@ -18,6 +18,10 @@ and command behaviour may change between minor versions.
   lands with a run record that says so; one that declares `paths` is refused with a hint,
   and `--nothing-to-merge` overrides. See SPEC 5 (`lk done`).
 
+- `lk note <id> <text>` appends a dated line under `## Log` of an item. `lk show` and the
+  dashboard (Now) show the last log line, and `lk check` warns about a summary over 300
+  characters. See SPEC 5.
+
 ### Changed
 
 - A read command skips the sync when the previous one on the checkout is under 30 s old

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { UsageError } from "../errors.mjs";
+import { lastLogLine } from "../items.mjs";
 import { parse } from "../frontmatter.mjs";
 import { optionsOf } from "../options.mjs";
 import { readStored } from "../result.mjs";
@@ -34,10 +35,12 @@ export function run(ctx) {
   const text = fs.readFileSync(file, "utf8");
   let json = { id, text };
   let choices = "";
+  let lastLog = null;
   try {
     const { fm, body } = parse(text, file);
-    json = { id, frontmatter: fm, body, result: readStored(body), usage: usageOf(fm), options: optionsOf(fm), recommended: fm.recommended ?? null, answerOption: fm.answer_option ?? null };
+    lastLog = lastLogLine(body);
+    json = { id, lastLog, frontmatter: fm, body, result: readStored(body), usage: usageOf(fm), options: optionsOf(fm), recommended: fm.recommended ?? null, answerOption: fm.answer_option ?? null };
     choices = choicesText(fm);
   } catch {}
-  return { text: `${text.replace(/\n$/, "")}${choices}`, json };
+  return { text: `${text.replace(/\n$/, "")}${choices}${lastLog === null ? "" : `\n\nLast log: ${lastLog}`}`, json };
 }

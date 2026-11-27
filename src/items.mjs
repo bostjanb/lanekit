@@ -506,7 +506,8 @@ function endWithNewline(s) {
 
 export function appendSection(body, heading, text) {
   const [main, runs] = withoutRuns(body);
-  const base = endWithNewline(main);
+  const trimmed = main.trimEnd();
+  const base = trimmed === "" ? "" : `${trimmed}\n`;
   const block = `${base}${base ? "\n" : ""}## ${heading}\n\n${text}\n`;
   return runs ? `${block}\n${runs}` : block;
 }
@@ -521,8 +522,28 @@ export function replaceSection(body, heading, text) {
 }
 
 export function appendRun(body, line) {
-  const m = /^## Runs[ \t]*$/m.exec(body);
+  return appendLine(body, "Runs", line);
+}
+
+// A dated line at the end of the ## Log section, which is created before ## Runs.
+export function appendLog(body, line) {
+  return appendLine(body, "Log", line);
+}
+
+// The text of the last line of ## Log, without its list marker; null when there is none.
+export function lastLogLine(body) {
+  const m = /^## Log[ \t]*$/m.exec(body ?? "");
+  if (!m) return null;
+  const rest = body.slice(m.index + m[0].length);
+  const next = /^## /m.exec(rest);
+  const lines = (next ? rest.slice(0, next.index) : rest).split("\n").map((l) => l.trim()).filter(Boolean);
+  return lines.length ? lines[lines.length - 1].replace(/^- /, "") : null;
+}
+
+function appendLine(body, heading, line) {
+  const m = new RegExp(`^## ${heading}[ \\t]*$`, "m").exec(body);
   if (!m) {
+    if (heading !== "Runs") return appendSection(body, heading, line);
     const base = endWithNewline(body);
     return `${base}${base ? "\n" : ""}## Runs\n\n${line}\n`;
   }

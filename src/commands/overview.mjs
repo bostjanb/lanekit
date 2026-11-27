@@ -132,6 +132,7 @@ export function renderDashboard(m, { width = 100, color = false } = {}) {
     const right = `${stack}${notes.length ? `  ${notes.join(", ")}` : ""}  ${h.state === "review" ? "review " : ""}${age}${h.stale ? "  stale?" : ""}`;
     const title = fit(h.title, Math.max(8, width - [...left].length - [...right].length));
     out.push(`${left}${title}${right}`.replace("stale?", s.red("stale?")));
+    if (h.lastLog) out.push(s.dim(fit(`${" ".repeat(actorW + 2)}${h.lastLog}`, width)));
   }
   for (const r of m.runs) dimLine(`run ${r.lane}: ${r.phase} ${r.id}`);
 

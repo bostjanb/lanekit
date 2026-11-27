@@ -1,4 +1,4 @@
-import { asList, isResolved } from "./items.mjs";
+import { asList, isResolved, lastLogLine } from "./items.mjs";
 import { facts } from "./result.mjs";
 import { agentOf, legacyStamp } from "./tiers.mjs";
 
@@ -6,13 +6,22 @@ const HOUR = 3600000;
 export const CLAIM_STALE_HOURS = 24;
 export const REVIEW_STALE_HOURS = 48;
 
+export const SUMMARY_LIMIT = 300;
+
+// Items whose summary is long: progress belongs in ## Log (lk note), not in the summary.
+export function longSummaries(state) {
+  return state.records
+    .filter((r) => typeof r.fm.summary === "string" && [...r.fm.summary].length > SUMMARY_LIMIT)
+    .map((r) => ({ id: r.stem, length: [...r.fm.summary].length }));
+}
+
 export function holders(state, now = new Date()) {
   return state.records
     .filter((r) => r.fm.kind === "task" && ["claimed", "review"].includes(r.fm.state) && r.fm.claimed_by)
     .map((r) => {
       const at = Date.parse(r.fm.claimed_at ?? "");
       const ageMs = Number.isFinite(at) ? Math.max(0, now.getTime() - at) : null;
-      return { actor: r.fm.claimed_by, id: r.stem, title: r.fm.title, state: r.fm.state, claimedAt: r.fm.claimed_at ?? null, stackedOn: asList(r.fm.stacked_on), result: r.fm.state === "review" ? { ...needsAttention(state, r, now).facts, needs: needsAttention(state, r, now).needs } : null, ageMs, stale: r.fm.state === "claimed" && ageMs !== null && ageMs > CLAIM_STALE_HOURS * HOUR };
+      return { actor: r.fm.claimed_by, id: r.stem, title: r.fm.title, state: r.fm.state, claimedAt: r.fm.claimed_at ?? null, stackedOn: asList(r.fm.stacked_on), lastLog: lastLogLine(r.body), result: r.fm.state === "review" ? { ...needsAttention(state, r, now).facts, needs: needsAttention(state, r, now).needs } : null, ageMs, stale: r.fm.state === "claimed" && ageMs !== null && ageMs > CLAIM_STALE_HOURS * HOUR };
     })
     .sort((a, b) => a.actor.localeCompare(b.actor) || a.id.localeCompare(b.id));
 }
