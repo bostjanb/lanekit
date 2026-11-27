@@ -4,8 +4,9 @@ import path from "node:path";
 import { DEFAULT_AGENT } from "./agents/index.mjs";
 import { UsageError } from "./errors.mjs";
 import { DEFAULT_EFFORTS, DEFAULT_TIERS } from "./tiers.mjs";
+import { MIN_VERSION_FORMAT } from "./version.mjs";
 
-const KNOWN = ["project", "idPrefix", "store", "gaps", "integrationBranch", "landBranch", "lane", "gate", "services", "stamps", "run", "agent", "precheck"];
+const KNOWN = ["project", "idPrefix", "store", "gaps", "integrationBranch", "landBranch", "lane", "gate", "services", "stamps", "run", "agent", "precheck", "minVersion"];
 
 function findUp(start, name) {
   for (let dir = start; ; dir = path.dirname(dir)) {
@@ -266,6 +267,9 @@ export function loadProject(projectDir, cwd) {
     throw new UsageError(`${file}: "store.branch" must be a non-empty string`);
   }
   const gaps = parseGaps(file, json.gaps);
+  if (json.minVersion !== undefined && !(typeof json.minVersion === "string" && MIN_VERSION_FORMAT.test(json.minVersion))) {
+    throw new UsageError(`${file}: "minVersion" must be a version like 0.9.0`);
+  }
   if (json.integrationBranch !== undefined && !nonEmptyString(json.integrationBranch)) {
     throw new UsageError(`${file}: "integrationBranch" must be a non-empty string`);
   }
@@ -279,6 +283,7 @@ export function loadProject(projectDir, cwd) {
   checkWhenIdle(file, run, gaps, agent);
   return {
     project: json.project,
+    minVersion: json.minVersion ?? null,
     integrationBranch: json.integrationBranch ?? null,
     landBranch: json.landBranch ?? json.integrationBranch ?? null,
     lane: { setup: stringList(file, "lane.setup", lane.setup), copy: stringList(file, "lane.copy", lane.copy), pathTemplate: parsePathTemplate(file, lane.pathTemplate) },

@@ -4,6 +4,20 @@ All notable changes to lanekit are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). lanekit is pre-1.0: file formats
 and command behaviour may change between minor versions.
 
+## [Unreleased]
+
+### Added
+
+- `lk --version` (and `-v`) prints the version. See SPEC 4.3.
+- `minVersion` in the project file: a command that writes to the store, run by an older
+  `lk`, is refused with exit 2; reads still work. See SPEC 1.3.
+- A sync slower than 5 s (`LANEKIT_SLOW_SYNC_SEC`) prints which git step was slowest. See SPEC 4.1.
+
+### Changed
+
+- A read command skips the sync when the previous one on the checkout is under 30 s old
+  (`LANEKIT_FRESH_SEC`; 0 turns it off). Writes and `lk sync` always fetch. See SPEC 4.1.
+
 ## [0.8.0] - 2026-11-26
 
 ### Added

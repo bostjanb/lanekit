@@ -318,7 +318,7 @@ The `team` report adds item ids, actors, blockers and stale claims, for example 
 
 ## Command reference
 
-Every command accepts `--json` for machine-readable output and `--project <dir>` to start the search for `lanekit.json` in another directory. Read commands also accept `--offline`, which skips the sync. Exit codes: 0 ok, 1 usage or validation error, 2 operation refused (for example a lost claim race). `lk <command> --help` prints the usage of one command.
+Every command accepts `--json` for machine-readable output and `--project <dir>` to start the search for `lanekit.json` in another directory. Read commands also accept `--offline`, which skips the sync. Exit codes: 0 ok, 1 usage or validation error, 2 operation refused (for example a lost claim race). `lk <command> --help` prints the usage of one command. `lk --version` prints the version of the lk you run.
 
 This table is generated from the `meta` block of each command.
 
@@ -659,6 +659,7 @@ This file sits in the project repo. lanekit finds it by walking up from the work
 | `store.remote` | Required. Git URL or path of the store. |
 | `store.branch` | Store branch. Default `main`. |
 | `gaps` | Optional. `dir` and `prefix` of the gap files, and optionally `severities`, `blocking`, `limits`, `staleDays`, `tags` and the rules `surfaceMustExist`, `surfaceNotIgnored`, `idMinDigits`, `closedRequires`, `strictFiles` and `allow`. See Gaps and SPEC.md 12. |
+| `minVersion` | Optional, `major.minor.patch`. A command that writes to the store, run by an older `lk`, is refused (exit 2); reads still work. Set it when you start using a store key that older versions would drop. |
 | `integrationBranch` | The branch that `landBranch` is merged into. Default for `landBranch`. |
 | `landBranch` | The branch all landing goes through. Default `integrationBranch`. `lk start` cuts lanes from it; `lk land` and `lk accept` push to it. When it differs from `integrationBranch`, nothing in lanekit pushes to `integrationBranch`. Bare `lk` shows how far `landBranch` is ahead. |
 | `lane.setup` | Commands that `lk lane create` runs in the new clone. |
@@ -701,6 +702,8 @@ The current lane is the registered lane of the project whose path equals or cont
 | --- | --- |
 | `LANEKIT_HOME` | Where lanekit keeps store checkouts, locks, run journals and `state.json`. Default `~/.local/share/lanekit`. |
 | `LANEKIT_MACHINE` | Path of the machine file. Default `~/.config/lanekit/machine.json`. |
+| `LANEKIT_FRESH_SEC` | A read command skips the fetch when the last sync is younger than this many seconds. Default 30; 0 always fetches. |
+| `LANEKIT_SLOW_SYNC_SEC` | A sync slower than this prints which git step was slowest, on stderr. Default 5. |
 | `NO_COLOR` | Turns colour off in the dashboard. |
 
 ## Lane setup and daily flow

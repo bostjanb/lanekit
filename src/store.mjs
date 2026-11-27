@@ -3,14 +3,28 @@ import path from "node:path";
 import { git, gitTry } from "./git.mjs";
 import { loadState, requireClean } from "./items.mjs";
 import { Refused, UsageError } from "./errors.mjs";
+import { requireMinVersion } from "./version.mjs";
 
 const MAX_RETRIES = 3;
+const slowSyncMs = () => Number(process.env.LANEKIT_SLOW_SYNC_SEC ?? 5) * 1000;
+const freshMs = () => Number(process.env.LANEKIT_FRESH_SEC ?? 30) * 1000;
 
 export function createStore(project, home) {
   const dir = path.join(home, "stores", project.project);
   const { remote, branch } = project.store;
-  const run = (args) => git(args, { cwd: dir });
-  const attempt = (args) => gitTry(args, { cwd: dir });
+  // While a sync runs, every git call is timed so a slow sync can name its slow step.
+  let steps = null;
+  const timed = (fn) => (args) => {
+    const t = performance.now();
+    try {
+      return fn(args, { cwd: dir });
+    } finally {
+      steps?.push({ name: args[0], ms: performance.now() - t });
+    }
+  };
+  const run = timed(git);
+  const attempt = timed(gitTry);
+  const syncMark = path.join(dir, ".git", "lanekit-synced");
   const hasHead = () => attempt(["rev-parse", "--verify", "-q", "HEAD"]).code === 0;
   const remoteRef = `refs/remotes/origin/${branch}`;
   const hasRemoteBranch = () => attempt(["rev-parse", "--verify", "-q", remoteRef]).code === 0;
@@ -37,8 +51,28 @@ export function createStore(project, home) {
     return true;
   }
 
-  function sync() {
+  function sync({ maxAgeMs = 0 } = {}) {
     ensure();
+    if (maxAgeMs > 0 && fs.existsSync(syncMark) && Date.now() - fs.statSync(syncMark).mtimeMs < maxAgeMs) return;
+    steps = [];
+    const started = performance.now();
+    try {
+      fullSync();
+      fs.writeFileSync(syncMark, "");
+    } finally {
+      const total = performance.now() - started;
+      if (total > slowSyncMs()) {
+        const worst = steps.reduce((a, b) => (b.ms > a.ms ? b : a));
+        console.error(`lk: sync took ${(total / 1000).toFixed(1)} s; slowest step: git ${worst.name} ${(worst.ms / 1000).toFixed(1)} s`);
+      }
+      steps = null;
+    }
+  }
+
+  // Reads call this: a sync that finished less than LANEKIT_FRESH_SEC (default 30) ago is not repeated.
+  const syncForRead = () => sync({ maxAgeMs: freshMs() });
+
+  function fullSync() {
     if (run(["status", "--porcelain"]).trim() !== "") commitAll("edit: manual changes");
     for (let i = 0; ; i++) {
       run(["fetch", "--quiet", "origin"]);
@@ -80,6 +114,7 @@ export function createStore(project, home) {
   }
 
   function attemptWrite(fn, { init = false } = {}) {
+    requireMinVersion(project);
     ensure();
     for (let i = 0; i <= MAX_RETRIES; i++) {
       const state = init ? null : requireClean(loadState(dir, project));
@@ -114,5 +149,5 @@ export function createStore(project, home) {
     return strict ? requireClean(state) : state;
   }
 
-  return { dir, ensure, requireCheckout, sync, write, stage, load };
+  return { dir, ensure, requireCheckout, sync, syncForRead, write, stage, load };
 }

@@ -82,6 +82,7 @@ is an error naming the key.
 | `store.remote` | required; a git URL or a path |
 | `store.branch` | optional; default `main` |
 | `gaps` | optional; `dir` and `prefix` are required when present; `severities`, `blocking`, `limits`, `staleDays`, `tags` are optional (see 12.1) |
+| `minVersion` | optional; `major.minor.patch`. A command that writes to the store, run by an `lk` older than this, is refused with exit 2 (4.2); reads still work |
 | `integrationBranch` | optional string |
 | `landBranch` | optional string; default `integrationBranch` |
 | `lane.setup` | optional list of commands run by `lk lane create` |
@@ -136,7 +137,8 @@ All under `$LANEKIT_HOME`:
   appended log (see 8.2).
 
 Tests set `LANEKIT_HOME` and `LANEKIT_MACHINE` to temporary paths and use local bare
-repositories as remotes.
+repositories as remotes. `LANEKIT_FRESH_SEC` (default 30, 4.1) and `LANEKIT_SLOW_SYNC_SEC`
+(default 5, 4.1) tune the sync; tests set the first to 0.
 
 ## 2. Item model and states
 
@@ -324,11 +326,23 @@ store (`up`, `down`, `init`, `portfolio`, `lane add`, `lane create`, `run`). Rea
 accept `--offline`, which skips the sync but needs an existing checkout; write commands
 refuse `--offline`.
 
+A read command skips the whole sync when the previous one on this checkout finished less than
+`LANEKIT_FRESH_SEC` seconds ago (default 30; 0 never skips). The time is the modification time
+of `.git/lanekit-synced` in the checkout, touched after every sync that ends without error.
+Write commands, `lk sync`, `lk portfolio`, `lk up` and the runner always sync in full.
+
+A sync that takes longer than `LANEKIT_SLOW_SYNC_SEC` seconds (default 5) prints one line
+to stderr, `lk: sync took 7.2 s; slowest step: git fetch 6.1 s`, naming the git subcommand
+that took longest.
+
 1. If the checkout is dirty, commit everything as `edit: manual changes`.
 2. `git pull --rebase`. On a conflict, abort the rebase and fail, naming the files.
 3. Push if ahead.
 
 ### 4.2 Writes
+
+Before any write, `minVersion` of the project file (1.3) is compared with the running version: an older lk
+exits 2 with `lk <version> is older than minVersion <x>` and changes nothing.
 
 Every write is one commit, pushed at once. Commit messages are `<verb>(<id>): <title or
 note>`, for example `claim(DEMO-0007): laptop:a`. If the push is rejected, lanekit resets
@@ -342,7 +356,8 @@ creates, so the same retry rule makes ids unique across machines.
 
 ### 4.3 Exit codes and output
 
-All commands accept `--json` for machine output and `--project <dir>`. Exit codes: 0 ok, 1
+`lk --version` (or `-v`, as the only argument) prints the version of the running lk and
+exits 0, outside a project too. All commands accept `--json` for machine output and `--project <dir>`. Exit codes: 0 ok, 1
 usage or validation error, 2 operation refused (lost race, not eligible, wrong state), 3
 nothing to take (`lk next --take`, 3).
 

@@ -7,7 +7,8 @@ import { run as claim } from "../src/commands/claim.mjs";
 import { run as allocateIds } from "../src/commands/id.mjs";
 import { run as newItem } from "../src/commands/new.mjs";
 import { createStore } from "../src/store.mjs";
-import { atFixedTime, git, lk, lkOk, remoteLog, setup, storeDir } from "./helpers.mjs";
+import { compareVersions } from "../src/version.mjs";
+import { atFixedTime, git, lk, lkIn, lkOk, lkOkIn, remoteLog, setup, storeDir } from "./helpers.mjs";
 
 function checkout(env, name) {
   const project = loadProject(env.proj, env.proj);
@@ -101,4 +102,65 @@ test("sync fails on a conflicting manual edit, aborts the rebase and names the f
   assert.equal(r.status, 2);
   assert.match(r.stderr, new RegExp(`items/${id}\\.md`));
   assert.equal(git(storeDir(env, "a"), "status", "--porcelain").trim(), "");
+});
+
+const pkgVersion = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+
+test("lk --version prints the version of package.json, with or without a project", () => {
+  const env = setup({ init: false });
+  assert.equal(lkOk(env, ["--version"]), pkgVersion);
+  assert.equal(lkOkIn(env, env.root, ["-v"]), pkgVersion);
+});
+
+test("minVersion: a write from an older lk is refused with exit 2, a read still works", () => {
+  const env = setup();
+  const id = lkOk(env, ["new", "task", "--title", "gate"]);
+  const raise = (minVersion) => fs.writeFileSync(path.join(env.proj, "lanekit.json"), JSON.stringify({ ...env.config, minVersion }));
+  raise("99.0.0");
+  const w = lk(env, ["new", "task", "--title", "refused"]);
+  assert.equal(w.status, 2);
+  assert.match(w.stderr, new RegExp(`lk ${pkgVersion.replaceAll(".", "\\.")} is older than minVersion 99\\.0\\.0`));
+  assert.equal(lk(env, ["show", id]).status, 0);
+  assert.equal(lk(env, ["claim", id]).status, 2);
+  assert.ok(!remoteLog(env).some((s) => s.includes("refused")));
+  raise(pkgVersion);
+  assert.equal(lk(env, ["new", "task", "--title", "allowed"]).status, 0);
+});
+
+test("minVersion must look like 1.2.3", () => {
+  const env = setup();
+  fs.writeFileSync(path.join(env.proj, "lanekit.json"), JSON.stringify({ ...env.config, minVersion: "next" }));
+  const r = lk(env, ["show", "DEMO-0001"]);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /"minVersion" must be a version like 0\.9\.0/);
+});
+
+test("compareVersions orders numerically, not as text", () => {
+  assert.equal(compareVersions("0.10.0", "0.9.0"), 1);
+  assert.equal(compareVersions("1.0.0", "1.0.0"), 0);
+  assert.equal(compareVersions("0.8.9", "0.9.0"), -1);
+});
+
+test("a sync slower than the threshold names its slowest git step on stderr", () => {
+  const env = setup();
+  const slow = lkIn(env, env.proj, ["sync"], "a", { LANEKIT_SLOW_SYNC_SEC: "0" });
+  assert.equal(slow.status, 0);
+  assert.match(slow.stderr, /^lk: sync took \d+\.\d s; slowest step: git [a-z-]+ \d+\.\d s$/m);
+  const quick = lkIn(env, env.proj, ["sync"], "a", { LANEKIT_SLOW_SYNC_SEC: "600" });
+  assert.equal(quick.stderr, "");
+});
+
+test("a read within LANEKIT_FRESH_SEC of the last sync skips the fetch; a write and lk sync do not", () => {
+  const env = setup();
+  const id = lkOk(env, ["new", "task", "--title", "first"]);
+  const fresh = { LANEKIT_FRESH_SEC: "30" };
+  const second = lkOk(env, ["new", "task", "--title", "from b"], "b");
+  assert.equal(lkIn(env, env.proj, ["show", id], "a", fresh).status, 0);
+  assert.equal(lkIn(env, env.proj, ["show", second], "a", fresh).status, 1, "stale read by design");
+  assert.equal(lkIn(env, env.proj, ["show", second], "a", { LANEKIT_FRESH_SEC: "0" }).status, 0, "fetches when the limit is 0");
+  const third = lkOk(env, ["new", "task", "--title", "from b again"], "b");
+  assert.equal(lkIn(env, env.proj, ["sync"], "a", fresh).status, 0);
+  assert.equal(lkIn(env, env.proj, ["show", third], "a", fresh).status, 0, "lk sync always fetches");
+  const fourth = lkOk(env, ["new", "task", "--title", "from b once more"], "b");
+  assert.equal(lkIn(env, env.proj, ["set", fourth, "priority=5"], "a", fresh).status, 0, "a write always syncs first");
 });

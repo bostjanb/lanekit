@@ -4,6 +4,7 @@ import { currentLane, laneActor, lanekitHome, loadMachine, loadProject } from ".
 import { UsageError } from "../src/errors.mjs";
 import { helpText, isCommand, usageText } from "../src/help.mjs";
 import { createStore } from "../src/store.mjs";
+import { requireMinVersion, version } from "../src/version.mjs";
 
 function resolveCommand(argv) {
   const [first, second] = argv;
@@ -13,6 +14,10 @@ function resolveCommand(argv) {
 }
 
 async function main(argv) {
+  if (argv.length === 1 && (argv[0] === "--version" || argv[0] === "-v")) {
+    console.log(version());
+    return 0;
+  }
   if (argv[0] === "help" || argv.includes("--help") || argv.includes("-h")) {
     const asked = argv[0] === "help" ? argv.slice(1) : argv.filter((a) => a !== "--help" && a !== "-h");
     const [target] = asked.length ? resolveCommand(asked) : [null];
@@ -47,8 +52,10 @@ async function main(argv) {
   const ctx = { project, store, home, machine, lane, actor, values, positionals };
   const { mode } = mod.meta;
   if (mode === "write" && values.offline) throw new UsageError("--offline is for read commands only");
+  if (mode === "write") requireMinVersion(project);
   if (mode !== "none") {
     if (values.offline) store.requireCheckout();
+    else if (mode === "read") store.syncForRead();
     else store.sync();
   }
   if (mode === "read") ctx.state = store.load({ strict: !mod.meta.lenient });

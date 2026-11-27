@@ -38,17 +38,18 @@ export function setup({ gaps = false, init = true } = {}) {
 }
 
 export function homeEnv(env, name) {
-  return { ...process.env, LANEKIT_HOME: path.join(env.root, `home-${name}`), LANEKIT_MACHINE: env.machine };
+  // Reads do not skip the fetch unless a test asks for it (LANEKIT_FRESH_SEC).
+  return { ...process.env, LANEKIT_HOME: path.join(env.root, `home-${name}`), LANEKIT_MACHINE: env.machine, LANEKIT_FRESH_SEC: "0" };
 }
 
 export function lk(env, args, name = "a") {
   return lkIn(env, env.proj, args, name);
 }
 
-export function lkIn(env, cwd, args, name = "a") {
+export function lkIn(env, cwd, args, name = "a", extraEnv = {}) {
   const r = spawnSync(process.execPath, [BIN, ...args], {
     cwd,
-    env: homeEnv(env, name),
+    env: { ...homeEnv(env, name), ...extraEnv },
     encoding: "utf8",
   });
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
