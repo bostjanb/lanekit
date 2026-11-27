@@ -358,7 +358,7 @@ This table is generated from the `meta` block of each command.
 | `lk claim <id> [--as <actor>] [--stacked] [--tier <t>]` | Claim an eligible task |
 | `lk release <id>` | Give a claimed task back |
 | `lk park <id> --note <text> [--patch <file>]` | Give a claimed task back with a note that says where its work is |
-| `lk done <id> [--landed] [--commits <range>] [--result <text>] [--result-file <path>] [--note <text>] [--force]` | Move a task to review, or to landed with --landed |
+| `lk done <id> [--landed] [--commits <range>] [--result <text>] [--result-file <path>] [--note <text>] [--nothing-to-merge] [--force]` | Move a task to review, or to landed with --landed |
 | `lk block <id> --question <text> [--who <name>] [--option <key>=<text>]... [--default <key>]` | Move a claimed task to needs-input |
 | `lk ask --title <text> --who <name> [--blocks a,b] [--body <text>] [--option <key>=<text>]... [--default <key>]` | Create a question and make the listed items depend on it |
 | `lk answer <id> <key or text> [--note <text>]` | Answer a question or a needs-input task; an option key selects that option |
@@ -421,7 +421,7 @@ Notes on a few commands:
 - `lk new --batch <file.json>` reads a JSON array of entries with the same keys as the item file. An entry may have a `ref`; `depends_on` and `plan` in other entries may name it, and lanekit replaces it with the allocated id. It prints the `ref -> id` map.
 - `lk set <id> <key>=<value>...` validates like `lk check`. An empty value removes the key. `id` and `kind` cannot be changed.
 - `lk claim <id> --stacked` also accepts a task whose open dependencies are all tasks in `review`.
-- `lk done <id>` moves a claimed task to `review`. With `--landed` it moves to `landed` and records the commit range.
+- `lk done <id>` moves a claimed task to `review`. With `--landed` it moves to `landed` and records the commit range. Inside a lane, when the lane has no commit past `origin/<landBranch>` and `origin/review/<id>` does not exist, there is nothing to merge: a task that declares no `paths` lands at once, with a run record that says so (read-only reviews, dry runs, notes); a task that declares `paths` is refused with a hint, and `--nothing-to-merge` lands it anyway. `--commits`, or running outside a lane, skips the check.
 - `lk land --to <branch>` pushes to another branch. `lk land --no-item` lands without a task.
 - `lk up` first stops another active project on this machine, unless that project has a task claimed from this machine.
 

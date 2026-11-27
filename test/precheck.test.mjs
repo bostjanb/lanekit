@@ -72,6 +72,7 @@ test("done to review warns when the claimed item has no passing precheck for the
 
 test("done does not warn when the project has no precheck", () => {
   const { env, dir, id } = started([]);
+  commitIn(dir, "work.txt");
   assert.equal(lkOkIn(env, dir, ["done", id]), `${id} -> review`);
 });
 

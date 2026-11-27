@@ -13,6 +13,11 @@ and command behaviour may change between minor versions.
   `lk`, is refused with exit 2; reads still work. See SPEC 1.3.
 - A sync slower than 5 s (`LANEKIT_SLOW_SYNC_SEC`) prints which git step was slowest. See SPEC 4.1.
 
+- `lk done` inside a lane lands a task at once when there is nothing to merge: no commit
+  past `origin/<landBranch>` and no `origin/review/<id>`. A task that declares no `paths`
+  lands with a run record that says so; one that declares `paths` is refused with a hint,
+  and `--nothing-to-merge` overrides. See SPEC 5 (`lk done`).
+
 ### Changed
 
 - A read command skips the sync when the previous one on the checkout is under 30 s old

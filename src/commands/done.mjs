@@ -7,7 +7,7 @@ import { hasPassed } from "../precheck.mjs";
 import { appendRun, asList, buildEntries, countersText, ensureValid, getRecord, oneId, recordText, replaceSection, updated } from "../items.mjs";
 import { canonical, failing, parseResult, refuseRed, summaryOf } from "../result.mjs";
 
-const USAGE = "lk done <id> [--landed] [--commits <range>] [--result <text>] [--result-file <path>] [--note <text>] [--force]";
+const USAGE = "lk done <id> [--landed] [--commits <range>] [--result <text>] [--result-file <path>] [--note <text>] [--nothing-to-merge] [--force]";
 
 export const meta = {
   usage: USAGE,
@@ -19,6 +19,7 @@ export const meta = {
     result: { type: "string" },
     "result-file": { type: "string" },
     note: { type: "string" },
+    "nothing-to-merge": { type: "boolean" },
     force: { type: "boolean" },
   },
 };
@@ -65,18 +66,27 @@ export function usageChange(rec, usage) {
   return change;
 }
 
-export function markDone(store, id, actor, { landed, commits, result, note, resultDoc, force, user = "user", head = null, usage = null }) {
-  const to = landed ? "landed" : "review";
+// `empty` is the base branch when the lane has nothing past it and no review branch exists
+// (see nothingToMerge); then the task lands, or is refused when it declares paths.
+export function markDone(store, id, actor, { landed: landedWanted, commits, result, note, resultDoc, force, user = "user", head = null, usage = null, empty = null, override = false }) {
   return store.write((state) => {
     const rec = getRecord(state, id, "task");
+    const declared = asList(rec.fm.paths).length > 0;
+    if (empty && !landedWanted && declared && !override) {
+      throw new Refused(`${id} declares paths but has no commits past ${empty} and no review branch origin/review/${id}: commit the work, or pass --nothing-to-merge if there is nothing to merge`);
+    }
+    const nothing = Boolean(empty) && !landedWanted;
+    const landed = landedWanted || nothing;
+    const to = landed ? "landed" : "review";
+    const noteText = nothing ? (note === undefined ? "nothing to merge" : `nothing to merge; ${note}`) : note;
     const allowed = landed ? ["claimed", "review"] : ["claimed"];
     if (!allowed.includes(rec.fm.state)) throw new Refused(`${id} is ${rec.fm.state}; cannot move it to ${to}`);
     if (landed) refuseRed(rec, force);
     const parts = [new Date().toISOString(), actor, to];
     if (commits !== undefined) parts.push(`commits=${one(commits)}`);
-    const summary = result ?? (resultDoc ? summaryOf(resultDoc) : undefined);
+    const summary = result ?? (nothing ? `no commits past ${empty} and no review branch` : undefined) ?? (resultDoc ? summaryOf(resultDoc) : undefined);
     if (summary !== undefined) parts.push(`result=${one(summary)}`);
-    const line = `- ${parts.join(" ")}${note !== undefined ? ` — ${one(note)}` : ""}`;
+    const line = `- ${parts.join(" ")}${noteText !== undefined ? ` — ${one(noteText)}` : ""}`;
     let body = rec.body;
     const change = { state: to };
     let extra = { ids: [], extra: [], counters: state.counters };
@@ -95,8 +105,28 @@ export function markDone(store, id, actor, { landed, commits, result, note, resu
     const openGaps = landed ? stillOpen(state, asList(rec.fm.closes)) : [];
     const warnings = [];
     if (!landed && head && asList(state.config.precheck).length && !hasPassed(rec, head)) warnings.push(`${id} has no passing precheck for HEAD ${head.slice(0, 7)}; run lk precheck`);
-    return { writes, message: `done(${id}): ${note !== undefined ? one(note) : rec.fm.title}`, result: { to, openGaps, questions: extra.ids, red, warnings } };
+    return { writes, message: `done(${id}): ${noteText !== undefined ? one(noteText) : rec.fm.title}`, result: { to, openGaps, questions: extra.ids, red, warnings } };
   });
+}
+
+// The base branch when the task's work leaves nothing to merge: the lane has no commit past
+// origin/<landBranch> and origin/review/<id> does not exist. Null when there is something
+// to merge, or no way to tell (outside a lane, no land branch, or --commits given).
+export function nothingToMerge(ctx, id) {
+  const land = ctx.project.landBranch;
+  if (!ctx.lane || land === null || ctx.values.commits !== undefined || ctx.values.landed) return null;
+  const cwd = ctx.lane.path;
+  const base = `refs/remotes/origin/${land}`;
+  const review = `refs/remotes/origin/review/${id}`;
+  const ahead = () => gitTry(["rev-list", "--count", `${base}..HEAD`], { cwd });
+  const gone = () => gitTry(["rev-parse", "--verify", "-q", review], { cwd }).code !== 0;
+  const empty = () => {
+    const a = ahead();
+    return a.code === 0 && Number(a.stdout) === 0 && gone();
+  };
+  if (!empty()) return null;
+  gitTry(["fetch", "--quiet", "origin"], { cwd });
+  return empty() ? `origin/${land}` : null;
 }
 
 export function reminderLines(id, openGaps) {
@@ -109,7 +139,8 @@ export function run(ctx) {
   const resultDoc = values["result-file"] === undefined ? undefined : readResultFile(values["result-file"]);
   const head = gitTry(["rev-parse", "HEAD"], { cwd: ctx.lane?.path ?? ctx.project.root });
   if (ctx.lane) stageActivity(ctx.store, ctx.actor, "idle", {}, (state) => state.byId.get(id)?.fm.claimed_by === ctx.actor && state.byId.get(id)?.fm.state === "claimed");
-  const { to, openGaps, questions, red, warnings } = markDone(ctx.store, id, ctx.actor, { ...values, resultDoc, user: ctx.machine.user, head: head.code === 0 ? head.stdout.trim() : null });
+  const empty = nothingToMerge(ctx, id);
+  const { to, openGaps, questions, red, warnings } = markDone(ctx.store, id, ctx.actor, { ...values, resultDoc, empty, override: values["nothing-to-merge"] === true, user: ctx.machine.user, head: head.code === 0 ? head.stdout.trim() : null });
   const lines = [`${id} -> ${to}`, ...questions.map((q) => `question ${q} created`), ...reminderLines(id, openGaps), ...warnings.map((w) => `warning: ${w}`)];
   if (red.length) lines.push(`result is red: ${red.map((c) => `${c.name} ${c.passed}/${c.total}`).join(", ")}; landing needs --force`);
   return { text: lines.join("\n"), json: { id, state: to, openGaps, questions, red, warnings } };
