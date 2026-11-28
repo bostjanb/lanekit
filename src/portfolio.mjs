@@ -6,8 +6,10 @@ import { eligibleTasks } from "./eligibility.mjs";
 import { Refused, UsageError } from "./errors.mjs";
 import { git, gitTry } from "./git.mjs";
 import { blockingCount } from "./gaps.mjs";
+import { liveActivities } from "./activity.mjs";
+import { fleetHosts, lanesAndHosts, profileHosts, stuckWork } from "./hosts.mjs";
 import { claimedTasks, machineClaims } from "./lanes.mjs";
-import { hasProfileName } from "./profile.mjs";
+import { hasProfileName, readProfile } from "./profile.mjs";
 import { isLive, overall, planProgress } from "./progress.mjs";
 import { createStore } from "./store.mjs";
 
@@ -29,13 +31,14 @@ export function readProject(entry, home, { offline = false } = {}) {
     if (offline) store.requireCheckout();
     else store.sync();
     useStoreConfig(project, store.dir);
-    return { ok: true, project, state: store.load({ strict: false }) };
+    return { ok: true, project, store, state: store.load({ strict: false }) };
   } catch (e) {
     return { ok: false, reason: e.message.split("\n")[0] };
   }
 }
 
 export function portfolioRows(machine, home, { offline = false, group, now = new Date() } = {}) {
+  const portfolio = readPortfolio(machine, home, { sync: !offline });
   return machine.projects
     .filter((p) => group === undefined || p.group === group)
     .sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name))
@@ -59,6 +62,7 @@ export function portfolioRows(machine, home, { offline = false, group, now = new
         waitingOnUser: mail.length,
         blockingGaps: read.project.gaps ? blockingCount(read.project) : null,
         next: eligibleTasks(state)[0]?.fm.title ?? null,
+        ...projectFleet(read, entry.name, machine, portfolio, now),
       };
     });
 }
@@ -193,9 +197,9 @@ export function openPortfolio(spec, home) {
   return { dir, file, sync, read, write };
 }
 
-// What the portfolio says about this host: null without a portfolio. A sync that fails
-// leaves the last checkout in charge; a portfolio that cannot be read is an `error`.
-export function hostView(machine, home, { sync = false } = {}) {
+// The portfolio the machine file names, as read from its checkout: null without one, `error`
+// when it cannot be read. A sync that fails leaves the last checkout in charge.
+export function readPortfolio(machine, home, { sync = false } = {}) {
   if (!machine.portfolio) return null;
   const repo = openPortfolio(machine.portfolio, home);
   if (sync) {
@@ -206,12 +210,20 @@ export function hostView(machine, home, { sync = false } = {}) {
     }
   }
   try {
-    const host = repo.read().hosts[machine.machine];
-    if (!host) return { error: `the portfolio names no host ${machine.machine}`, paused: null, projects: {} };
-    return { error: null, paused: host.paused && pausedNow(host.paused) ? host.paused : null, projects: host.projects };
+    return { error: null, hosts: repo.read().hosts };
   } catch (e) {
-    return { error: e.message.split("\n")[0], paused: null, projects: {} };
+    return { error: e.message.split("\n")[0], hosts: {} };
   }
+}
+
+// What the portfolio says about this host: null without a portfolio.
+export function hostView(machine, home, opts = {}) {
+  const portfolio = readPortfolio(machine, home, opts);
+  if (portfolio === null) return null;
+  if (portfolio.error) return { error: portfolio.error, paused: null, projects: {} };
+  const host = portfolio.hosts[machine.machine];
+  if (!host) return { error: `the portfolio names no host ${machine.machine}`, paused: null, projects: {} };
+  return { error: null, paused: host.paused && pausedNow(host.paused) ? host.paused : null, projects: host.projects };
 }
 
 // Why the worker of this host leaves the project alone, null when it works it: the
@@ -227,4 +239,34 @@ export function notWorked(view, machine, name) {
 // The pause in force for this host in one project: the portfolio's, else the store's.
 export function pauseOf(machine, home, storeDir, view = hostView(machine, home)) {
   return view?.paused ?? readControl(storeDir, machine.machine);
+}
+
+// The pause in force for any host of a project: the portfolio's, else the store's.
+export function pauseFor(portfolio, storeDir) {
+  return (host) => {
+    const own = portfolio?.hosts[host]?.paused;
+    if (own && pausedNow(own)) return own;
+    const control = readControl(storeDir, host);
+    return pausedNow(control) ? control : null;
+  };
+}
+
+// The hosts that work a project and how they stand (SPEC 10.7): with a portfolio the hosts it
+// assigns there, else every host the store has a profile for. `stuck` lists the eligible
+// tasks that none of them may take.
+function projectFleet(read, name, machine, portfolio, now) {
+  const { project, store, state } = read;
+  const profiled = profileHosts(store.dir);
+  const assigned = portfolio && !portfolio.error ? Object.keys(portfolio.hosts).filter((h) => portfolio.hosts[h].projects[name]).sort() : null;
+  const names = assigned ?? profiled;
+  const model = lanesAndHosts(state, now, liveActivities(store.dir, machine, project.project));
+  const hosts = fleetHosts(model, names, now, { paused: pauseFor(portfolio, store.dir), hasProfile: (h) => profiled.includes(h) });
+  const profiles = names.map((host) => {
+    try {
+      return { host, profile: profiled.includes(host) ? readProfile(store.dir, host, project) : null };
+    } catch {
+      return { host, profile: null };
+    }
+  });
+  return { hosts, stuck: assigned || names.length ? stuckWork(state, profiles) : [] };
 }

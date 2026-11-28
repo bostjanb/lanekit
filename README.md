@@ -68,6 +68,9 @@ Next up
 Print usage with --help                                                                    DEMO-0008
 Read defaults from a config file                                                           DEMO-0009
 
+Hosts
+laptop  working  DEMO-0006 1h  no heartbeat
+
 Lanes and hosts
 laptop      1 working  7d 3  14d 3  claim to review n/a  claim to landed 6h  share 100%
   laptop:a  DEMO-0006 1h  no history yet
@@ -232,7 +235,7 @@ The digest has no ids (add `--ids` for them) and no actor or machine names, so i
 
 **Reports.** `lk report` writes a progress report as Markdown or as one HTML file, for the team or for a client. The client version has no ids, no names of people or machines, and hides internal work.
 
-**Portfolio and priority.** A machine can host several projects. `machine.json` lists them with an integer `priority` (lower is more important) and an optional `group` label. `lk portfolio` shows all of them by priority. The unattended runner yields to a project with a smaller priority number when the machine is at its lane limit.
+**Portfolio and priority.** A machine can host several projects. `machine.json` lists them with an integer `priority` (lower is more important) and an optional `group` label. `lk portfolio` shows all of them by priority, each with its hosts. The unattended runner yields to a project with a smaller priority number when the machine is at its lane limit.
 
 **Isolation rule.** One store per project, each with its own remote. lanekit never copies item text from one store to another. Cross-project views are computed and printed locally; `lk portfolio` only reads.
 
@@ -304,6 +307,18 @@ demo       ██████████▓▓▓▓▓░░░░░   50%  3
 site  web  ░░░░░░░░░░░░░░░░░░░░  nothing planned  0 in flight  0 items waiting on you
            next: Draft the landing page
 ```
+
+When the projects have hosts, each project lists them under its `next:` line, one per host, idle ones too:
+
+```
+demo  ░░░░░░░░░░░░░░░░░░░░  nothing planned  0 in flight  0 items waiting on you
+      next: Print usage with --help
+      laptop  working  DEMO-0006 1h  heartbeat 2m ago
+      server  idle  for 5h  heartbeat 4m ago
+      hint: 1 eligible task no assigned host may take: DEMO-0012 (needs gpu)
+```
+
+The hosts of a project are the ones the portfolio assigns to it, or, without a portfolio, the ones its store has a profile for. A host is `working`, `idle`, `paused`, `no heartbeat` (its worker's heartbeat is older than 20 minutes) or `no profile` (assigned, but the store has none). The hint names eligible tasks that every assigned host refuses, with the reason: `tier <t>`, `role <r>`, `needs <word>` or `no profile for <host>`. The dashboard and the console Overview list every host the store has a profile for under **Hosts**.
 
 `lk report --audience client`:
 
@@ -427,7 +442,7 @@ This table is generated from the `meta` block of each command.
 | `lk graph [--plan <key>]` | Mermaid flowchart of items and dependencies |
 | `lk report [--audience team\|client] [--format md\|html] [--out <file>] [--since <YYYY-MM-DD>] [--plan <key>]` | Progress report for colleagues or a client, as Markdown or one HTML file |
 | `lk status-page [--out <path in store>]` | Write the dashboard, results and inbox digest as a Markdown page into the store |
-| `lk portfolio [--group <g>]` | Every registered project on this machine by priority: progress, what waits on you, what is next |
+| `lk portfolio [--group <g>]` | Every registered project on this machine by priority: progress, what waits on you, what is next, and its hosts with what each is doing |
 | `lk machine sync [--portfolio <remote>] [--branch <branch>] [--root <dir>] [--name <machine>]` | Set this machine up from the portfolio: a workspace and lanes for each project it assigns here, and the machine file written from it |
 
 **Setup, lanes and services**

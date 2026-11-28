@@ -3,13 +3,13 @@ import path from "node:path";
 import { liveActivities } from "../activity.mjs";
 import { aheadLine, workAhead } from "../branches.mjs";
 import { pausedNow } from "../control.mjs";
-import { pauseOf } from "../portfolio.mjs";
+import { pauseFor, pauseOf, readPortfolio } from "../portfolio.mjs";
 import { eligibleTasks } from "../eligibility.mjs";
 import { gitTry } from "../git.mjs";
 import { gapSummary } from "../gaps.mjs";
 import { hintFacts, hints } from "../hints.mjs";
 import { holders } from "../hygiene.mjs";
-import { hostsLines, lanesAndHosts, probeLanes } from "../hosts.mjs";
+import { fleetHosts, fleetLine, hostsLines, lanesAndHosts, probeLanes, profileHosts } from "../hosts.mjs";
 import { readJournal, runFiles } from "../journal.mjs";
 import { bar, comparePlans, fmt, isLive, landedWithin, overall, percentText, planProgress, roughNote } from "../progress.mjs";
 import { ago, colourWanted, fit, pad, paintBar, plural, styler, widthOf } from "../term.mjs";
@@ -105,6 +105,7 @@ export function dashboardModel(ctx, now = new Date(), { withHints = true } = {})
       effort: r.fm.effort ?? null,
       noModel: project.run ? resolveModel(project, r).why : null,
     }));
+  const hostModel = lanesAndHosts(state, now, liveActivities(store.dir, machine, project.project), probeLanes(machine, project.project));
   return {
     now,
     project: project.project,
@@ -129,7 +130,8 @@ export function dashboardModel(ctx, now = new Date(), { withHints = true } = {})
     waitingOnOthers: othersWaiting(state, machine.user),
     gaps: project.gaps ? gapSummary(project, now) : null,
     nextUp: next,
-    lanesAndHosts: lanesAndHosts(state, now, liveActivities(store.dir, machine, project.project), probeLanes(machine, project.project)),
+    lanesAndHosts: hostModel,
+    fleet: fleetHosts(hostModel, profileHosts(store.dir), now, { paused: pauseFor(readPortfolio(machine, home), store.dir) }),
     user: machine.user,
   };
 }
@@ -266,6 +268,11 @@ export function renderDashboard(m, { width = 100, color = false, refs = null } =
   if (!m.nextUp.length) dimLine("no eligible tasks");
   const hosts = hostsLines(m.lanesAndHosts, { ago });
   columns(out, m.nextUp.map((t) => [t.title, [t.id, t.tier, t.noModel ? `not startable by the runner: ${t.noModel}` : null].filter(Boolean).join("  "), t.id]), width, s, mark);
+  if (m.fleet?.length) {
+    heading("Hosts");
+    const w = Math.min(20, Math.max(...m.fleet.map((h) => [...h.host].length)));
+    for (const h of m.fleet) out.push(fit(`${pad(h.host, w)}  ${fleetLine(h, ago)}`, width));
+  }
   if (hosts.length) {
     heading("Lanes and hosts");
     const w = Math.min(20, Math.max(...hosts.flatMap((h) => [[...h.machine].length, ...h.actors.map((a) => [...a.actor].length + 2)])));
@@ -325,6 +332,7 @@ export function dashboardJson(ctx, m) {
     gaps: m.gaps,
     nextUp: m.nextUp,
     lanesAndHosts: m.lanesAndHosts,
+    fleet: m.fleet,
   };
 }
 

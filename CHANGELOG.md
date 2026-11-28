@@ -15,6 +15,12 @@ and command behaviour may change between minor versions.
   priority and `t` its tier. Each is one store commit through the function of `lk plan ...`
   or `lk set`, with the same commit subject. The console never offers an item's paths,
   dependencies or state, and refuses them for a claimed item.
+- Fleet view: `lk portfolio` prints under each project, in priority order, its hosts (the ones
+  the portfolio assigns there, else the ones the store has a profile for) with state
+  (working, idle, paused, no heartbeat, no profile), the task and its age, the idle time and
+  the heartbeat age, and a hint when eligible work is refused by every assigned host (tier,
+  role, needs or no profile). The dashboard and the console Overview get a Hosts section that
+  lists every host the store has a profile for, idle ones included. See SPEC 10.7.
 - A portfolio repository: one private git repository per owner or organisation with a
   `portfolio.json` that lists the projects (name, repository, store, priority, group) and the
   hosts (the projects each works, lanes per project, an own priority, paused or not).

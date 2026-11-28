@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { hostsLines, lanesAndHosts, probeLanes } from "../src/hosts.mjs";
+import { fleetHosts, fleetLine, hostsLines, lanesAndHosts, probeLanes, stuckHint, stuckWork } from "../src/hosts.mjs";
 import { buildState } from "../src/items.mjs";
 import { renderHtml, renderMarkdown, reportModel } from "../src/report.mjs";
 import { ago } from "../src/term.mjs";
@@ -194,4 +194,53 @@ test("a registered lane with no claim gets a row; unclaimed work on disk is mark
 test("a lane with a claim is not marked working, unclaimed", () => {
   const model = lanesAndHosts(world(), NOW, [], [{ actor: "laptop:b", state: "working" }]);
   assert.equal(hostsLines(model, { ago }).find((l) => l.machine === "laptop").actors.find((a) => a.actor === "laptop:b").now.startsWith("DEMO-0007"), true);
+});
+
+const beat = (machine, lane, activity, minutes, since = 90) => ({ machine, lane, activity, since: new Date(NOW.getTime() - since * 60000).toISOString(), heartbeat: new Date(NOW.getTime() - minutes * 60000).toISOString(), heartbeatSec: 600 });
+
+test("a fleet lists every named host, idle ones included, with state, task, idle time and heartbeat age", () => {
+  const model = lanesAndHosts(world(), NOW, [beat("laptop", "b", "building DEMO-0007", 2), beat("server", "s", "idle", 4), beat("old", "a", "idle", 50)]);
+  const rows = fleetHosts(model, ["laptop", "server", "old", "nas", "away"], NOW, { paused: (h) => (h === "away" ? { pausedUntil: null, reason: "travelling" } : null), hasProfile: (h) => h !== "nas" });
+  assert.deepEqual(rows.map((r) => [r.host, r.state]), [["laptop", "working"], ["server", "idle"], ["old", "no heartbeat"], ["nas", "no profile"], ["away", "paused"]]);
+  const [laptop, server, old, , away] = rows;
+  assert.deepEqual([laptop.current.id, laptop.heartbeatAgeMs], [n4(7), 2 * 60000]);
+  assert.deepEqual([server.current, server.idleSince, server.idleMs, server.heartbeatAgeMs], [null, hoursAgo(2), 2 * H, 4 * 60000]);
+  assert.deepEqual([old.heartbeatAgeMs, old.heartbeat], [null, new Date(NOW.getTime() - 50 * 60000).toISOString()]);
+  assert.deepEqual(away.paused, { until: null, reason: "travelling" });
+  const text = (r) => fleetLine(r, ago);
+  assert.equal(text(laptop), `working  ${n4(7)} 3h  heartbeat 2m ago`);
+  assert.equal(text(server), "idle  for 2h  heartbeat 4m ago");
+  assert.match(text(old), /^no heartbeat since 2026-06-15 11:10$/);
+  assert.equal(text(rows[3]), "no profile");
+  assert.equal(text(away), "paused  travelling  no heartbeat");
+});
+
+test("a host with no record and no claim is idle without a heartbeat, and a second claim shows as a count", () => {
+  const s = build([
+    rec(n4(1), { kind: "task", title: "a", state: "claimed", claimed_by: "laptop:a", claimed_at: hoursAgo(1) }),
+    rec(n4(2), { kind: "task", title: "b", state: "claimed", claimed_by: "laptop:b", claimed_at: hoursAgo(2) }),
+  ]);
+  const [laptop, nas] = fleetHosts(lanesAndHosts(s, NOW), ["laptop", "nas"], NOW);
+  assert.equal(fleetLine(laptop, ago), `working  ${n4(1)} 1h +1  no heartbeat`);
+  assert.deepEqual([nas.state, nas.idleMs, nas.heartbeat], ["idle", null, null]);
+  assert.equal(fleetLine(nas, ago), "idle  no heartbeat");
+});
+
+test("work no assigned host may take is named with the reason of each refusal", () => {
+  const state = build([
+    rec(n4(1), { kind: "task", title: "free", state: "open", tier: "fast" }),
+    rec(n4(2), { kind: "task", title: "gpu", state: "open", tier: "fast", needs: ["gpu"] }),
+    rec(n4(3), { kind: "task", title: "deep", state: "open", tier: "deep" }),
+    rec(n4(4), { kind: "task", title: "both", state: "open", tier: "deep", needs: ["gpu"] }),
+  ]);
+  state.config.agent = { tiers: ["fast", "standard", "deep"], efforts: [], models: {}, rules: null, configured: true };
+  const light = { tiers: ["fast"], roles: null, provides: [] };
+  const stuck = stuckWork(state, [{ host: "laptop", profile: light }, { host: "nas", profile: null }]);
+  assert.deepEqual(stuck.map((t) => t.id), [n4(2), n4(3), n4(4)]);
+  assert.equal(stuck[0].why[0].why, "needs gpu, which this machine's profile does not provide");
+  assert.equal(stuckHint(stuck, 2), "3 eligible tasks no assigned host may take: DEMO-0002 (needs gpu, no profile for nas), DEMO-0003 (tier deep, no profile for nas), and 1 more");
+  assert.deepEqual(stuckWork(state, [{ host: "big", profile: { tiers: null, roles: null, provides: ["gpu"] } }]), []);
+  assert.deepEqual(stuckWork(state, []).map((t) => t.id), [n4(1), n4(2), n4(3), n4(4)]);
+  assert.match(stuckHint(stuckWork(state, []), 1), /^4 eligible tasks no assigned host may take: DEMO-0001 \(no host assigned\), and 3 more$/);
+  assert.equal(stuckHint([]), null);
 });

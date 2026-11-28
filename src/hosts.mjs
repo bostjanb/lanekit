@@ -1,7 +1,11 @@
+import fs from "node:fs";
+import path from "node:path";
 import { heartbeatStale } from "./activity.mjs";
 import { expandHome, laneActor } from "./config.mjs";
+import { eligibleTasks } from "./eligibility.mjs";
 import { gitTry } from "./git.mjs";
 import { RECONCILE_ACTOR } from "./merged.mjs";
+import { PROFILE_DIR, hasProfileName, profileRefusal } from "./profile.mjs";
 import { weightOf } from "./progress.mjs";
 
 const DAY = 86400000;
@@ -161,4 +165,88 @@ export function hostsLines(model, { ago, fmtShare = (s) => `${Math.round(s * 100
     summary: `${m.working} working  ${stat(m)}`,
     actors: m.actors.map((a) => ({ actor: a.actor, now: now(a), stat: stat(a) })),
   }));
+}
+
+// Every host the store has a profile for.
+export function profileHosts(storeDir) {
+  try {
+    return fs.readdirSync(path.join(storeDir, PROFILE_DIR)).filter((n) => n.endsWith(".json") && hasProfileName(n.slice(0, -5))).map((n) => n.slice(0, -5)).sort();
+  } catch {
+    return [];
+  }
+}
+
+// One row per named host, idle ones included, from the claims and heartbeat records of
+// `model` (lanesAndHosts): `paused` (host -> pause or null) wins, then a heartbeat that went
+// quiet, then a claim or a busy phase; else the host is idle (SPEC 10.7).
+export function fleetHosts(model, names, now, { paused = () => null, hasProfile = () => true } = {}) {
+  const actors = new Map(model.machines.map((m) => [m.machine, m.actors]));
+  return names.map((host) => {
+    const mine = actors.get(host) ?? [];
+    const claims = mine.filter((a) => a.current);
+    const beats = mine.map((a) => a.activity).filter(Boolean);
+    const fresh = beats.filter((b) => !b.stale);
+    const newest = [...(fresh.length ? fresh : beats)].sort((a, b) => Date.parse(b.heartbeat ?? 0) - Date.parse(a.heartbeat ?? 0))[0] ?? null;
+    const busy = fresh.find((b) => b.text !== "idle" && !b.text.startsWith("paused")) ?? null;
+    const pause = paused(host);
+    let state = "idle";
+    if (!hasProfile(host)) state = "no profile";
+    else if (pause) state = "paused";
+    else if (beats.length && !fresh.length) state = "no heartbeat";
+    else if (claims.length || busy) state = "working";
+    const idleSince = claims.length ? null : mine.map((a) => a.idleSince).filter(Boolean).sort().at(-1) ?? null;
+    return {
+      host,
+      state,
+      current: claims[0]?.current ?? null,
+      claims: claims.length,
+      activity: busy?.text ?? null,
+      heartbeat: newest?.heartbeat ?? null,
+      heartbeatAgeMs: newest && !newest.stale ? newest.heartbeatAgeMs : null,
+      idleSince,
+      idleMs: idleSince === null ? null : Math.max(0, now.getTime() - Date.parse(idleSince)),
+      paused: pause ? { until: pause.pausedUntil, reason: pause.reason } : null,
+    };
+  });
+}
+
+// `claims` of a row beyond the first show as `+n`; a quiet heartbeat names its last time.
+export function fleetLine(h, ago) {
+  const at = (iso) => iso.slice(0, 16).replace("T", " ");
+  const beat = h.heartbeatAgeMs !== null ? `heartbeat ${ago(h.heartbeatAgeMs)} ago` : h.heartbeat ? `no heartbeat since ${at(h.heartbeat)}` : "no heartbeat";
+  const task = h.current ? `${h.current.id}${h.current.ageMs === null ? "" : ` ${ago(h.current.ageMs)}`}${h.claims > 1 ? ` +${h.claims - 1}` : ""}` : null;
+  const parts = {
+    working: [h.state, task ?? h.activity, beat],
+    idle: [h.state, h.idleMs === null ? null : `for ${ago(h.idleMs)}`, beat],
+    paused: [h.state, `${h.paused?.until ? `until ${h.paused.until}: ` : ""}${h.paused?.reason ?? ""}`, beat],
+    "no heartbeat": [task, beat],
+    "no profile": [h.state],
+  }[h.state];
+  return parts.filter(Boolean).join("  ");
+}
+
+// How a profile's refusal reads in one hint: `needs gpu`, `tier deep`, `role review`.
+function shortRefusal(why) {
+  const needs = /^needs (.+?), which this machine's profile does not provide/.exec(why);
+  if (needs) return `needs ${needs[1]}`;
+  const takes = /takes (tier|role)s .*, not (.+)$/.exec(why);
+  return takes ? `${takes[1]} ${takes[2]}` : why;
+}
+
+// The eligible tasks that none of `hosts` ([{ host, profile }], a missing profile is null)
+// may take, each with why every host refuses: the profile's own reason, or no profile.
+export function stuckWork(state, hosts) {
+  const out = [];
+  for (const task of eligibleTasks(state)) {
+    const why = hosts.map(({ host, profile }) => ({ host, why: profile === null ? `no profile for ${host}` : profileRefusal(state.config, profile, task) }));
+    if (why.every((w) => w.why !== null)) out.push({ id: task.stem, title: task.fm.title, why });
+  }
+  return out;
+}
+
+export function stuckHint(stuck, shown = 3) {
+  if (!stuck.length) return null;
+  const label = (t) => `${t.id} (${t.why.length ? [...new Set(t.why.map((w) => shortRefusal(w.why)))].join(", ") : "no host assigned"})`;
+  const more = stuck.length > shown ? `, and ${stuck.length - shown} more` : "";
+  return `${stuck.length === 1 ? "1 eligible task" : `${stuck.length} eligible tasks`} no assigned host may take: ${stuck.slice(0, shown).map(label).join(", ")}${more}`;
 }

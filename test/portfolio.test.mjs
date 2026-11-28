@@ -144,3 +144,57 @@ test("claims in other projects count against maxActiveLanes", async () => {
   const decision = startDecision(w.ctx, await stateOf(w.ctx), () => true);
   assert.deepEqual(decision, { action: "wait", active: 2, cap: 2 });
 });
+
+function addActivity(env, host, lane, record) {
+  const clone = path.join(env.root, `activity-${host}-${lane}`);
+  git(env.root, "clone", "-q", "-b", "main", env.remote, clone);
+  fs.mkdirSync(path.join(clone, "activity", host), { recursive: true });
+  fs.writeFileSync(path.join(clone, "activity", host, `${lane}.json`), JSON.stringify(record));
+  git(clone, "add", "-A");
+  git(clone, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "activity");
+  git(clone, "push", "-q", "origin", "main");
+}
+
+test("portfolio shows each project's hosts with task, heartbeat and idle time, and what no host may take", () => {
+  const env = setup();
+  lkOk(env, ["new", "task", "--title", "free work", "--tier", "fast"]);
+  lkOk(env, ["new", "task", "--title", "deep work", "--tier", "deep"]);
+  lkOk(env, ["new", "task", "--title", "gpu work", "--tier", "fast", "--needs", "gpu"]);
+  const held = lkOk(env, ["new", "task", "--title", "held work", "--tier", "fast"]);
+  lkOk(env, ["config", "set", "--machine", "laptop", "tiers", '["fast"]']);
+  lkOk(env, ["config", "set", "--machine", "server", "tiers", '["fast"]']);
+  fs.writeFileSync(env.machine, JSON.stringify({ machine: "laptop", actor: "laptop:a", user: "user" }));
+  lkOk(env, ["claim", held]);
+  const beat = (minutes, activity) => ({ activity, since: new Date(Date.now() - 3600000).toISOString(), heartbeat: new Date(Date.now() - minutes * 60000).toISOString(), heartbeatSec: 600 });
+  addActivity(env, "laptop", "a", beat(2, `building ${held}`));
+  addActivity(env, "server", "a", beat(3, "idle"));
+  fs.writeFileSync(env.machine, JSON.stringify({ machine: "mac", actor: "tester", user: "user", projects: [{ name: "demo", path: env.proj }] }));
+  const [row] = JSON.parse(lkOkIn(env, env.root, ["portfolio", "--json"]));
+  assert.deepEqual(row.hosts.map((h) => [h.host, h.state]), [["laptop", "working"], ["server", "idle"]]);
+  assert.equal(row.hosts[0].current.id, held);
+  assert.deepEqual(row.stuck.map((t) => t.title), ["deep work", "gpu work"]);
+  const text = lkOkIn(env, env.root, ["portfolio"]);
+  assert.match(text, /next: free work\n {6}laptop {2}working {2}DEMO-0004 \d+m {2}heartbeat 2m ago\n {6}server {2}idle {2}heartbeat 3m ago\n {6}hint: 2 eligible tasks no assigned host may take: DEMO-0002 \(tier deep\)/);
+  assert.match(lkOk(env, []), /\nHosts\nlaptop {2}working {2}DEMO-0004 \d+m {2}heartbeat 2m ago\nserver {2}idle {2}heartbeat 3m ago\n/);
+});
+
+test("with a portfolio the hosts of a project are the ones it assigns: paused, without a profile, and the dashboard lists every profiled host", () => {
+  const env = setup();
+  lkOk(env, ["new", "task", "--title", "plain work", "--tier", "fast"]);
+  lkOk(env, ["new", "task", "--title", "deep work", "--tier", "deep"]);
+  lkOk(env, ["config", "set", "--machine", "laptop", "tiers", '["fast"]']);
+  lkOk(env, ["config", "set", "--machine", "spare", "tiers", '["fast"]']);
+  const home = path.join(env.root, "home-a", "portfolio");
+  fs.mkdirSync(home, { recursive: true });
+  const works = { demo: { lanes: 1 } };
+  const portfolio = { projects: [{ name: "demo", repository: env.remote }], hosts: { laptop: { projects: works, paused: { reason: "away" } }, nas: { projects: works }, other: { projects: {} } } };
+  fs.writeFileSync(path.join(home, "portfolio.json"), JSON.stringify(portfolio));
+  fs.writeFileSync(env.machine, JSON.stringify({ machine: "mac", actor: "tester", user: "user", portfolio: { remote: env.remote, branch: "main", root: env.root }, projects: [{ name: "demo", path: env.proj }] }));
+  const [row] = JSON.parse(lkOkIn(env, env.root, ["portfolio", "--offline", "--json"]));
+  assert.deepEqual(row.hosts.map((h) => [h.host, h.state]), [["laptop", "paused"], ["nas", "no profile"]]);
+  assert.deepEqual(row.hosts[0].paused, { until: null, reason: "away" });
+  assert.deepEqual(row.stuck.map((t) => [t.title, t.why.map((w) => w.why)]), [["deep work", ["this machine's profile takes tiers fast, not deep", "no profile for nas"]]]);
+  assert.match(lkOkIn(env, env.root, ["portfolio", "--offline"]), /\n {6}nas {5}no profile\n {6}hint: 1 eligible task no assigned host may take: DEMO-0002 \(tier deep, no profile for nas\)/);
+  const dash = lkOk(env, []);
+  assert.match(dash, /\nHosts\nlaptop {2}paused {2}away {2}no heartbeat\nspare {3}idle {2}no heartbeat$/);
+});

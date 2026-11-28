@@ -1,10 +1,11 @@
+import { fleetLine, stuckHint } from "../hosts.mjs";
 import { bar } from "../progress.mjs";
-import { fit, pad, plural, widthOf } from "../term.mjs";
+import { ago, fit, pad, plural, widthOf } from "../term.mjs";
 import { portfolioRows } from "../portfolio.mjs";
 
 export const meta = {
   usage: "lk portfolio [--group <g>]",
-  summary: "Every registered project on this machine by priority: progress, what waits on you, what is next",
+  summary: "Every registered project on this machine by priority: progress, what waits on you, what is next, and its hosts with what each is doing",
   mode: "none",
   noProject: true,
   options: { group: { type: "string" } },
@@ -31,7 +32,12 @@ export function run(ctx) {
       ...(r.blockingGaps === null ? [] : [plural(r.blockingGaps, "blocking gap")]),
     ];
     lines.push(fit(`${head}${parts.join("  ")}`, width));
-    lines.push(fit(`${" ".repeat([...head].length)}next: ${r.next ?? "nothing eligible"}`, width));
+    const indent = " ".repeat([...head].length);
+    lines.push(fit(`${indent}next: ${r.next ?? "nothing eligible"}`, width));
+    const hostW = Math.max(0, ...r.hosts.map((h) => [...h.host].length));
+    for (const h of r.hosts) lines.push(fit(`${indent}${pad(h.host, hostW)}  ${fleetLine(h, ago)}`, width));
+    const hint = stuckHint(r.stuck);
+    if (hint) lines.push(fit(`${indent}hint: ${hint}`, width));
   }
   return { text: lines.join("\n"), json: rows };
 }

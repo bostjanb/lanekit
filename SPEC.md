@@ -1269,6 +1269,8 @@ Bare `lk` and `lk status` print the dashboard. Colour is used only on a terminal
 - **Next up**: the first 3 eligible tasks, each with its `tier` when set and, when `run` is
   configured and the runner has no model for it, `not startable by the runner: no model
   for tier <t>` (8.1);
+- **Hosts** (only when the store has machine profiles): one line per host with a profile, idle
+  ones included, in name order: `<host>  <state>  <detail>  <heartbeat>` (10.7);
 - **Lanes and hosts** (last): per machine, then per actor `<machine>:<lane>`, computed from
   `claimed_by`, `claimed_at`, `review_at` and `landed_at` and the lane activity records
   (8.10); see 9.6.
@@ -1464,7 +1466,9 @@ priority order (then name), it loads the config from its path, syncs (unless `--
 and reads that project's own store. It prints progress, the in-flight count, the items
 waiting on the user and the next task. For a project with `gaps` configured it also prints
 the number of blocking gaps in that project's working tree (JSON `blockingGaps`, `null`
-otherwise). A store that cannot be read is listed with the reason. It never writes a store.
+otherwise), and the project's hosts with what each is doing, and a hint when eligible work
+has no host that may take it (10.7). A store that cannot be read is listed with the reason.
+It never writes a store.
 
 ### 10.3 `lk init`
 
@@ -1603,6 +1607,38 @@ project the portfolio does not name stays as it is, and a workspace that is no l
 assigned stays on disk. It prints one line per project and exits 2 when a project was
 skipped. JSON: `{ machine, portfolio, root, projects: [{ name, path, lanes, created }],
 skipped: [{ name, why }], left }`. Running it again changes nothing.
+
+### 10.7 Fleet view
+
+The hosts of a project are the hosts its portfolio assigns to it (10.6) or, on a machine
+without a portfolio, every host its store has a profile for (`config/machines/<host>.json`,
+1.4). Each gets one row from the store: the claims whose actor starts with `<host>:` and the
+heartbeat records `activity/<host>/*.json` (8.10).
+
+| State | When, first match |
+| --- | --- |
+| `no profile` | the portfolio assigns the host and the store has no profile for it |
+| `paused` | the portfolio pauses the host (10.6), else its `control/<host>.json` pauses it (8.7) |
+| `no heartbeat` | the host has heartbeat records and the newest is older than 20 minutes |
+| `working` | the host holds a claim, or a fresh record names a phase other than `idle` and `paused` |
+| `idle` | otherwise, also for a host that never wrote a record |
+
+A row line is `<host>  <state>  <detail>  <heartbeat>`: `working` names the task and its age
+(`+n` for further claims) or the phase; `idle` the time since the host's last review or
+landing (`for 5h`), when known; `paused` the reason; the heartbeat reads `heartbeat 2m ago`,
+`no heartbeat since <UTC time>` or `no heartbeat`. JSON per host: `{ host, state, current,
+claims, activity, heartbeat, heartbeatAgeMs, idleSince, idleMs, paused }`.
+
+`lk portfolio` prints the rows under their project, in the order of the projects, and a hint
+`<n> eligible tasks no assigned host may take: <id> (<why>), ...` (the first three, then `and
+<n> more`) for the eligible tasks (3) that every assigned host refuses: its profile does not
+take the task's tier or role, does not provide a need (`needs <word>`, 3), or the host has no
+profile (`no profile for <host>`). A portfolio that assigns the project to no host gives
+`no host assigned`; a project without a portfolio and without profiles gives no hint. JSON
+per project: `hosts` and `stuck: [{ id, title, why: [{ host, why }] }]`. The dashboard (9.4)
+and the console Overview list every host the store has a profile for under **Hosts**. The
+portfolio checkout is read as it is on the dashboard and fetched by `lk portfolio` unless
+`--offline`.
 
 ## 11. Plan documents
 
