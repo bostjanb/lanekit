@@ -118,6 +118,12 @@ function checkWhenIdle(file, run, gaps, agent) {
   if (rule.tier !== null && !agent.tiers.includes(rule.tier)) throw new UsageError(`${file}: "run.whenIdle.gaps.tier" names ${rule.tier}, which is not in "agent.tiers"`);
 }
 
+function heartbeatSec(file, v) {
+  const sec = int(file, "runner.heartbeatSec", v, 600, 60);
+  if (sec > 600) throw new UsageError(`${file}: "runner.heartbeatSec" must be at most 600: a heartbeat older than 20 minutes reads no heartbeat`);
+  return sec;
+}
+
 function parseRunner(file, v) {
   const runner = plainObject(file, "runner", v);
   onlyKeys(file, "runner", runner, ["agent", "bin", "claude", "wrap", "minFreeMemMb", "minFreeDiskGb", "idleSleepSec", "limitSleepSec", "heartbeatSec", "heavy"]);
@@ -135,7 +141,7 @@ function parseRunner(file, v) {
     minFreeDiskGb: number(file, "runner.minFreeDiskGb", runner.minFreeDiskGb, 5),
     idleSleepSec: number(file, "runner.idleSleepSec", runner.idleSleepSec, 300),
     limitSleepSec: number(file, "runner.limitSleepSec", runner.limitSleepSec, 1800),
-    heartbeatSec: int(file, "runner.heartbeatSec", runner.heartbeatSec, 300, 60),
+    heartbeatSec: heartbeatSec(file, runner.heartbeatSec),
   };
 }
 

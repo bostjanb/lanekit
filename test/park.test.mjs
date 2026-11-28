@@ -55,15 +55,14 @@ test("lk park needs a claimed task, a note and an existing patch file, and write
   assert.doesNotMatch(read(env, id), /^Patch:/m);
 });
 
-test("inside a lane, lk park sets the lane's activity to idle", () => {
+test("inside a lane, lk park gives the task back and writes no activity record", () => {
   const env = setup();
   projectRepo(env, { agent: { models } });
   const lane = makeLane(env, "a");
   const id = lkOk(env, ["new", "task", "--title", "t", "--tier", "standard"]);
   lkOkIn(env, lane, ["next", "--take", "--max-tier", "standard"]);
-  assert.equal(JSON.parse(git(env.remote, "show", "main:activity/m/a.json")).activity, `building ${id}`);
   lkOkIn(env, lane, ["park", id, "--note", "n"]);
-  assert.equal(JSON.parse(git(env.remote, "show", "main:activity/m/a.json")).activity, "idle");
+  assert.throws(() => git(env.remote, "show", "main:activity/m/a.json"));
   assert.match(read(env, id), /^state: open$/m);
 });
 

@@ -33,29 +33,50 @@ test("an unchanged activity is not written again until its heartbeat interval ha
     assert.equal(rec.heartbeat, new Date(NOW.getTime() + 61000).toISOString());
     const changed = JSON.parse(activityWrites(dir, "m:a", "gate DEMO-0001", { heartbeatSec: 300, force: false, now: NOW })["activity/m/a.json"]);
     assert.deepEqual(changed, { activity: "gate DEMO-0001", since: NOW.toISOString(), heartbeat: NOW.toISOString(), heartbeatSec: 300 });
-    storeWith(dir, "m", "b", { activity: "idle", since: min(600), heartbeat: min(600), heartbeatSec: null });
-    assert.deepEqual(activityWrites(dir, "m:b", "idle", { force: false, now: NOW }), {}, "a record by hand promises no heartbeat");
+    assert.deepEqual(activityWrites(dir, "m:b", "idle", { force: false, now: NOW }), {}, "only the worker writes: no interval, no record");
+    assert.deepEqual(activityWrites(dir, "m:b", "idle", { now: NOW }), {}, "not even a forced one");
     assert.deepEqual(activityWrites(dir, "tester", "idle", { now: NOW }), {}, "an actor without a lane has no record");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("a heartbeat older than three intervals says so instead of pretending work goes on", () => {
-  const fresh = { machine: "server", lane: "s", activity: "building DEMO-0042", since: min(90), heartbeat: min(2), heartbeatSec: 300 };
-  const stale = { machine: "server", lane: "t", activity: "review of DEMO-0043", since: min(200), heartbeat: min(16), heartbeatSec: 300 };
-  const edge = { ...stale, lane: "u", heartbeat: min(15) };
-  const hand = { machine: "laptop", lane: "a", activity: "gate DEMO-0044", since: min(600), heartbeat: min(600), heartbeatSec: null };
+test("a heartbeat older than 20 minutes reads no heartbeat and the row falls back to the claim", () => {
+  const rec = (lane, heartbeat, activity = "building DEMO-0042") => ({ machine: "server", lane, activity, since: min(90), heartbeat, heartbeatSec: 600 });
+  const fresh = rec("s", min(2));
+  const edge = rec("u", min(20));
+  const stale = rec("t", min(21), "review of DEMO-0043");
   assert.equal(heartbeatStale(stale, NOW), true);
   assert.equal(heartbeatStale(edge, NOW), false);
-  assert.equal(heartbeatStale(hand, NOW), false);
-  const lines = hostsLines(lanesAndHosts(empty, NOW, [fresh, stale, edge, hand]), { ago });
+  assert.equal(heartbeatStale(fresh, NOW), false);
+  const lines = hostsLines(lanesAndHosts(empty, NOW, [fresh, stale, edge]), { ago });
   const rows = Object.fromEntries(lines.flatMap((h) => h.actors.map((a) => [a.actor, a.now])));
   assert.equal(rows["server:s"], "building DEMO-0042 for 1h, heartbeat 2m ago");
-  assert.equal(rows["server:t"], "review of DEMO-0043 for 3h, no heartbeat since 2026-06-15 11:44");
-  assert.equal(rows["server:u"], "review of DEMO-0043 for 3h, heartbeat 15m ago");
-  assert.equal(rows["laptop:a"], "gate DEMO-0044 for 10h");
+  assert.equal(rows["server:t"], "idle, no heartbeat since 2026-06-15 11:39");
+  assert.equal(rows["server:u"], "building DEMO-0042 for 1h, heartbeat 20m ago");
   for (const text of Object.values(rows)) assert.doesNotMatch(text, /%/);
+});
+
+test("a lane's row comes from its claim; a stale heartbeat never keeps an old phase on show", () => {
+  const claimed = buildState({ config: { idPrefix: "DEMO", project: "demo" }, counters: {}, gaps: new Map(), problems: [] }, [
+    { stem: "DEMO-0007", dir: "items", file: "items/DEMO-0007.md", body: "", fm: { id: "DEMO-0007", kind: "task", title: "t", state: "claimed", claimed_by: "server:s", claimed_at: min(30), created: "2026-06-01" } },
+  ]);
+  const old = { machine: "server", lane: "s", activity: "building DEMO-0001", since: min(1740), heartbeat: min(1740), heartbeatSec: 600 };
+  const rows = Object.fromEntries(hostsLines(lanesAndHosts(claimed, NOW, [old]), { ago }).flatMap((h) => h.actors.map((a) => [a.actor, a.now])));
+  assert.equal(rows["server:s"], `DEMO-0007 30m, no heartbeat since ${min(1740).slice(0, 16).replace("T", " ")}`);
+  assert.doesNotMatch(rows["server:s"], /DEMO-0001/);
+});
+
+test("a record without a heartbeat interval is an old hand-written one and is not read", () => {
+  const dir = fs.mkdtempSync(path.join(path.dirname(fileURLToPath(import.meta.url)), ".tmp-act-"));
+  try {
+    storeWith(dir, "m", "a", { activity: "building DEMO-0001", since: min(30), heartbeat: min(1), heartbeatSec: null });
+    storeWith(dir, "server", "s", { activity: "idle", since: min(30), heartbeat: min(1), heartbeatSec: 600 });
+    const machine = { machine: "m", lanes: [{ project: "demo", name: "a" }] };
+    assert.deepEqual(liveActivities(dir, machine, "demo").map((a) => `${a.machine}:${a.lane}`), ["server:s"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("records of lanes this machine no longer has are ignored; other machines' records are kept", () => {
@@ -72,51 +93,34 @@ test("records of lanes this machine no longer has are ignored; other machines' r
   }
 });
 
-test("start, precheck, land and done record the lane's activity, batched with the commits they make", () => {
+test("start, precheck, land and done write no activity record and no commit of their own", () => {
   const env = setup();
-  const out = path.join(env.root, "seen");
-  projectRepo(env, { gate: [snap(env, "activity/m/a.json", out)], precheck: [snap(env, "activity/m/a.json", out)] });
+  projectRepo(env, { gate: ["true"], precheck: ["true"] });
   const dir = makeLane(env, "a");
   const id = lkOk(env, ["new", "task", "--title", "work"]);
   const before = remoteLog(env).length;
   lkOkIn(env, dir, ["start"]);
-  assert.equal(remoteLog(env).length, before + 1, "the claim and the activity are one commit");
-  assert.deepEqual({ ...remoteActivity(env), since: 0, heartbeat: 0 }, { activity: `building ${id}`, since: 0, heartbeat: 0, heartbeatSec: null });
+  assert.equal(remoteLog(env).length, before + 1, "the claim is one commit");
   commitIn(dir, "feature.txt");
   lkOkIn(env, dir, ["precheck"]);
-  assert.equal(remoteActivity(env).activity, `building ${id}`);
   lkOkIn(env, dir, ["land"]);
-  assert.deepEqual(snaps(out), [`precheck ${id}`, `gate ${id}`]);
-  assert.equal(remoteActivity(env).activity, "idle");
-  assert.match(remoteLog(env)[0], /^done\(/, "idle rides on the done commit");
+  assert.deepEqual(remoteLog(env).filter((l) => l.startsWith("activity(")), []);
+  assert.throws(() => remoteActivity(env));
   const shown = lkOkIn(env, dir, []);
-  assert.match(shown, /m:a {2,}idle for 0m/);
+  assert.match(shown, /m:a {2,}idle since/);
+  assert.match(remoteLog(env)[0], new RegExp(`^done\\(${id}\\)`));
 });
 
-test("a failing gate in lk land puts the lane's earlier activity back", () => {
+test("a failing gate in lk land leaves no activity record behind", () => {
   const env = setup();
   projectRepo(env, { gate: ["exit 1"] });
   const dir = makeLane(env, "a");
-  const id = lkOk(env, ["new", "task", "--title", "work"]);
+  lkOk(env, ["new", "task", "--title", "work"]);
   lkOkIn(env, dir, ["start"]);
   commitIn(dir, "feature.txt");
   assert.notEqual(lkIn(env, dir, ["land"]).status, 0);
-  assert.equal(remoteActivity(env).activity, `building ${id}`);
-  assert.ok(remoteLog(env).some((l) => l === `activity(m:a): gate ${id}`));
-});
-
-test("lk done of the lane's own task records idle; of another task it leaves the activity alone", () => {
-  const env = setup();
-  projectRepo(env);
-  const dir = makeLane(env, "a");
-  const mine = lkOk(env, ["new", "task", "--title", "mine"]);
-  const other = lkOk(env, ["new", "task", "--title", "other"]);
-  lkOkIn(env, dir, ["start", mine]);
-  lkOk(env, ["claim", other]);
-  lkOkIn(env, dir, ["done", other]);
-  assert.equal(remoteActivity(env).activity, `building ${mine}`);
-  lkOkIn(env, dir, ["done", mine]);
-  assert.equal(remoteActivity(env).activity, "idle");
+  assert.throws(() => remoteActivity(env));
+  assert.deepEqual(remoteLog(env).filter((l) => l.startsWith("activity(")), []);
 });
 
 test("the runner records each phase with its heartbeat interval and writes nothing on an idle tick that changed nothing", () => {
@@ -151,6 +155,8 @@ test("lk lane remove deletes the lane's activity record; runner.heartbeatSec bel
   const id = lkOk(env, ["new", "task", "--title", "work"]);
   lkOkIn(env, dir, ["start"]);
   lkOkIn(env, dir, ["done", id]);
+  storeWith(storeDir(env), "m", "a", { activity: "idle", since: min(1), heartbeat: min(1), heartbeatSec: 600 });
+  lkOk(env, ["sync"]);
   assert.ok(fs.existsSync(path.join(storeDir(env), "activity", "m", "a.json")));
   lkOk(env, ["lane", "remove", "a"]);
   assert.equal(fs.existsSync(path.join(storeDir(env), "activity", "m", "a.json")), false);
@@ -159,4 +165,6 @@ test("lk lane remove deletes the lane's activity record; runner.heartbeatSec bel
   const r = lk(env, ["run", "--once"]);
   assert.equal(r.status, 1);
   assert.match(r.stderr, /runner.heartbeatSec" must be an integer >= 60/);
+  writeMachine(env, { runner: { heartbeatSec: 601 } });
+  assert.match(lk(env, ["run", "--once"]).stderr, /runner.heartbeatSec" must be at most 600/);
 });

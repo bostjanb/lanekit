@@ -50,7 +50,7 @@ test("lk status-page writes a Markdown page into the store: dashboard, results a
   assert.match(text, /^1\. Which colour\? \(DEMO-0003\)\n {3}- Blocks nothing yet\n {3}- A\) red\n {3}- B\) blue\n {3}- Recommended: A$/m);
   assert.doesNotMatch(text, /For someone else/, "only the machine user's questions are in the digest");
   assert.match(text, /^## Waiting on others\n\n- laptop: 1 item, blocks 0$/m);
-  assert.match(text, /^ {2}- m:a: building DEMO-0001 since .* UTC, set by hand$/m);
+  assert.match(text, /^ {2}- m:a: DEMO-0001 since .* UTC$/m);
   assert.doesNotMatch(text, /\x1b\[|\d+[mhd] ago|Reply with/);
   assert.ok(text.split("\n").every((l) => !/ {3,}\S/.test(l.replace(/^ +/, ""))), "no column padding");
 });

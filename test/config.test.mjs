@@ -98,7 +98,7 @@ test("the runner block of the machine file is validated with clear errors and de
     fs.writeFileSync(file, JSON.stringify({ runner: { heavy: ["pnpm run test"] } }));
     assert.deepEqual(loadMachine().runner.heavy, ["pnpm run test"]);
     fs.writeFileSync(file, JSON.stringify({}));
-    assert.deepEqual(loadMachine().runner, { agent: "claude-code", bin: null, wrap: "", heavy: [], minFreeMemMb: 1500, minFreeDiskGb: 5, idleSleepSec: 300, limitSleepSec: 1800, heartbeatSec: 300 });
+    assert.deepEqual(loadMachine().runner, { agent: "claude-code", bin: null, wrap: "", heavy: [], minFreeMemMb: 1500, minFreeDiskGb: 5, idleSleepSec: 300, limitSleepSec: 1800, heartbeatSec: 600 });
   } finally {
     delete process.env.LANEKIT_MACHINE;
   }

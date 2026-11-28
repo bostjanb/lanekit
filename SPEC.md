@@ -50,7 +50,7 @@ items/DEMO-0001.md     tasks and questions
 plans/<key>.md         plans (key is a lowercase slug)
 counters.json          {"DEMO": 12, "GAP": 40}: last allocated number per prefix
 control/<machine>.json runner pause state (see 8.7)
-activity/<machine>/<lane>.json  what a lane is doing, with a heartbeat (see 8.10)
+activity/<machine>/<lane>.json  a worker's heartbeat (see 8.10)
 STATUS.md              the status page (see 9.7), when written
 archive/               anything; ignored by lanekit
 ```
@@ -308,8 +308,7 @@ check runs inside the write, with the selection.
 It reads only the store of the project it runs in. Selection happens inside the claim's write
 (4.2): when the push is rejected because another lane claimed first, the retry re-reads the
 store and selects again, so two lanes taking at once never get the same task. The claim is the
-one `lk claim` makes (`claimed`, `claimed_by`, `claimed_at`; inside a lane for itself, the
-activity `building <id>` of 8.10). `--as` defaults as for `lk claim`. On success it prints one
+one `lk claim` makes (`claimed`, `claimed_by`, `claimed_at`). `--as` defaults as for `lk claim`. On success it prints one
 line `<id>:<plan>:<model>`, with `-` for a task without a plan; the model is last because a
 model name may hold `:`. JSON: `{ id, plan, model, tier, stamp, claimed_by }`. When no task
 fits it prints `nothing to take for tier <t>` (JSON `null`), changes nothing and exits 3.
@@ -387,7 +386,7 @@ is always released on exit, including on failure.
 | `lk claim <id> [--as <actor>] [--stacked] [--tier <t>]` | Requires eligibility; sets `claimed`, `claimed_by`, `claimed_at`. With `--tier` (the tier of the claiming session) a task whose `tier` is stronger is refused with exit 2: `DEMO-0001 needs tier deep; this session is tier standard`. A tier outside `agent.tiers` is refused too. Without `--tier` there is no check |
 | `lk release <id>` | `claimed` to `open`, clears the claim |
 | `lk note <id> <text>` | Appends `- <YYYY-MM-DD> <actor>: <text>` to the `## Log` section of any item (task, question or plan), creating the section before `## Runs` when it is missing; one commit `note(<id>): <text>`. The text may be given as several words; an empty text or an unknown id is a usage error. `lk show` prints `Last log: <line>` after the file (JSON `lastLog`), and the dashboard shows the last log line of each task in Now under its row. `lk check` warns about every item whose `summary` is longer than 300 characters (`<id> has a summary of <n> characters (over 300)`): the summary is one short sentence, progress goes to `lk note` |
-| `lk park <id> --note <text> [--patch <file>]` | The same change as `lk release`, in the same write, plus a `## Parked` section appended to the body: the note, `Patch: <absolute path>` when `--patch` is given, and `Parked by <claimed_by> at <ISO time>.` The patch must be an existing file; the store records only its path. Inside a lane, for a task the lane holds, the lane's activity becomes `idle` (8.10). The commit is `park(<id>): <title>`. A queue parks a task that stopped or failed (`docs/queue.md`). JSON: `{ id, note, patch, claimed_by }` |
+| `lk park <id> --note <text> [--patch <file>]` | The same change as `lk release`, in the same write, plus a `## Parked` section appended to the body: the note, `Patch: <absolute path>` when `--patch` is given, and `Parked by <claimed_by> at <ISO time>.` The patch must be an existing file; the store records only its path. The commit is `park(<id>): <title>`. A queue parks a task that stopped or failed (`docs/queue.md`). JSON: `{ id, note, patch, claimed_by }` |
 | `lk done <id> [--landed] [--commits <range>] [--result <text>] [--result-file <path>] [--note <text>] [--nothing-to-merge] [--force]` | `claimed` to `review`, or `claimed`/`review` to `landed` with `--landed`; appends a run record. With `--landed` and `gaps` configured it prints `reminder: <id> closes <gap>, which is still open: run lk gap close <gap> and commit it` for each gap the task `closes` that is still open; the JSON holds them as `openGaps`. Inside a lane, with no `--landed` and no `--commits`, `done` checks for work to merge: when the lane has no commit past `origin/<landBranch>` and `origin/review/<id>` does not exist, a task that declares no `paths` goes to `landed` (run record `landed result=no commits past origin/<landBranch> and no review branch — nothing to merge`); a task that declares `paths` is refused with exit 2 and a hint unless `--nothing-to-merge` is given |
 | `lk block <id> --question <text> [--who <name>] [--option <key>=<text>]... [--default <key>]` | `claimed` to `needs-input`, sets `waits_on` (default `user`), appends the question to the body, sets `options` and `recommended` (2.6) |
 | `lk ask --title ... --who <name> [--blocks a,b] [--body ...] [--option <key>=<text>]... [--default <key>]` | Creates a question with `waits_on`, `options` and `recommended`, and adds it to `depends_on` of each `--blocks` item, in one commit |
@@ -554,7 +553,7 @@ Machine file `runner` block (all keys optional; unknown keys are errors):
 | `idleSleepSec` | 300 | number >= 0 |
 | `limitSleepSec` | 1800 | number >= 0 |
 | `heavy` | `[]` | list of command prefixes that run under the machine-wide lock `heavy` (13.5) |
-| `heartbeatSec` | 300 | integer >= 60; the heartbeat interval of the lane's activity record (8.10) |
+| `heartbeatSec` | 600 | integer from 60 to 600; the longest the worker leaves its heartbeat record unwritten (8.10) |
 
 `lk run` needs a `run` block, a land branch and a `server` lane. Gate commands run as `<wrap>
 sh -c <command>`, with `{lane}` and `{base}` expanded first.
@@ -702,34 +701,32 @@ Idempotence: killing the runner at any point and running a tick again never clai
 item, never loses commits, never pushes to the integration branch, and ends in the same
 final state as an uninterrupted run.
 
-### 8.10 Activity and heartbeat
+### 8.10 Heartbeat
 
-The store holds one record per lane, `activity/<machine>/<lane>.json`, so every machine sees
-what every lane is doing: `{ "activity": "<short text>", "since": "<ISO>", "heartbeat":
-"<ISO>", "heartbeatSec": <n> | null }`. `activity` is free text set by the commands
-themselves; `since` is when it last changed; `heartbeat` is when it was last written;
-`heartbeatSec` is the interval the writer promises to keep, `null` for a command run by hand
-(no heartbeat follows).
+A lane's row on the dashboard comes from the claims in the store (9.6): the task it holds
+and since when, or `idle since <time>`. Nothing a command writes by hand feeds it, so a row
+cannot outlive the claim it describes.
 
-| Writer | Activity |
-| --- | --- |
-| `lk start`, `lk claim` inside a lane for itself | `building <id>`, in the claim commit |
-| `lk precheck` | `precheck <id>` (or `precheck`) while it runs; afterwards the earlier activity again, in the commit that records the pass |
-| `lk land`, `lk accept` | `gate <id>` while the gate runs, then `landing <id>`; `idle` in the commit that marks the task landed. On a failure the earlier activity is put back |
-| `lk done` of the lane's own claimed task | `idle`, in the done commit |
-| the runner (8.3) | `building <id>`, `review of <id>`, `gate <id>`, `precheck <id>` at each phase; `idle`, `paused: <reason>` or `waiting for resources: <what>` at the start of a tick; `idle` in the publish or block commit |
-| `lk lane remove` | deletes the record |
+The store holds one more record, written only by the runner, the worker of a lane:
+`activity/<machine>/<lane>.json`, `{ "activity": "<phase>", "since": "<ISO>", "heartbeat":
+"<ISO>", "heartbeatSec": <n> }`. `activity` is the worker's phase (`building <id>`, `review
+of <id>`, `gate <id>`, `precheck <id>`, `idle`, `paused: <reason>`, `waiting for resources:
+<what>`); `since` is when it last changed; `heartbeat` is when the record was last written.
+`lk start`, `lk claim`, `lk next --take`, `lk precheck`, `lk land`, `lk accept`, `lk done` and
+`lk park` write no record. A record without a `heartbeatSec` (an older hand-written one) is
+not read.
 
-Each write is a store commit, so a record rides on a commit the command makes anyway
-wherever there is one. A standalone write is skipped when the activity is unchanged and the
-last heartbeat is younger than `heartbeatSec` (for a record by hand: always skipped when
-unchanged). While a tick works, a timer rewrites the record every `runner.heartbeatSec`
-seconds, so a long agent run or gate keeps its heartbeat. A failed activity write is logged
-and never stops the tick. No record holds a progress percentage.
+The runner writes the record when the phase changes, riding on a commit it makes anyway where
+there is one, and otherwise at most once every `runner.heartbeatSec` (default 600, at most 600)
+seconds: an unchanged phase is not written again before the heartbeat is due. While a tick
+works, a timer rewrites the record at that interval, so a long agent run or gate keeps its
+heartbeat. A failed write is logged and never stops the tick. No record holds a progress
+percentage. `lk lane remove` deletes the lane's record.
+
+A heartbeat older than 20 minutes reads `no heartbeat since <UTC time>`: the worker died or
+lost the network. The row then shows the claim, not the worker's old phase.
 
 Readers (9.4, 9.6) ignore records of this machine's lanes that are no longer registered.
-A heartbeat older than three times `heartbeatSec` reads `no heartbeat since <UTC time>`
-instead of the activity's duration.
 
 ### 8.11 Limits for unattended days
 
@@ -740,7 +737,7 @@ which is the behaviour without the key.
   whose `claimed_by` is the lane and whose `claimed_at` falls on today's date in the
   machine's local time zone (tasks the runner created itself, 8.12, count). At the limit the
   tick does nothing, reports `idle (maxTasksPerDay <n> reached; the next task starts on
-  <date>)`, and the lane's activity (8.10) says the same, so the status page (9.7) shows it.
+  <date>)`, and the worker's phase (8.10) says the same, so the status page (9.7) shows it.
   A task already claimed is finished; only starting is held back. An answer or `lk reject`
   clears `claimed_by`, so such a task stops counting.
 - `stopAfterFailures`: the runner keeps the count of the lane's tasks in a row that ended
@@ -890,11 +887,11 @@ A footer states how the forecast is computed.
 For each actor (a `claimed_by` value; the machine is the part before the first `:`) and, summed,
 for each machine:
 
-- when the lane has an activity record (8.10): `<activity> for <time since since>`, then
-  `, heartbeat <age> ago` for a record with a `heartbeatSec`, or `, no heartbeat since <UTC
-  date time>` when the heartbeat is older than three intervals. A claimed item that the
-  activity does not name is shown before it. A lane with a record and no tasks gets a row;
-- otherwise the current item and its age since `claimed_at`, or `idle since <UTC date time>` when the
+- when the worker has a heartbeat record (8.10) no older than 20 minutes: `<phase> for <time
+  since since>, heartbeat <age> ago`; a claimed item that the phase does not name is shown
+  before it. A heartbeat older than 20 minutes gives the row below, then `, no heartbeat
+  since <UTC date time>`. A worker with a record and no tasks gets a row;
+- otherwise (and from the claims alone, as the row of every lane) the current item and its age since `claimed_at`, or `idle since <UTC date time>` when the
   actor holds no `claimed` task (the time of its latest `review_at` or `landed_at`; plain
   `idle` when it has none; a task in `review` is not a claim);
 - the tasks landed in the last 7 and 14 days (`landed_at`);
@@ -935,8 +932,8 @@ and the 13.4 reasons); **Plans** (as 9.4, bars as text in backticks, 10 cells); 
 <user>** (the inbox digest of 5.1 for the machine `user`, with ids, without the reply
 line); **Waiting on others**; **Results of the last 7 days** (the 13.4 classification:
 the tasks that need attention with their reasons, then the count that finished cleanly);
-**Gaps** when configured; **Next up**; **Lanes and hosts** (9.6, the activity with its
-`since` and `heartbeat current`, `set by hand` or `no heartbeat since <time>`). No colour,
+**Gaps** when configured; **Next up**; **Lanes and hosts** (9.6, the worker's phase with its
+`since` and `heartbeat current`, or the claim and `no heartbeat since <time>`). No colour,
 no column padding, every time absolute (UTC), so the page is the same an hour later when
 nothing changed.
 

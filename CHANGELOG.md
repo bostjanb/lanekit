@@ -24,6 +24,11 @@ and command behaviour may change between minor versions.
 
 ### Changed
 
+- Lane rows come from the claims in the store. Only the runner writes `activity/<machine>/<lane>.json`,
+  now a heartbeat: at most every `runner.heartbeatSec` (default 600, at most 600) or when the phase
+  changes. `lk start`, `claim`, `next --take`, `precheck`, `land`, `accept`, `done` and `park` no
+  longer write it, and a record without `heartbeatSec` is ignored. A heartbeat older than 20 minutes
+  reads `no heartbeat` and the row falls back to the claim. See SPEC 8.10 and 9.6.
 - A read command skips the sync when the previous one on the checkout is under 30 s old
   (`LANEKIT_FRESH_SEC`; 0 turns it off). Writes and `lk sync` always fetch. See SPEC 4.1.
 

@@ -77,8 +77,9 @@ function activityRow(a, now) {
   return { text: a.activity, since: a.since, heartbeat: a.heartbeat, heartbeatSec: a.heartbeatSec, ageMs: age(a.since), heartbeatAgeMs: age(a.heartbeat), stale: heartbeatStale(a, now) };
 }
 
-// `activities` are the lane activity records of the store (SPEC 8.10); a lane with a record
-// and no task yet still gets a row.
+// A lane's row comes from its claims in the store. `activities` are the workers' heartbeat
+// records (SPEC 8.10): they add the worker's phase and heartbeat to a row, and a worker with
+// a record and no task yet still gets a row.
 export function lanesAndHosts(state, now = new Date(), activities = [], checkouts = []) {
   const tasks = state.records.filter((r) => r.fm.kind === "task" && r.fm.claimed_by);
   const t = now.getTime();
@@ -138,16 +139,19 @@ export function hostsLines(model, { ago, fmtShare = (s) => `${Math.round(s * 100
   const stat = (x) => (x.landedForOthers14 ? `${own(x)}  landed for others 14d ${x.landedForOthers14}` : own(x));
   const claim = (a) => (a.current ? `${a.current.id}${a.current.ageMs === null ? "" : ` ${ago(a.current.ageMs)}`}` : a.idleSince ? `idle since ${a.idleSince.slice(0, 16).replace("T", " ")}` : "idle");
   const at = (iso) => iso.slice(0, 16).replace("T", " ");
+  // The worker's heartbeat (SPEC 8.10). A stale one says so and the row falls back to the claim.
   const doing = (x) => {
     const since = x.ageMs === null ? "" : ` for ${ago(x.ageMs)}`;
-    if (x.stale) return `${x.text}${since}, no heartbeat since ${at(x.heartbeat)}`;
-    return x.heartbeatSec === null || x.heartbeatAgeMs === null ? `${x.text}${since}` : `${x.text}${since}, heartbeat ${ago(x.heartbeatAgeMs)} ago`;
+    return `${x.text}${since}, heartbeat ${ago(x.heartbeatAgeMs ?? 0)} ago`;
   };
+  const silent = (x) => `no heartbeat since ${at(x.heartbeat)}`;
   const gone = { missing: "path missing", "not-a-repo": "not a repo" };
   const now = (a) => {
-    if (!a.current && a.checkout === "working") return a.activity ? `working, unclaimed  ${doing(a.activity)}` : "working, unclaimed";
+    const beat = a.activity?.stale ? silent(a.activity) : null;
+    if (!a.current && a.checkout === "working") return a.activity ? `working, unclaimed  ${beat ?? doing(a.activity)}` : "working, unclaimed";
     if (gone[a.checkout]) return `${claim(a)}; ${gone[a.checkout]}`;
     if (!a.activity) return claim(a);
+    if (beat) return `${claim(a)}, ${beat}`;
     const text = doing(a.activity);
     return a.current && !a.activity.text.includes(a.current.id) ? `${claim(a)}  ${text}` : text;
   };

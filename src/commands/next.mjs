@@ -1,4 +1,3 @@
-import { activityWrites } from "../activity.mjs";
 import { Refused, UsageError } from "../errors.mjs";
 import { eligibleTasks, takeableTasks } from "../eligibility.mjs";
 import { asList, splitList } from "../items.mjs";
@@ -25,7 +24,6 @@ function take(ctx, lane) {
   const actor = values.as ?? ctx.actor;
   const skip = new Set(splitList(values.skip) ?? []);
   let taken = null;
-  if (ctx.lane && actor === ctx.actor) ctx.store.stage(() => (taken ? activityWrites(ctx.store.dir, actor, `building ${taken.id}`) : {}));
   const pick = (state) => {
     const held = state.records.find((r) => r.fm.kind === "task" && r.fm.state === "claimed" && r.fm.claimed_by === actor);
     if (held && !values["allow-held"]) throw new Refused(`${actor} still holds ${held.stem}; finish, park or release it first, or pass --allow-held`);

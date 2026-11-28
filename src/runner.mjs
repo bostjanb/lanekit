@@ -568,7 +568,7 @@ async function locked(t) {
         next = state.byId.get(id);
       }
       try {
-        startLane({ ...ctx, state }, next.stem, { heartbeatSec: t.heartbeatSec });
+        startLane({ ...ctx, state }, next.stem);
       } catch (e) {
         if (!(e instanceof Refused)) throw e;
         t.log(`cannot take ${next.stem}: ${e.message}`);

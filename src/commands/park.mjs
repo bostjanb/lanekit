@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import { stageActivity } from "../activity.mjs";
 import { UsageError } from "../errors.mjs";
 import { appendSection, oneId, saveOne } from "../items.mjs";
 import { released } from "./release.mjs";
@@ -21,7 +20,6 @@ export function run(ctx) {
   if (!note) throw new UsageError(`--note is required\nusage: ${USAGE}`);
   const patch = values.patch === undefined ? null : path.resolve(values.patch);
   if (patch !== null && !fs.statSync(patch, { throwIfNoEntry: false })?.isFile()) throw new UsageError(`--patch ${values.patch}: no such file`);
-  if (ctx.lane) stageActivity(ctx.store, ctx.actor, "idle", {}, (state) => state.byId.get(id)?.fm.claimed_by === ctx.actor && state.byId.get(id)?.fm.state === "claimed");
   const done = ctx.store.write((state) => {
     const holder = state.byId.get(id)?.fm.claimed_by;
     const rec = released(state, id);

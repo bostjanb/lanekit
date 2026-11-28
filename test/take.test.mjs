@@ -121,14 +121,14 @@ test("two machines taking at once never get the same task", async () => {
   assert.deepEqual([...got].sort(), ["DEMO-0001", "DEMO-0002"]);
 });
 
-test("inside a lane, --take claims as the lane and records building <id>", () => {
+test("inside a lane, --take claims as the lane and writes no activity record", () => {
   const env = setup();
   projectRepo(env, { agent: { models: agent.models } });
   const lane = makeLane(env, "a");
   const id = lkOk(env, ["new", "task", "--title", "t", "--tier", "standard"]);
   assert.equal(lkOkIn(env, lane, ["next", "--take", "--max-tier", "standard"]), `${id}:-:m-std`);
   assert.match(read(env, id), /^claimed_by: m:a$/m);
-  assert.equal(JSON.parse(git(env.remote, "show", "main:activity/m/a.json")).activity, `building ${id}`);
+  assert.throws(() => git(env.remote, "show", "main:activity/m/a.json"));
 });
 
 test("take reads only the project's own store", () => {

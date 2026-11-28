@@ -36,13 +36,13 @@ function lanesLines(m) {
     for (const a of host.actors) {
       const x = a.activity;
       let now;
-      if (x) {
-        const beat = x.stale ? `no heartbeat since ${at(x.heartbeat)}` : x.heartbeatSec === null ? "set by hand" : "heartbeat current";
+      if (x && !x.stale) {
         const claim = a.current && !x.text.includes(a.current.id) ? `holds ${a.current.id}; ` : "";
-        now = `${claim}${x.text} since ${at(x.since)}, ${beat}`;
+        now = `${claim}${x.text} since ${at(x.since)}, heartbeat current`;
       } else if (a.current) {
         now = `${a.current.id} since ${at(m.claimedAt.get(a.current.id))}`;
       } else now = a.idleSince ? `idle since ${at(a.idleSince)}` : "idle";
+      if (x?.stale) now += `, no heartbeat since ${at(x.heartbeat)}`;
       out.push(`  - ${a.actor}: ${now}`);
     }
   });
