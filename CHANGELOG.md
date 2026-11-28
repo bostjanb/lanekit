@@ -8,6 +8,10 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- Project setting `serialPaths`: paths where two branches cannot both add a file, such as a
+  migration chain. A task on one is not eligible while another task on it is claimed or in
+  review, a stacked claim does not skip this, and `lk plan check` reports two unchained tasks
+  on a serial path as an error. See SPEC 3 and 11.3.
 - `lk ui` is a console with four tabs: Overview (the dashboard, with rows to mark), Plans,
   Inbox and Lanes. `enter` shows the item, plan or lane of the marked row, `?` lists every
   key, and the last line names the keys of the current tab. It redraws from the local

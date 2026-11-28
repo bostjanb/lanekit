@@ -678,6 +678,7 @@ This file sits in the project repo. lanekit finds it by walking up from the work
 | `gate` | Commands that `lk land` runs before it pushes. The first failure stops the landing. |
 | `precheck` | Cheap commands that `lk precheck` runs in a lane, with the same placeholders as `gate`. The runner runs them before it publishes for review. |
 | `sets` | Named lighter check sets, `{ "<name>": { "gate": [...], "precheck": [...] } }`. A machine profile picks one with `set`. See "Machine profiles". |
+| `serialPaths` | Paths where two branches cannot both add a file, such as a migration chain whose snapshots link to the one before. A task whose paths overlap one is not eligible while another task on that path is claimed or in review, and a stacked claim does not skip this. `lk plan check` reports two tasks on one serial path with no dependency between them as an error. |
 | `services.up`, `services.down` | Commands for `lk up` and `lk down`. |
 | `run` | Settings of the unattended runner. See below. |
 | `agent` | Optional. `tiers`, `efforts`, `models` and `rules` for agents. See Agents. |

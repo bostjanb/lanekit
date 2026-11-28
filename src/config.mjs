@@ -7,7 +7,7 @@ import { gitTry } from "./git.mjs";
 import { DEFAULT_EFFORTS, DEFAULT_TIERS } from "./tiers.mjs";
 import { MIN_VERSION_FORMAT } from "./version.mjs";
 
-const KNOWN = ["project", "idPrefix", "store", "gaps", "branches", "integrationBranch", "landBranch", "lane", "gate", "services", "stamps", "run", "agent", "precheck", "minVersion", "sets"];
+const KNOWN = ["project", "idPrefix", "store", "gaps", "branches", "integrationBranch", "landBranch", "lane", "gate", "services", "stamps", "run", "agent", "precheck", "minVersion", "sets", "serialPaths"];
 
 function findUp(start, name) {
   for (let dir = start; ; dir = path.dirname(dir)) {
@@ -317,6 +317,12 @@ function parseSets(file, v) {
   return out;
 }
 
+function parseSerialPaths(file, v) {
+  const paths = stringList(file, "serialPaths", v);
+  if (paths.some((p) => path.isAbsolute(p) || p.split("/").includes(".."))) throw new UsageError(`${file}: "serialPaths" are paths inside the project`);
+  return paths;
+}
+
 // The settings of a project, from the JSON of a lanekit.json or of the store's
 // config/project.json. `agentsBase` is where agent.rules and the prompts are resolved.
 function parseSettings(file, json, agentsBase, where) {
@@ -347,6 +353,7 @@ function parseSettings(file, json, agentsBase, where) {
     gate: stringList(file, "gate", json.gate),
     precheck: stringList(file, "precheck", json.precheck),
     sets: parseSets(file, json.sets),
+    serialPaths: parseSerialPaths(file, json.serialPaths),
     run,
     agent,
     services: { up: stringList(file, "services.up", services.up), down: stringList(file, "services.down", services.down) },

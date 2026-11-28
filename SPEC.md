@@ -130,6 +130,7 @@ A top-level key of the settings other than those below is an error naming the ke
 | `gate` | optional list of commands run before a push |
 | `precheck` | optional list of commands run by `lk precheck` and by the runner before it publishes for review (13.6) |
 | `sets` | optional named check sets that a machine profile picks with `set` (1.4) |
+| `serialPaths` | optional list of paths inside the project where two branches cannot both add a file, such as a migration chain (3) |
 | `services.up`, `services.down` | optional lists of commands |
 | `run` | optional runner settings (see 8.1) |
 | `agent` | optional; `tiers` (ordered list of lowercase names, last = strongest, default `["fast","standard","deep"]`), `efforts` (default `["low","medium","high"]`), `models` (tier or `default` to model name) and `rules` (path inside the project of the standing rules for agents, printed by `lk brief`). Unknown keys are errors |
@@ -366,6 +367,13 @@ Two paths overlap when they are equal or one is a directory prefix of the other 
 segment boundary: `src/a/` overlaps `src/a/b.ts`; `src/a` does not overlap `src/ab`. A path
 without a trailing `/` is still treated as a possible directory prefix on a segment
 boundary. A task with no `paths` overlaps nothing.
+
+**Serial paths.** Project key `serialPaths` lists paths inside the project, for example a
+migration directory whose snapshots link to the one before. Two tasks that each have a path
+overlapping the same serial path are on that chain. A task is not eligible while another task
+on its chain is `claimed` or `review` (`serial path <path> is held by <id>`), also when the
+two tasks' own `paths` do not overlap. This rule has no exception: a stacked claim does not
+skip a base on the chain.
 
 Order: `priority` ascending, then the plan's `phases` order where both tasks share a plan,
 then id number ascending.
@@ -1365,6 +1373,10 @@ Then every defect `lk check` (2.5) finds in the plan and in the items that apply
 create or change, with ids written as handles. A dependency cycle is named, for example
 `dependency cycle: reader-csv -> report-page -> reader-csv`. Defects of items the document
 does not change are not reported.
+
+When `serialPaths` is set, two tasks of the document on one serial path (3) that are not
+connected by a chain of `depends` in either direction are an error: `tasks <a> and <b> are
+both on the serial path <path> and have no dependency between them`.
 
 Warnings, which keep exit code 0: two tasks whose `paths` overlap and that are not connected
 by a chain of `depends` in either direction (`they cannot run in parallel`); an existing task

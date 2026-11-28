@@ -21,6 +21,11 @@ export function stackBases(state, task) {
   return [...new Set([...stackableBases(state, task), ...overlapBases(state, task)])];
 }
 
+// The first of the project's serial paths that both tasks' paths overlap, or null (SPEC 3).
+export function sharedSerialPath(config, a, b) {
+  return (config.serialPaths ?? []).find((s) => pathsOverlap([s], a) && pathsOverlap([s], b)) ?? null;
+}
+
 export function ineligibility(state, task, lane, { stacked = false } = {}) {
   const { fm } = task;
   const reasons = [];
@@ -36,8 +41,14 @@ export function ineligibility(state, task, lane, { stacked = false } = {}) {
   const taskLane = fm.lane ?? "any";
   if (lane && taskLane !== "any" && taskLane !== lane) reasons.push(`lane ${taskLane} does not match ${lane}`);
   for (const other of state.records) {
-    if (other === task || other.fm.kind !== "task" || bases.includes(other.stem)) continue;
+    if (other === task || other.fm.kind !== "task") continue;
     if (!["claimed", "review"].includes(other.fm.state)) continue;
+    const serial = sharedSerialPath(state.config, fm.paths, other.fm.paths);
+    if (serial !== null) {
+      reasons.push(`serial path ${serial} is held by ${other.stem}`);
+      continue;
+    }
+    if (bases.includes(other.stem)) continue;
     if (pathsOverlap(fm.paths, other.fm.paths)) reasons.push(`paths overlap ${other.stem}`);
   }
   return reasons;

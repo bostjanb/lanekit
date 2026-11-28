@@ -1,4 +1,5 @@
 import { FrontmatterError, formatLine, parse, parseLine, serialise } from "./frontmatter.mjs";
+import { sharedSerialPath } from "./eligibility.mjs";
 import { normaliseOption } from "./options.mjs";
 import { agentOf } from "./tiers.mjs";
 import { allocate, asList, findDefects, getRecord, keepLog, numberOf, orderedFm, pathsOverlap, recordText, today, updated, withRecords } from "./items.mjs";
@@ -231,9 +232,12 @@ export function planDoc(state, doc, { dropDependencies = [] } = {}) {
     for (let j = i + 1; j < tasks.length; j++) {
       const [a, b] = [tasks[i], tasks[j]];
       const [pa, pb] = [wanted.get(a.handle).paths, wanted.get(b.handle).paths];
-      if (!pathsOverlap(pa, pb)) continue;
+      const serial = sharedSerialPath(state.config, pa, pb);
+      if (serial === null && !pathsOverlap(pa, pb)) continue;
       const [ia, ib] = [idOf.get(a.handle), idOf.get(b.handle)];
-      if (!reaches(ia, ib, deps) && !reaches(ib, ia, deps)) warn(b.line, `tasks ${a.handle} and ${b.handle} have overlapping paths and no dependency between them, so they cannot run in parallel`);
+      if (reaches(ia, ib, deps) || reaches(ib, ia, deps)) continue;
+      if (serial !== null) err(b.line, `tasks ${a.handle} and ${b.handle} are both on the serial path ${serial} and have no dependency between them`);
+      else warn(b.line, `tasks ${a.handle} and ${b.handle} have overlapping paths and no dependency between them, so they cannot run in parallel`);
     }
   }
   for (const d of dropping) if (!dropped.has(d)) warn(1, `--drop-dependency ${d}: no item of the document depends on it outside the document`);
