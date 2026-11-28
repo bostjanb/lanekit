@@ -174,7 +174,7 @@ function dependentSection(state, rec) {
 function rulesSection(project) {
   const { rules } = agentOf(project);
   if (rules === null) return [];
-  const file = path.resolve(project.root, rules);
+  const file = path.resolve(project.agentsDir ?? project.root, rules);
   try {
     return fs.readFileSync(file, "utf8").trim().split("\n");
   } catch (e) {

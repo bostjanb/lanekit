@@ -65,3 +65,25 @@ test("landBranch must be a non-empty string and defaults to the integration bran
   fs.writeFileSync(path.join(dir, "lanekit.json"), JSON.stringify({ ...base, landBranch: "" }));
   assert.throws(() => loadProject(dir, "/"), (e) => e instanceof UsageError && /"landBranch" must be a non-empty string/.test(e.message));
 });
+
+test("branches.base and branches.work name the branches, and the old names still read", () => {
+  const dir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "lk-cfg-"));
+  const base = { project: "demo", idPrefix: "DEMO", store: { remote: "/x.git" } };
+  const load = (extra) => {
+    fs.writeFileSync(path.join(dir, "lanekit.json"), JSON.stringify({ ...base, ...extra }));
+    return loadProject(dir, "/");
+  };
+  const fails = (extra, re) => assert.throws(() => load(extra), (e) => e instanceof UsageError && re.test(e.message));
+  let p = load({ branches: { base: "dev", work: "lanekit/next" } });
+  assert.deepEqual([p.integrationBranch, p.landBranch, p.branchKeys], ["dev", "lanekit/next", { base: "branches.base", work: "branches.work" }]);
+  p = load({ branches: { base: "dev" } });
+  assert.deepEqual([p.integrationBranch, p.landBranch], ["dev", "dev"], "the work branch defaults to the base");
+  p = load({ integrationBranch: "dev", branches: { work: "next" } });
+  assert.deepEqual([p.integrationBranch, p.landBranch, p.branchKeys], ["dev", "next", { base: "integrationBranch", work: "branches.work" }]);
+  p = load({});
+  assert.deepEqual([p.integrationBranch, p.landBranch], [null, null], "the default branch of origin is read when a command runs");
+  assert.equal(load({ landBranch: "next", branches: { work: "next" } }).landBranch, "next");
+  fails({ landBranch: "land", branches: { work: "next" } }, /"branches.work" and "landBranch" \(its old name\) differ/);
+  fails({ branches: { base: "" } }, /"branches.base" must be a non-empty string/);
+  fails({ branches: { task: "x" } }, /unknown key "branches.task"/);
+});

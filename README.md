@@ -322,7 +322,11 @@ This table is generated from the `meta` block of each command.
 | Command | What it does |
 | --- | --- |
 | `lk store init` | Create the store layout in an empty remote |
-| `lk sync` | Sync the store checkout with its remote |
+| `lk sync` | Sync the store checkout with its remote; rewrite the workspace guide when it changed |
+| `lk config get [<key>]` | Print the project settings, or one of them by dotted key, and where they are read from |
+| `lk config set <key> <value> \| lk config set <key> --unset` | Change one project setting in the store by dotted key; the value is JSON, or a plain string |
+| `lk config migrate [--workspace <dir>]` | Move the settings of lanekit.json into the store; write the workspace file that finds the store |
+| `lk workspace sync [--force]` | Write the workspace AGENTS.md from the store's guide, and a CLAUDE.md that imports it |
 | `lk new <task\|question\|plan> --title <text> [--id <slug>] [--plan <key>] [--phase <p>] [--phases a,b] [--depends a,b] [--waits-on <who>] [--lane dev\|server\|any] [--stamp <s>] [--role <word>] [--tier <t>] [--effort <e>] [--paths a,b] [--closes a,b] [--exit <s>] [--priority <n>] [--estimate <points>] [--summary <text>] [--internal] [--body <text>]`<br>`lk new --batch <file.json>` | Create an item, or many with --batch |
 | `lk id <PREFIX> [-n N]` | Allocate N ids for a prefix |
 | `lk show <id>` | Print an item file |
@@ -665,6 +669,8 @@ This file sits in the project repo. lanekit finds it by walking up from the work
 | `store.branch` | Store branch. Default `main`. |
 | `gaps` | Optional. `dir` and `prefix` of the gap files, and optionally `severities`, `blocking`, `limits`, `staleDays`, `tags` and the rules `surfaceMustExist`, `surfaceNotIgnored`, `idMinDigits`, `closedRequires`, `strictFiles` and `allow`. See Gaps and SPEC.md 12. |
 | `minVersion` | Optional, `major.minor.patch`. A command that writes to the store, run by an older `lk`, is refused (exit 2); reads still work. Set it when you start using a store key that older versions would drop. |
+| `branches.base` | The project's own branch (`main`, `dev`). Default: the default branch of the remote. `integrationBranch` is its old name and still works. |
+| `branches.work` | The branch lanekit lands work on. Default `branches.base`. `landBranch` is its old name and still works; the rows below use the old names. |
 | `integrationBranch` | The branch that `landBranch` is merged into. Default for `landBranch`. |
 | `landBranch` | The branch all landing goes through. Default `integrationBranch`. `lk start` cuts lanes from it; `lk land` and `lk accept` push to it. When it differs from `integrationBranch`, nothing in lanekit pushes to `integrationBranch`. Bare `lk` shows how far `landBranch` is ahead. |
 | `lane.setup` | Commands that `lk lane create` runs in the new clone. |
@@ -678,6 +684,22 @@ This file sits in the project repo. lanekit finds it by walking up from the work
 | `stamps` | Accepted and ignored. |
 
 Any other top-level key is an error. A missing optional key gives a usage error that names the key only when a command needs it. Every command string runs through `sh -c` with the lane directory as the working directory. `{lane}` is replaced by the lane name. In `gate` commands `{base}` is replaced by `origin/<landBranch>`.
+
+### Settings in the store
+
+The settings can live in the store instead of the project repository, so that the repository holds no lanekit file and every machine reads the same settings. Move them once:
+
+```
+lk config migrate --workspace ~/dev/demo-workspace
+```
+
+This writes `config/project.json` in the store (the content of `lanekit.json` without `store`) and copies the files named by `agent.rules`, `run.implementPrompt` and `run.reviewPrompt` to `config/agents/`. It also writes `~/dev/demo-workspace/.lanekit/workspace.json`, which names the project and the store. lk finds that file by walking up, so the main checkout (`code/` by default, or the folder named by `checkout` in the workspace file) and the lanes go below the workspace folder. From then on the store's settings win, also in a checkout that still has `lanekit.json`; remove that file in a commit when every machine runs an lk that reads the store.
+
+Change a setting with `lk config set gate '["npm test"]'` or `lk config set branches.work lanekit/next`, and read one with `lk config get gate`. Each change is one store commit that names the key and the actor. For a day after the gate or the precheck changed, the dashboard shows a hint, and `lk check` warns when `config/project.json` was last changed by hand. Keep the gate itself in a script of the repository (`"gate": ["scripts/gate.sh"]`), so that a branch can change what its gate runs and a change of it goes through review.
+
+Write the guide for agent sessions at the workspace root in `config/agents/AGENTS.md` of the store. `lk workspace sync` writes it to `AGENTS.md` in the workspace with a `CLAUDE.md` that imports it; `lk sync` keeps both current. Neither overwrites a file that lk did not write, unless you pass `--force`.
+
+`lk check` also warns when a configured branch is not on the remote, and when two configured branch names cannot both exist (git cannot hold `lanekit` beside `lanekit/next`).
 
 ### `machine.json`
 

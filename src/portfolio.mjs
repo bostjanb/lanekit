@@ -1,4 +1,4 @@
-import { expandHome, loadProject } from "./config.mjs";
+import { expandHome, loadProject, useStoreConfig } from "./config.mjs";
 import { eligibleTasks } from "./eligibility.mjs";
 import { blockingCount } from "./gaps.mjs";
 import { claimedTasks, machineClaims } from "./lanes.mjs";
@@ -22,6 +22,7 @@ export function readProject(entry, home, { offline = false } = {}) {
     const store = createStore(project, home);
     if (offline) store.requireCheckout();
     else store.sync();
+    useStoreConfig(project, store.dir);
     return { ok: true, project, state: store.load({ strict: false }) };
   } catch (e) {
     return { ok: false, reason: e.message.split("\n")[0] };

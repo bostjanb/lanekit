@@ -1,0 +1,73 @@
+import fs from "node:fs";
+import path from "node:path";
+import { AGENTS_DIR, parseStoreConfig, STORE_CONFIG, workspaceFile } from "../config.mjs";
+import { UsageError } from "../errors.mjs";
+
+const USAGE = "lk config migrate [--workspace <dir>]";
+
+export const meta = {
+  usage: USAGE,
+  summary: "Move the settings of lanekit.json into the store; write the workspace file that finds the store",
+  mode: "write",
+  options: { workspace: { type: "string" } },
+};
+
+const AGENT_FILES = [["agent", "rules"], ["run", "implementPrompt"], ["run", "reviewPrompt"]];
+
+// The store's config/project.json for the settings of a lanekit.json, and the files the
+// settings name, moved to config/agents/ under their base names.
+function storeFiles(project, from) {
+  const { store: _store, ...json } = structuredClone(project.raw);
+  const writes = {};
+  const taken = new Map();
+  for (const [block, key] of AGENT_FILES) {
+    const rel = json[block]?.[key];
+    if (rel === undefined) continue;
+    const source = path.resolve(block === "agent" ? project.root : from, rel);
+    const name = path.basename(rel);
+    if (taken.has(name) && taken.get(name) !== source) throw new UsageError(`${block}.${key}: two files are named ${name}; rename one before the migration`);
+    taken.set(name, source);
+    try {
+      writes[`${AGENTS_DIR}/${name}`] = fs.readFileSync(source, "utf8");
+    } catch (e) {
+      throw new UsageError(`${block}.${key}: cannot read ${rel}: ${e.message}`);
+    }
+    json[block][key] = name;
+  }
+  writes[STORE_CONFIG] = `${JSON.stringify(json, null, 2)}\n`;
+  return writes;
+}
+
+export function run(ctx) {
+  const { project, store, values, positionals } = ctx;
+  if (positionals.length) throw new UsageError(`usage: ${USAGE}`);
+  const lines = [];
+  let moved = [];
+  if (project.source === "file") {
+    const writes = storeFiles(project, ctx.lane?.path ?? project.root);
+    parseStoreConfig(store.dir, project, writes[STORE_CONFIG]);
+    store.write(() => ({ writes, message: `config: migrate ${path.basename(project.file)} (${ctx.actor})`, result: null }));
+    moved = Object.keys(writes).sort();
+    lines.push(`the store holds the settings now: ${moved.join(", ")}`);
+  } else {
+    lines.push(`the store already holds the settings (${STORE_CONFIG})`);
+  }
+  const old = path.basename(project.file) === "lanekit.json" ? project.file : null;
+  const dir = values.workspace ? path.resolve(values.workspace) : project.workspace;
+  let wrote = null;
+  if (dir) {
+    wrote = workspaceFile(dir);
+    fs.mkdirSync(path.dirname(wrote), { recursive: true });
+    fs.writeFileSync(wrote, `${JSON.stringify({ project: project.project, store: project.store }, null, 2)}\n`);
+    lines.push(`wrote ${wrote}: lk finds the store from any folder below ${dir}`);
+  }
+  let removed = null;
+  if (old && project.workspace && dir === project.workspace) {
+    fs.rmSync(old);
+    removed = old;
+    lines.push(`removed ${old}`);
+  } else if (old) {
+    lines.push(`${old} is no longer read: remove it from the repository in a commit${dir ? "" : ", and name a workspace folder for the lanes with --workspace <dir>"}`);
+  }
+  return { text: lines.join("\n"), json: { moved, workspace: wrote, removed } };
+}

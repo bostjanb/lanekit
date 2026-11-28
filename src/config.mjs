@@ -3,10 +3,11 @@ import os from "node:os";
 import path from "node:path";
 import { DEFAULT_AGENT } from "./agents/index.mjs";
 import { UsageError } from "./errors.mjs";
+import { gitTry } from "./git.mjs";
 import { DEFAULT_EFFORTS, DEFAULT_TIERS } from "./tiers.mjs";
 import { MIN_VERSION_FORMAT } from "./version.mjs";
 
-const KNOWN = ["project", "idPrefix", "store", "gaps", "integrationBranch", "landBranch", "lane", "gate", "services", "stamps", "run", "agent", "precheck", "minVersion"];
+const KNOWN = ["project", "idPrefix", "store", "gaps", "branches", "integrationBranch", "landBranch", "lane", "gate", "services", "stamps", "run", "agent", "precheck", "minVersion"];
 
 function findUp(start, name) {
   for (let dir = start; ; dir = path.dirname(dir)) {
@@ -153,7 +154,7 @@ function nameList(file, name, v, fallback) {
   return list;
 }
 
-function parseAgent(file, v, root) {
+function parseAgent(file, v, base, where = "the project") {
   const agent = plainObject(file, "agent", v);
   onlyKeys(file, "agent", agent, ["rules", "tiers", "efforts", "models"]);
   const tiers = nameList(file, "agent.tiers", agent.tiers, DEFAULT_TIERS);
@@ -164,8 +165,8 @@ function parseAgent(file, v, root) {
     if (!nonEmptyString(model)) throw new UsageError(`${file}: "agent.models.${tier}" must be a non-empty string`);
   }
   const rules = optionalString(file, "agent.rules", agent.rules, null);
-  if (rules !== null && (path.isAbsolute(rules) || path.relative(root, path.resolve(root, rules)).startsWith(".."))) {
-    throw new UsageError(`${file}: "agent.rules" must be a path inside the project`);
+  if (rules !== null && (path.isAbsolute(rules) || path.relative(base, path.resolve(base, rules)).startsWith(".."))) {
+    throw new UsageError(`${file}: "agent.rules" must be a path inside ${where}`);
   }
   return { tiers, efforts, models, rules, configured: v !== undefined };
 }
@@ -246,19 +247,65 @@ export function expandHome(p) {
   return p === "~" || p.startsWith("~/") ? path.join(os.homedir(), p.slice(1)) : p;
 }
 
-export function loadProject(projectDir, cwd) {
-  const start = path.resolve(projectDir ?? cwd);
-  const file = findUp(start, "lanekit.json");
-  if (!file) throw new UsageError(`no lanekit.json found from ${start}`);
+export const STORE_CONFIG = "config/project.json";
+export const AGENTS_DIR = "config/agents";
+const WORKSPACE_FILE = path.join(".lanekit", "workspace.json");
+
+export function workspaceFile(dir) {
+  return path.join(dir, WORKSPACE_FILE);
+}
+
+// The nearest pointer to the project, walking up: a lanekit.json or a workspace file.
+function locate(start) {
+  for (let dir = start; ; dir = path.dirname(dir)) {
+    const file = path.join(dir, "lanekit.json");
+    if (fs.existsSync(file)) return { file, dir, workspace: false };
+    const ws = workspaceFile(dir);
+    if (fs.existsSync(ws)) return { file: ws, dir, workspace: true };
+    if (path.dirname(dir) === dir) return null;
+  }
+}
+
+function readObject(file, text) {
   let json;
   try {
-    json = JSON.parse(fs.readFileSync(file, "utf8"));
+    json = JSON.parse(text ?? fs.readFileSync(file, "utf8"));
   } catch (e) {
     throw new UsageError(`${file}: ${e.message}`);
   }
   if (json === null || typeof json !== "object" || Array.isArray(json)) {
     throw new UsageError(`${file}: must be a JSON object`);
   }
+  return json;
+}
+
+function parseStore(file, v) {
+  if (!v || !nonEmptyString(v.remote)) throw new UsageError(`${file}: "store.remote" is required`);
+  if (v.branch !== undefined && !nonEmptyString(v.branch)) throw new UsageError(`${file}: "store.branch" must be a non-empty string`);
+  return { remote: v.remote, branch: v.branch ?? "main" };
+}
+
+// branches.base and branches.work, with integrationBranch and landBranch read as their old
+// names. `keys` holds the name each one was configured under, null when it was not.
+function parseBranches(file, json) {
+  for (const old of ["integrationBranch", "landBranch"]) {
+    if (json[old] !== undefined && !nonEmptyString(json[old])) throw new UsageError(`${file}: "${old}" must be a non-empty string`);
+  }
+  const b = plainObject(file, "branches", json.branches);
+  onlyKeys(file, "branches", b, ["base", "work"]);
+  const pick = (name, old) => {
+    const v = optionalString(file, `branches.${name}`, b[name], null);
+    if (v !== null && json[old] !== undefined && json[old] !== v) throw new UsageError(`${file}: "branches.${name}" and "${old}" (its old name) differ; keep "branches.${name}" only`);
+    return v !== null ? { value: v, key: `branches.${name}` } : json[old] !== undefined ? { value: json[old], key: old } : { value: null, key: null };
+  };
+  const base = pick("base", "integrationBranch");
+  const work = pick("work", "landBranch");
+  return { base: base.value, work: work.value ?? base.value, keys: { base: base.key, work: work.key } };
+}
+
+// The settings of a project, from the JSON of a lanekit.json or of the store's
+// config/project.json. `agentsBase` is where agent.rules and the prompts are resolved.
+function parseSettings(file, json, agentsBase, where) {
   for (const key of Object.keys(json)) {
     if (!KNOWN.includes(key)) throw new UsageError(`${file}: unknown top-level key "${key}"`);
   }
@@ -266,32 +313,22 @@ export function loadProject(projectDir, cwd) {
   if (!nonEmptyString(json.idPrefix) || !/^[A-Z][A-Z0-9]*$/.test(json.idPrefix)) {
     throw new UsageError(`${file}: "idPrefix" is required and must be uppercase letters and digits`);
   }
-  if (!json.store || !nonEmptyString(json.store.remote)) {
-    throw new UsageError(`${file}: "store.remote" is required`);
-  }
-  if (json.store.branch !== undefined && !nonEmptyString(json.store.branch)) {
-    throw new UsageError(`${file}: "store.branch" must be a non-empty string`);
-  }
   const gaps = parseGaps(file, json.gaps);
   if (json.minVersion !== undefined && !(typeof json.minVersion === "string" && MIN_VERSION_FORMAT.test(json.minVersion))) {
     throw new UsageError(`${file}: "minVersion" must be a version like 0.9.0`);
   }
-  if (json.integrationBranch !== undefined && !nonEmptyString(json.integrationBranch)) {
-    throw new UsageError(`${file}: "integrationBranch" must be a non-empty string`);
-  }
-  if (json.landBranch !== undefined && !nonEmptyString(json.landBranch)) {
-    throw new UsageError(`${file}: "landBranch" must be a non-empty string`);
-  }
+  const branches = parseBranches(file, json);
   const lane = plainObject(file, "lane", json.lane);
   const services = plainObject(file, "services", json.services);
   const run = parseRun(file, json.run);
-  const agent = parseAgent(file, json.agent, path.dirname(file));
+  const agent = parseAgent(file, json.agent, agentsBase, where);
   checkWhenIdle(file, run, gaps, agent);
   return {
     project: json.project,
     minVersion: json.minVersion ?? null,
-    integrationBranch: json.integrationBranch ?? null,
-    landBranch: json.landBranch ?? json.integrationBranch ?? null,
+    integrationBranch: branches.base,
+    landBranch: branches.work,
+    branchKeys: branches.keys,
     lane: { setup: stringList(file, "lane.setup", lane.setup), copy: stringList(file, "lane.copy", lane.copy), pathTemplate: parsePathTemplate(file, lane.pathTemplate) },
     gate: stringList(file, "gate", json.gate),
     precheck: stringList(file, "precheck", json.precheck),
@@ -299,11 +336,76 @@ export function loadProject(projectDir, cwd) {
     agent,
     services: { up: stringList(file, "services.up", services.up), down: stringList(file, "services.down", services.down) },
     idPrefix: json.idPrefix,
-    store: { remote: json.store.remote, branch: json.store.branch ?? "main" },
     gaps,
-    root: path.dirname(file),
+    raw: json,
   };
 }
+
+const insideRepo = (dir) => findUp(dir, ".git") !== null;
+
+// Where the project is: from a lanekit.json, all its settings (source "file"); from a
+// workspace file, only the project name, the store and the folders (source "workspace"),
+// and useStoreConfig reads the settings from the store.
+//   root       the main checkout of the project (a workspace: <workspace>/<checkout>, "code" by default)
+//   workspace  the workspace folder, null for a lanekit.json inside a repository
+export function loadProject(projectDir, cwd) {
+  const start = path.resolve(projectDir ?? cwd);
+  const found = locate(start);
+  if (!found) throw new UsageError(`no lanekit.json or ${WORKSPACE_FILE} found from ${start}`);
+  const { file, dir } = found;
+  const json = readObject(file);
+  if (!found.workspace) {
+    const store = parseStore(file, json.store);
+    return { ...parseSettings(file, json, dir), store, root: dir, workspace: insideRepo(dir) ? null : dir, file, source: "file", agentsDir: null };
+  }
+  onlyKeys(file, "workspace", json, ["project", "store", "checkout"]);
+  if (!nonEmptyString(json.project)) throw new UsageError(`${file}: "project" is required`);
+  const checkout = optionalString(file, "checkout", json.checkout, "code");
+  const main = path.resolve(dir, checkout);
+  return { project: json.project, store: parseStore(file, json.store), root: fs.existsSync(main) ? main : dir, workspace: dir, file, source: "workspace", agentsDir: null };
+}
+
+export function parseStoreConfig(storeDir, project, text) {
+  const file = path.join(storeDir, STORE_CONFIG);
+  const json = readObject(file, text);
+  if (json.store !== undefined) throw new UsageError(`${file}: "store" is not a setting of the store: ${project.file} names it`);
+  const settings = parseSettings(file, json, path.join(storeDir, AGENTS_DIR), AGENTS_DIR);
+  if (settings.project !== project.project) throw new UsageError(`${file}: "project" is ${settings.project}, but ${project.file} names ${project.project}`);
+  return settings;
+}
+
+// The settings of the store win once it holds config/project.json: every machine then reads
+// the same ones, whether or not its checkout still has a lanekit.json. Changes `project` in
+// place, because the store object holds it.
+export function useStoreConfig(project, storeDir) {
+  const file = path.join(storeDir, STORE_CONFIG);
+  if (!fs.existsSync(file)) {
+    if (project.source === "workspace") throw new UsageError(`${project.file} names the store, but the store holds no ${STORE_CONFIG}: run lk config migrate in a checkout that has lanekit.json`);
+    return project;
+  }
+  return Object.assign(project, parseStoreConfig(storeDir, project), { source: "store", configFile: file, agentsDir: path.join(storeDir, AGENTS_DIR) });
+}
+
+// Without a configured base branch, the default branch of the remote (origin/HEAD), read
+// from the first of `dirs` that is a checkout; the work branch follows it.
+export function defaultBranches(project, dirs) {
+  if (project.integrationBranch !== null) return;
+  for (const dir of dirs) {
+    if (!dir || !fs.existsSync(dir)) continue;
+    const r = gitTry(["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"], { cwd: dir });
+    if (r.code !== 0) continue;
+    project.integrationBranch = r.stdout.trim().replace(/^origin\//, "");
+    project.landBranch ??= project.integrationBranch;
+    return;
+  }
+}
+
+// Where a setting is changed, for messages.
+export function howToSet(project, key, value) {
+  return project.source === "store" ? `lk config set ${key} ${value}` : `set "${key}" in ${project.file}`;
+}
+
+export const branchKey = (project, role) => project.branchKeys[role] ?? `branches.${role}`;
 
 export function machineFile() {
   return process.env.LANEKIT_MACHINE ?? path.join(os.homedir(), ".config", "lanekit", "machine.json");

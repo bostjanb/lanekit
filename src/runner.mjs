@@ -229,7 +229,7 @@ function itemRecord(t, id) {
 
 function promptFor(t, j, file, fallback) {
   const rec = itemRecord(t, j.id);
-  const template = file ? fs.readFileSync(path.resolve(t.ctx.lane.path, file), "utf8") : fallback;
+  const template = file ? fs.readFileSync(path.resolve(t.ctx.project.agentsDir ?? t.ctx.lane.path, file), "utf8") : fallback;
   const findings = j.findings.length ? `Fix these findings from the last review:\n${j.findings.map((f) => `- ${f}`).join("\n")}\n` : "";
   return {
     rec,

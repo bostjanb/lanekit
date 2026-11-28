@@ -6,6 +6,22 @@ and command behaviour may change between minor versions.
 
 ## [Unreleased]
 
+### Added
+
+- The store can hold the project settings: `config/project.json` replaces `lanekit.json`
+  once it exists, with the agent rules and prompts in `config/agents/`. A workspace file
+  `.lanekit/workspace.json` finds the store from any folder below it. `lk config migrate`
+  moves a `lanekit.json` there; `lk config get` and `lk config set` read and change the
+  settings. See SPEC 1.3.
+- `branches.base` and `branches.work` name the branches; `integrationBranch` and
+  `landBranch` are still read as their old names. Without a base branch, the default
+  branch of the remote is used.
+- `lk workspace sync` writes the workspace `AGENTS.md` from `config/agents/AGENTS.md` of
+  the store and a `CLAUDE.md` that imports it; `lk sync` keeps them current.
+- `lk check` warns about a configured branch that origin lacks, branch names that cannot
+  both exist, a `lanekit.json` that is no longer read and store settings changed by hand.
+  The dashboard hints for a day after the gate or the precheck changed.
+
 ### Changed
 
 - `lk status` is the dashboard of bare `lk`. The tree of every plan, phase and open item

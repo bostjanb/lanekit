@@ -1,4 +1,4 @@
-import { expandHome, loadProject } from "../config.mjs";
+import { expandHome, loadProject, useStoreConfig } from "../config.mjs";
 import { Refused, UsageError } from "../errors.mjs";
 import { machineClaims, requireKey } from "../lanes.mjs";
 import { readActive, writeActive } from "../machine-state.mjs";
@@ -19,6 +19,7 @@ function stopOther(ctx, name) {
   const other = loadProject(dir, dir);
   const store = createStore(other, ctx.home);
   store.sync();
+  useStoreConfig(other, store.dir);
   const claims = machineClaims(store.load({ strict: false }), ctx.machine);
   if (claims.length) {
     throw new Refused(`project ${name} has ${claims[0].stem} claimed from this machine; land or release it first`);

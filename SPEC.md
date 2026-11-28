@@ -70,11 +70,48 @@ matching `^<gaps.prefix>-\d+$`. Their format and commands are in section 12. Ite
 other items name (`depends_on`) resolve against the file names. `lk id <PREFIX>` and
 `lk gap new` allocate gap ids from `counters.json`.
 
-### 1.3 Project file `lanekit.json`
+### 1.3 Project settings
 
-Found by walking up from the working directory. `--project <dir>` starts the walk in
-another directory. A missing file is a usage error. A top-level key other than those below
-is an error naming the key.
+lk walks up from the working directory (`--project <dir>` starts the walk in another
+directory) and takes the first folder that holds `lanekit.json` or `.lanekit/workspace.json`.
+Finding neither is a usage error.
+
+- `lanekit.json` holds the settings below.
+- **The workspace file** `.lanekit/workspace.json` only finds the store: `project`
+  (required), `store.remote` (required), `store.branch` (default `main`) and `checkout`
+  (the folder of the project's main checkout inside the workspace, default `code`). Any
+  other key is an error. The folder that holds it is the workspace; a folder with a
+  `lanekit.json` that is not inside a git repository is a workspace too.
+- **The store's `config/project.json`** holds the same settings as `lanekit.json`, without
+  `store`. Once it exists, lk reads the settings from it after the sync and no longer from
+  `lanekit.json`, so every machine reads the same ones; `project` in it must equal the name
+  in the file that found the store. A workspace file whose store has no
+  `config/project.json` is a usage error. `agent.rules`, `run.implementPrompt` and
+  `run.reviewPrompt` are then paths inside `config/agents/` of the store.
+
+`lk config get [<key>]` prints the settings in use, or one of them by dotted key (`gate.0`,
+`branches.work`); its JSON names `source` (`file` or `store`) and the file.
+`lk config set <key> <value>` and `lk config set <key> --unset` change one setting of the
+store (exit 2 while the settings are in `lanekit.json`): the value is parsed as JSON and
+taken as a string when it is not JSON, the result is validated like the file, and the
+commit is `config: set <key> (<actor>)`. An unchanged value makes no commit.
+
+`lk config migrate [--workspace <dir>]` moves the settings of `lanekit.json` into the store
+in one commit, `config: migrate lanekit.json (<actor>)`: `config/project.json`, and the
+files named by `agent.rules`, `run.implementPrompt` and `run.reviewPrompt` copied to
+`config/agents/<base name>` with the keys rewritten. It writes the workspace file in `<dir>`,
+or in the folder of a `lanekit.json` that is outside a repository, and removes that
+`lanekit.json`. A `lanekit.json` inside a repository is left for the owner to remove in a
+commit: an older lk still reads it. Run again, it only writes the workspace file.
+
+`lk workspace sync [--force]` writes `AGENTS.md` in the workspace from
+`config/agents/AGENTS.md` of the store, and a `CLAUDE.md` that imports it with `@AGENTS.md`.
+Both start with a line that marks them as written by lk. A file without that line is not
+overwritten (exit 2) unless `--force`. `lk sync` does the same when the store has the
+guide, and prints a refusal as a warning. Outside a workspace, and without the guide,
+`lk workspace sync` is a usage error.
+
+A top-level key of the settings other than those below is an error naming the key.
 
 | Key | Rule |
 | --- | --- |
@@ -84,8 +121,9 @@ is an error naming the key.
 | `store.branch` | optional; default `main` |
 | `gaps` | optional; `dir` and `prefix` are required when present; `severities`, `blocking`, `limits`, `staleDays`, `tags` are optional (see 12.1) |
 | `minVersion` | optional; `major.minor.patch`. A command that writes to the store, run by an `lk` older than this, is refused with exit 2 (4.2); reads still work |
-| `integrationBranch` | optional string |
-| `landBranch` | optional string; default `integrationBranch` |
+| `branches.base` | optional string: the project's own branch. Default: the default branch of the remote (`origin/HEAD` of the lane, the main checkout or a registered lane), read when a command runs |
+| `branches.work` | optional string: the branch lanekit lands work on. Default `branches.base` |
+| `integrationBranch`, `landBranch` | the old names of `branches.base` and `branches.work`, still read. An old and a new name that differ are an error |
 | `lane.setup` | optional list of commands run by `lk lane create` |
 | `lane.copy` | optional list of files copied by `lk lane create` |
 | `lane.pathTemplate` | optional; where `lk lane create` clones, default `{parent}/{dir}-lane-{lane}`; see 6.1 |
@@ -99,7 +137,8 @@ is an error naming the key.
 A missing optional key is an error only when a command needs it; the error names the key.
 Every list holds non-empty strings.
 
-`landBranch` is the branch all landing goes through. Wherever this specification says a lane
+This specification calls `branches.work` `landBranch` and `branches.base`
+`integrationBranch`. `landBranch` is the branch all landing goes through. Wherever this specification says a lane
 starts from, rebases onto or pushes to "the land branch", it means `landBranch`. A human
 merges `landBranch` into `integrationBranch` by merge request. When `landBranch` differs
 from `integrationBranch`, nothing in lanekit pushes to `integrationBranch`: `lk land --to
@@ -233,8 +272,14 @@ reviews older than 48 hours (both by `claimed_at`); tasks whose dependencies are
 resolved but that still carry `waits_on`; stacked items whose base was rejected, released,
 dropped or is missing; and, when `gaps` is configured, a task that is not `dropped` and
 `closes` an id that is no gap (`DEMO-0004 closes GAP-0099, which does not exist`), and a
-`landed` task that `closes` a gap that is still open. The JSON output holds the warnings
-under `warnings`.
+`landed` task that `closes` a gap that is still open. From the settings: a configured
+`landBranch` or `integrationBranch` that origin does not have (`branches.work lanekit/next
+is not on origin`, from the refs of the last fetch in a checkout of the project; nothing
+without a checkout); two names among those branches and `store.branch` of which one is a
+folder of the other (`lanekit` and `lanekit/next`), which one repository cannot hold; a
+`lanekit.json` that is no longer read because the store holds the settings; and a
+`config/project.json` whose last commit is not a `config: ` commit of `lk config set` or
+`lk config migrate`. The JSON output holds the warnings under `warnings`.
 
 ### 2.6 Options
 
@@ -340,6 +385,9 @@ A sync that takes longer than `LANEKIT_SLOW_SYNC_SEC` seconds (default 5) prints
 to stderr, `lk: sync took 7.2 s; slowest step: git fetch 6.1 s`, naming the git subcommand
 that took longest.
 
+The settings of the store (1.3) are read after the sync. A command that does not sync reads
+them from the checkout as it is, and clones the store first when a workspace file found it.
+
 1. If the checkout is dirty, commit everything as `edit: manual changes`.
 2. `git pull --rebase`. On a conflict, abort the rebase and fail, naming the files.
 3. Push if ahead.
@@ -379,7 +427,8 @@ is always released on exit, including on failure.
 | Command | Does |
 | --- | --- |
 | `lk store init` | Creates the layout and `counters.json` in an empty remote; refuses if `items/` exists |
-| `lk sync` | Runs sync only |
+| `lk sync` | Runs sync, then writes the workspace guide when it changed (1.3) |
+| `lk config get [<key>]`, `lk config set <key> <value>`, `lk config set <key> --unset`, `lk config migrate [--workspace <dir>]`, `lk workspace sync [--force]` | See 1.3 |
 | `lk status [--brief [--lane]]` | The dashboard of bare `lk`; `--brief` a few lines for an agent. See 9.4 |
 | `lk plans [--plan <key>]` | Per plan: state, bar and percent; per phase the counts by state, bar and percent, and each non-resolved item (`id state title`, plus `waits_on` and unresolved dependencies). Items with no plan last, and only the unresolved ones. JSON gains `progress` |
 | `lk next [--lane dev\|server] [-n N]` | The first N eligible tasks (default 5) with stamp, tier (when set) and paths. JSON gains `role`, `tier`, `effort` |
@@ -949,9 +998,13 @@ Bare `lk` and `lk status` print the dashboard. Colour is used only on a terminal
 1. `N in review are merged: lk reconcile --apply`: N tasks in review have the verdict
    `merged` (7.2) against `origin/<landBranch>` and `origin/<integrationBranch>`;
 2. `N question(s) wait on you: lk ui`: the inbox of the machine `user` holds N items;
-3. `<key> <branch> is not on origin: name a branch that exists in lanekit.json`, once per
-   configured `landBranch` or `integrationBranch` without a remote-tracking ref;
-4. `only <tier> tasks are eligible (N): start a <tier> session in lane <lane>`: there are
+3. `<keys> changed in the last day (<commit subject>): lk config get <key>`: the newest
+   store commit of the last 24 hours that changed `gate` or `precheck` in
+   `config/project.json`, by `lk config set` or by hand;
+4. `<key> <branch> is not on origin: name a branch that exists in lanekit.json`, once per
+   configured `landBranch` or `integrationBranch` without a remote-tracking ref; with the
+   settings in the store it ends `(lk config set <key> <branch>)`;
+5. `only <tier> tasks are eligible (N): start a <tier> session in lane <lane>`: there are
    eligible tasks, every one has a `tier` above the tier of the last session, and
    `<tier>` is the lowest of them with N tasks. The last session's tier is the `--tier`
    of the last `lk claim` or `lk start` on this machine for this project (kept in
@@ -959,7 +1012,7 @@ Bare `lk` and `lk status` print the dashboard. Colour is used only on a terminal
    registered lane of the project on this machine that holds no claimed task; `in lane
    <lane>` is left out when there is none.
 
-Rules 1 and 3 read the refs of the last fetch in a checkout of the project (the lane, the
+Rules 1 and 4 read the refs of the last fetch in a checkout of the project (the lane, the
 project root or a registered lane) and fetch nothing; without a checkout they give no hint.
 
 `lk status --brief` prints the same model in a few lines for an agent, each at most 160

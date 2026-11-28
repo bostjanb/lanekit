@@ -1,5 +1,9 @@
 import { brokenStacks, CLAIM_STALE_HOURS, gapClosures, holders, legacyStamps, longSummaries, REVIEW_STALE_HOURS, staleReviews, SUMMARY_LIMIT, waitingWithoutBlockers } from "../hygiene.mjs";
+import { missingBranches } from "../hints.mjs";
 import { findDefects } from "../items.mjs";
+import { resolveTargets } from "../merged.mjs";
+import { collisions, handEdit } from "../workspace.mjs";
+import { checkout } from "./reconcile.mjs";
 
 export const meta = {
   usage: "lk check",
@@ -22,9 +26,33 @@ export function warnings(state, now = new Date()) {
   return out;
 }
 
+// What the settings and the remote say: a branch that origin lacks (from the refs of the
+// last fetch), names that cannot both exist, a lanekit.json that is no longer read, and
+// store settings changed by hand.
+export function settingsWarnings(ctx) {
+  const { project, store } = ctx;
+  const out = [];
+  const { landBranch, integrationBranch } = project;
+  try {
+    const { missing } = resolveTargets(checkout(ctx), [landBranch, integrationBranch]);
+    for (const m of missingBranches(project, missing)) out.push(`${m.key} ${m.branch} is not on origin`);
+  } catch {
+    // without a checkout of the project there is no remote to ask
+  }
+  for (const [a, b] of collisions([landBranch, integrationBranch, project.store.branch])) {
+    out.push(`the branch names ${a} and ${b} cannot both exist in one repository: git keeps ${b} in a folder named ${a}`);
+  }
+  if (project.source === "store") {
+    if (project.file.endsWith("lanekit.json")) out.push(`${project.file} is no longer read, the store holds the settings: remove it`);
+    const subject = handEdit(store.dir);
+    if (subject !== null) out.push(`config/project.json was last changed by "${subject}", not by lk config set`);
+  }
+  return out;
+}
+
 export function run(ctx) {
   const defects = findDefects(ctx.state).map((d) => d.msg);
-  const warn = warnings(ctx.state);
+  const warn = [...warnings(ctx.state), ...settingsWarnings(ctx)];
   const lines = defects.length ? [...defects, `${defects.length} defect(s)`] : ["ok"];
   return {
     text: [...lines, ...warn.map((w) => `warning: ${w}`)].join("\n"),

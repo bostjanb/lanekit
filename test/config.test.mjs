@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { loadMachine, loadProject } from "../src/config.mjs";
+import { loadMachine, loadProject, useStoreConfig } from "../src/config.mjs";
 import { UsageError } from "../src/errors.mjs";
 
 function projectDir(json) {
@@ -117,4 +117,41 @@ test("runner.claude still names the binary and may repeat runner.bin", () => {
   } finally {
     delete process.env.LANEKIT_MACHINE;
   }
+});
+
+test("a workspace file is found by walking up and names the project, the store and the main checkout", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lk-ws-"));
+  const write = (json) => fs.writeFileSync(path.join(dir, ".lanekit", "workspace.json"), JSON.stringify(json));
+  fs.mkdirSync(path.join(dir, ".lanekit"));
+  fs.mkdirSync(path.join(dir, "lanes", "a"), { recursive: true });
+  write({ project: "demo", store: { remote: "/x.git" } });
+  let p = loadProject(null, path.join(dir, "lanes", "a"));
+  assert.deepEqual([p.project, p.store, p.source, p.workspace, p.root], ["demo", { remote: "/x.git", branch: "main" }, "workspace", dir, dir]);
+  fs.mkdirSync(path.join(dir, "release"));
+  write({ project: "demo", store: { remote: "/x.git", branch: "lanekit/store" }, checkout: "release" });
+  p = loadProject(null, dir);
+  assert.deepEqual([p.store.branch, p.root], ["lanekit/store", path.join(dir, "release")]);
+  fs.writeFileSync(path.join(dir, "lanes", "a", "lanekit.json"), JSON.stringify(valid));
+  assert.equal(loadProject(null, path.join(dir, "lanes", "a")).source, "file", "the nearest file wins");
+  write({ project: "demo" });
+  assert.throws(() => loadProject(null, dir), (e) => e instanceof UsageError && /"store.remote" is required/.test(e.message));
+  assert.throws(() => loadProject(null, os.tmpdir() === dir ? "/" : path.parse(dir).root), (e) => e instanceof UsageError && /no lanekit.json or .lanekit\/workspace.json found/.test(e.message));
+});
+
+test("the settings of the store replace those of the file, and must name the same project", () => {
+  const dir = projectDir({ ...valid, gate: ["old"] });
+  const store = fs.mkdtempSync(path.join(os.tmpdir(), "lk-store-"));
+  const project = loadProject(dir, "/");
+  assert.equal(useStoreConfig(project, store).source, "file", "a store without settings changes nothing");
+  fs.mkdirSync(path.join(store, "config"));
+  const write = (json) => fs.writeFileSync(path.join(store, "config", "project.json"), JSON.stringify(json));
+  write({ project: "demo", idPrefix: "DEMO", gate: ["new"], agent: { rules: "rules.md" } });
+  useStoreConfig(project, store);
+  assert.deepEqual([project.source, project.gate, project.store.remote, project.agentsDir], ["store", ["new"], "/x.git", path.join(store, "config", "agents")]);
+  write({ project: "other", idPrefix: "DEMO" });
+  assert.throws(() => useStoreConfig(loadProject(dir, "/"), store), (e) => e instanceof UsageError && /"project" is other, but .*lanekit.json names demo/.test(e.message));
+  write({ project: "demo", idPrefix: "DEMO", store: { remote: "/y.git" } });
+  assert.throws(() => useStoreConfig(loadProject(dir, "/"), store), (e) => e instanceof UsageError && /"store" is not a setting of the store/.test(e.message));
+  write({ project: "demo", idPrefix: "DEMO", agent: { rules: "../rules.md" } });
+  assert.throws(() => useStoreConfig(loadProject(dir, "/"), store), (e) => e instanceof UsageError && /"agent.rules" must be a path inside/.test(e.message));
 });
