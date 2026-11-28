@@ -20,3 +20,8 @@ test("a command named in the README exists", async () => {
   const known = await commandWords();
   for (const m of readme.matchAll(/`lk ([a-z][a-z-]*)/g)) assert.ok(known.has(m[1]), `the README names lk ${m[1]}, which is no command`);
 });
+
+test("the README stays a front page", () => {
+  assert.ok(Buffer.byteLength(readme) < 10000, `${Buffer.byteLength(readme)} bytes`);
+  assert.match(readme, /<!-- sample:overview -->/);
+});

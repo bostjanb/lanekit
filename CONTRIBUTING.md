@@ -33,8 +33,10 @@ The code has no formatter or linter configuration. Match what is there:
 - Examples in code, tests and docs use neutral names: `demo`, `DEMO`, `laptop`, `server`,
   `user`, `sam`. Never use real project, client, person or host names.
 
-If you change behaviour, update `README.md`, `SPEC.md` and `CHANGELOG.md` in the same
-change.
+If you change behaviour, update `SPEC.md`, `CHANGELOG.md` and the page under `docs/` that
+covers it in the same change. `README.md` is the front page and stays under 10 KB; it
+changes only when the first steps do. `npm run docs:commands` and `npm run docs:samples`
+rewrite the generated parts of the docs, and the tests fail when they are stale.
 
 ## Commits
 

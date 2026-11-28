@@ -141,6 +141,11 @@ and command behaviour may change between minor versions.
 
 ### Changed
 
+- `README.md` is a front page of under 10 KB: what lanekit is and for whom, the dashboard
+  sample, the demo in a minute, a project in five, the prompt for an agent, the daily loop
+  as one diagram, how it differs from single-machine agent tools, and links into `docs/`.
+  Everything else it held is in `docs/` and `SPEC.md`. A test keeps the size.
+
 - The test suite removes its temporary folders: each test file works under one folder of
   its own in the system temp directory and deletes it when the process ends.
 - The runner takes a task of a plan only when the plan is `active`; a task of a `proposed`

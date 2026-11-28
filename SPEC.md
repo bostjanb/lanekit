@@ -1,7 +1,8 @@
 # lanekit specification
 
 This file specifies the behaviour of lanekit 0.5. It is organised by topic. The README
-explains the ideas and shows how to use them; this file states the rules. The history of
+is the front page and the pages under `docs/` explain the ideas and show how to use them;
+this file states the rules. The history of
 how the rules arrived is in `CHANGELOG.md`.
 
 lanekit coordinates work on a project across lanes (persistent clones) and machines. It
@@ -1555,7 +1556,8 @@ command (5), in fixed groups; a command no group names is listed under "More com
 heading anchor of a page under `docs/` leads nowhere, when a page names an `lk` command that
 does not exist, when `docs/index.md` does not link a page, and when the pages hold more than
 five Mermaid diagrams. `test/readme.test.mjs` checks the links and command names of
-`README.md` the same way.
+`README.md` the same way, that it links `docs/index.md` and `docs/commands.md`, holds the
+`overview` sample and stays under 10 KB.
 
 ### 10.6 Portfolio repository
 
