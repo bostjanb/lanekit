@@ -1,6 +1,10 @@
+import fs from "node:fs";
+import path from "node:path";
+import { expandHome } from "../config.mjs";
 import { brokenStacks, CLAIM_STALE_HOURS, gapClosures, holders, legacyStamps, longSummaries, REVIEW_STALE_HOURS, staleReviews, SUMMARY_LIMIT, waitingWithoutBlockers } from "../hygiene.mjs";
 import { missingBranches } from "../hints.mjs";
 import { findDefects } from "../items.mjs";
+import { ownCheckout } from "../lanes.mjs";
 import { resolveTargets } from "../merged.mjs";
 import { profileDefects } from "../profile.mjs";
 import { collisions, handEdit } from "../workspace.mjs";
@@ -51,9 +55,36 @@ export function settingsWarnings(ctx) {
   return out;
 }
 
+const COMPOSE_FILES = ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"];
+
+function readText(file) {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+// A clone lane with a Compose file whose project name nothing sets: Compose then names the
+// containers, networks and volumes after the folder.
+export function composeWarnings(ctx) {
+  const { project, machine } = ctx;
+  const setup = project.lane.setup.join("\n");
+  const out = [];
+  for (const l of machine.lanes.filter((x) => x.project === project.project)) {
+    const dir = expandHome(l.path);
+    if (ownCheckout(l)) continue;
+    const file = COMPOSE_FILES.find((f) => fs.existsSync(path.join(dir, f)));
+    if (!file || /^name:/m.test(readText(path.join(dir, file)))) continue;
+    if ([setup, readText(path.join(dir, ".env"))].some((t) => t.includes("COMPOSE_PROJECT_NAME"))) continue;
+    out.push(`lane ${l.name} is a clone with ${file} and nothing sets COMPOSE_PROJECT_NAME, so Compose names its containers, networks and volumes after the folder ${path.basename(dir)}: set it in lane.setup or in the lane's .env`);
+  }
+  return out;
+}
+
 export function run(ctx) {
   const defects = [...findDefects(ctx.state).map((d) => d.msg), ...profileDefects(ctx.store.dir, ctx.project)];
-  const warn = [...warnings(ctx.state), ...settingsWarnings(ctx)];
+  const warn = [...warnings(ctx.state), ...settingsWarnings(ctx), ...composeWarnings(ctx)];
   const lines = defects.length ? [...defects, `${defects.length} defect(s)`] : ["ok"];
   return {
     text: [...lines, ...warn.map((w) => `warning: ${w}`)].join("\n"),

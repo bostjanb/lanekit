@@ -3,7 +3,7 @@ import path from "node:path";
 import { Refused, UsageError } from "../errors.mjs";
 import { git, gitTry } from "../git.mjs";
 import { laneActor } from "../config.mjs";
-import { claimedTasks, machineClaims, refuseIfDirty, requireFreeLane, requireKey } from "../lanes.mjs";
+import { claimedTasks, machineClaims, ownCheckout, refuseIfDirty, refuseOutsidePaths, requireBranch, requireFreeLane, requireKey } from "../lanes.mjs";
 import { stackBases } from "../eligibility.mjs";
 import { writeSessionTier } from "../machine-state.mjs";
 import { claimTask, pickTask } from "./claim.mjs";
@@ -26,18 +26,23 @@ export function startLane(ctx, id, { stacked = false, tier = undefined } = {}) {
   if (max !== null && machineClaims(ctx.state, ctx.machine).length >= max) {
     throw new Refused(`${max} task${max === 1 ? " is" : "s are"} already claimed on this machine (maxActiveLanes)`);
   }
-  refuseIfDirty(git, cwd);
+  const own = ownCheckout(lane);
+  if (own) requireBranch(ctx, lane, target);
+  else refuseIfDirty(git, cwd);
   git(["fetch", "--quiet", "origin"], { cwd });
-  const branch = `lane/${lane.name}`;
+  const branch = own ? target : `lane/${lane.name}`;
   refuseUnintegrated(cwd, branch, target);
   if (stacked && id === null) throw new Refused("--stacked needs an item id");
+  if (stacked && own) throw new Refused(`lane ${lane.name} is the project's own checkout, which has no lane branch to stack on`);
   const rec = pickTask(ctx.state, id, lane.kind ?? "dev", stacked, tier);
   const bases = stacked ? stackBases(ctx.state, rec) : [];
   if (bases.length > 1) throw new Refused(`${rec.stem} would stack on ${bases.length} items; start it from the integration branch once they land`);
   const from = bases.length ? `origin/review/${bases[0]}` : `origin/${target}`;
   if (gitTry(["rev-parse", "--verify", "-q", from], { cwd }).code !== 0) throw new Refused(`${from} does not exist`);
+  if (own) refuseOutsidePaths(cwd, rec);
   if (ctx.project.services.up.length) up(ctx);
-  git(["checkout", "--quiet", "-B", branch, from], { cwd });
+  if (!own) git(["checkout", "--quiet", "-B", branch, from], { cwd });
+  else if (gitTry(["merge", "--ff-only", "--quiet", from], { cwd }).code !== 0) throw new Refused(`${target} cannot move to ${from} with the changes in the working tree`);
   return claimTask(ctx.store, rec.stem, ctx.actor, lane.kind ?? "dev", stacked, tier);
 }
 

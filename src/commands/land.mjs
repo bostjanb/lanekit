@@ -1,6 +1,6 @@
 import { Refused, UsageError } from "../errors.mjs";
 import { git, gitTry } from "../git.mjs";
-import { claimedTasks, machineClaims, refuseIfDirty, requireKey, requireLane } from "../lanes.mjs";
+import { claimedTasks, machineClaims, ownCheckout, refuseIfDirty, refuseOutsidePaths, requireBranch, requireKey, requireLane } from "../lanes.mjs";
 import { takeLock } from "../lock.mjs";
 import { heavyOf } from "../heavy.mjs";
 import { requireFullSet } from "../profile.mjs";
@@ -68,13 +68,18 @@ export function run(ctx) {
   if (target === ctx.project.integrationBranch && ctx.project.landBranch !== target) {
     throw new Refused(`landBranch is ${ctx.project.landBranch}; ${target} is only changed by a merge request`);
   }
+  const own = ownCheckout(lane);
+  if (own) requireBranch(ctx, lane, target);
   let id = null;
+  let task = null;
   if (!ctx.values["no-item"]) {
     const mine = claimedTasks(ctx.state, (by) => by === ctx.actor);
     if (mine.length !== 1) throw new Refused(`lane ${lane.name} has ${mine.length} claimed tasks; land needs exactly one (or --no-item)`);
     id = mine[0].stem;
-    refuseRed(mine[0], ctx.values.force);
+    task = mine[0];
+    refuseRed(task, ctx.values.force);
   }
+  if (own) refuseOutsidePaths(lane.path, task);
   refuseIfDirty(git, lane.path);
   return landAndMark(ctx, lane.path, target, id);
 }

@@ -1,7 +1,7 @@
 import { Refused } from "../errors.mjs";
 import { git, gitTry } from "../git.mjs";
 import { getRecord, oneId } from "../items.mjs";
-import { claimedTasks, refuseIfDirty, requireKey, requireLane } from "../lanes.mjs";
+import { claimedTasks, ownCheckout, refuseIfDirty, requireKey, requireLane } from "../lanes.mjs";
 import { refuseRed } from "../result.mjs";
 import { landAndMark } from "./land.mjs";
 import { refuseUnintegrated } from "./start.mjs";
@@ -18,6 +18,7 @@ export function run(ctx) {
   const id = oneId(ctx, "lk accept <id> [--force]");
   const target = requireKey(ctx.project.landBranch, "landBranch");
   if ((lane.kind ?? "dev") !== "dev") throw new Refused(`lane ${lane.name} is not a dev lane`);
+  if (ownCheckout(lane)) throw new Refused(`lane ${lane.name} is the project's own checkout and has no lane branch for the review work`);
   const rec = getRecord(ctx.state, id, "task");
   if (rec.fm.state !== "review") throw new Refused(`${id} is ${rec.fm.state}, not review`);
   refuseRed(rec, ctx.values.force);

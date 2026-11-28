@@ -315,7 +315,12 @@ without a checkout); two names among those branches and `store.branch` of which 
 folder of the other (`lanekit` and `lanekit/next`), which one repository cannot hold; a
 `lanekit.json` that is no longer read because the store holds the settings; and a
 `config/project.json` whose last commit is not a `config: ` commit of `lk config set` or
-`lk config migrate`. The JSON output holds the warnings under `warnings`.
+`lk config migrate`; and a registered lane that is a clone (no `own` flag, 6.4)
+with a Compose file (`compose.yaml`, `compose.yml`, `docker-compose.yaml` or
+`docker-compose.yml`) that has no top-level `name:`, while neither `lane.setup` nor the lane's
+`.env` mentions `COMPOSE_PROJECT_NAME`: Compose then names the containers, networks and
+volumes after the folder, which a second checkout of the project can share. The JSON output
+holds the warnings under `warnings`.
 
 ### 2.6 Options
 
@@ -528,7 +533,7 @@ recommended }`.
 
 | Command | Does |
 | --- | --- |
-| `lk lane add <name> [--path <dir>] [--kind dev\|server]` | Registers an existing checkout (default: the project directory) as a lane. Refuses a duplicate name or path |
+| `lk lane add <name> [--path <dir>] [--kind dev\|server] [--own]` | Registers an existing checkout (default: the project directory) as a lane. Refuses a duplicate name or path. `--own` marks the lane as the project's own checkout (6.4) and is a usage error for any other directory; the machine file entry then holds `"own": true` |
 | `lk lane create <name> [--kind ...] [--path <dir>]` | Clones the project's `origin` URL to the path of `lane.pathTemplate` (or `--path`; `<workspace>/lanes/<name>` when a workspace file found the project and the setting is absent), copies each `lane.copy` file from the project directory if it exists there, runs `lane.setup` in the clone, registers the lane. A failed setup leaves the clone unregistered and says so. Refuses a path inside or around the directory of any registered lane, and clones nothing then |
 | `lk lane list` | Lanes of this project: name, kind, path, branch, claimed item |
 | `lk lane free` | Prints the path of the first free lane (6.4). Exit 2 `no free lane: <lane>: <why>; ...` when there is none, exit 1 when no dev lane is registered. JSON `{ name, kind, path }` |
@@ -585,6 +590,20 @@ registered it is a usage error (exit 1); with none free it exits 2 and names eac
 why it is not free. `lk lane free` prints the same lane and claims nothing. `lk land`, `lk
 accept` and `lk precheck` outside a lane stay usage errors, and the message names the free
 lane, or says that none is free. Read commands work from the workspace root as anywhere.
+
+A lane may be the project's own checkout: its path is the project directory (`code/` of a
+workspace, or the repository that holds `lanekit.json`), registered with `lk lane add <name>
+--own` (an entry with `"own": true`; without `--own` that directory is an ordinary lane, as
+before). Such a lane works on `landBranch` itself and has no `lane/<name>` branch.
+`lk start` refuses (exit 2) unless the checkout is on `landBranch` and `landBranch` holds no
+commit that `origin/<landBranch>` lacks; it refuses `--stacked`; it refuses while the working
+tree holds a change, tracked or untracked, outside the `paths` of the task (a task without
+`paths` allows none), and changes inside them stay in the tree; it moves `landBranch` to
+`origin/<landBranch>` with `git merge --ff-only` instead of `git checkout -B`. `lk land` does
+the same checks for the branch and the paths, then rebases onto `origin/<landBranch>` and
+pushes as for any lane, so a repository that keeps a linear history and signs its commits
+(`commit.gpgsign`) gets rebased commits signed again by git; lanekit sets no signing option.
+`lk accept` refuses in such a lane, and `lk brief` names `landBranch` as its branch.
 
 ## 7. Landing
 

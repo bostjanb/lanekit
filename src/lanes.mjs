@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { expandHome, laneActor } from "./config.mjs";
 import { Refused, UsageError } from "./errors.mjs";
 import { git, gitTry } from "./git.mjs";
+import { pathsOverlap } from "./items.mjs";
 
 // Why a lane cannot take work now, or null when it is free: no claim, a clean tree and no
 // commit that no remote branch holds (on HEAD or on the lane branch).
@@ -63,4 +64,39 @@ export function machineClaims(state, machine) {
 
 export function refuseIfDirty(gitFn, cwd) {
   if (gitFn(["status", "--porcelain"], { cwd }).trim() !== "") throw new Refused("the working tree is dirty");
+}
+
+// A lane registered with --own is the project's own checkout: it works on the work branch
+// itself, with no lane/<name> branch.
+export function ownCheckout(lane) {
+  return lane.own === true;
+}
+
+export function currentBranch(cwd) {
+  const r = gitTry(["symbolic-ref", "--short", "-q", "HEAD"], { cwd });
+  return r.code === 0 ? r.stdout.trim() : null;
+}
+
+export function changedFiles(cwd) {
+  const parts = git(["status", "--porcelain=v1", "-z", "-uall"], { cwd }).split("\0").filter(Boolean);
+  const files = [];
+  for (let i = 0; i < parts.length; i++) {
+    files.push(parts[i].slice(3));
+    if (/^[RC]/.test(parts[i])) i++;
+  }
+  return files;
+}
+
+// The checkout of the project may hold work of its own: refuse only when it holds changes
+// outside the paths of the task (all of them when there is none).
+export function refuseOutsidePaths(cwd, task) {
+  const outside = changedFiles(cwd).filter((f) => !task || !pathsOverlap([f], task.fm.paths));
+  if (outside.length === 0) return;
+  const shown = outside.slice(0, 5).join(", ") + (outside.length > 5 ? `, and ${outside.length - 5} more` : "");
+  throw new Refused(`the working tree holds changes outside ${task ? `the paths of ${task.stem}` : "any task path"}: ${shown}`);
+}
+
+export function requireBranch(ctx, lane, target) {
+  const on = currentBranch(lane.path);
+  if (on !== target) throw new Refused(`lane ${lane.name} is the project's own checkout and works on ${target}, not on ${on ?? "a detached HEAD"}: check out ${target}`);
 }

@@ -14,6 +14,11 @@ and command behaviour may change between minor versions.
   the store with its settings and the machine's profile, and the first lane.
   `lk init --machine` adds a machine to a store that exists. The store may be a branch of
   the project's remote, `lanekit/store`, which is the default.
+- A lane may be the project's own checkout: `lk start` and `lk land` work on the land branch
+  itself with no `lane/<name>` branch, rebase and push it, keep the repository's commit
+  signing, and refuse while the tree holds changes outside the task's `paths`. `lk accept`
+  refuses there. `lk check` warns about a clone lane with a Compose file whose project name
+  would come from the folder name. See SPEC 6.4 and 2.5.
 - Machine profiles in the store, `config/machines/<machine>.json`: the tiers and roles a
   machine takes with `lk next --take` and the runner, `lanes`, `heavy` and `heavySlots`
   (several heavy commands at once), `minFreeMemMb`, `env`, and `set`, which names a lighter

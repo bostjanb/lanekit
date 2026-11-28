@@ -4,6 +4,7 @@ import { stackableBases } from "./eligibility.mjs";
 import { UsageError } from "./errors.mjs";
 import { findGap, gapMatches, readRegister } from "./gaps.mjs";
 import { asList } from "./items.mjs";
+import { ownCheckout } from "./lanes.mjs";
 import { readStored } from "./result.mjs";
 import { agentOf } from "./tiers.mjs";
 
@@ -82,7 +83,7 @@ function startSection(ctx, rec) {
   if (bases.length) lines.push(`Its open dependencies are in review; with --stacked cut from origin/review/${bases[0]}.`);
   if (rec.fm.state === "open") lines.push(`Start: lk start ${rec.stem}${lane ? "" : "  (inside a lane)"}`);
   else lines.push(`State: ${rec.fm.state}${rec.fm.claimed_by ? ` (${rec.fm.claimed_by})` : ""}`);
-  if (lane) lines.push(`Lane branch: lane/${lane.name}`);
+  if (lane) lines.push(ownCheckout(lane) ? `Lane branch: ${land} (the lane is the project's own checkout)` : `Lane branch: lane/${lane.name}`);
   return lines;
 }
 
