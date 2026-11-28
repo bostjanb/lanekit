@@ -7,7 +7,7 @@ import { gitTry } from "./git.mjs";
 import { DEFAULT_EFFORTS, DEFAULT_TIERS } from "./tiers.mjs";
 import { MIN_VERSION_FORMAT } from "./version.mjs";
 
-const KNOWN = ["project", "idPrefix", "store", "gaps", "branches", "integrationBranch", "landBranch", "lane", "gate", "services", "stamps", "run", "agent", "precheck", "minVersion", "sets", "serialPaths"];
+const KNOWN = ["project", "idPrefix", "store", "gaps", "branches", "integrationBranch", "landBranch", "lane", "gate", "services", "stamps", "run", "agent", "precheck", "minVersion", "sets", "serialPaths", "bundle"];
 
 function findUp(start, name) {
   for (let dir = start; ; dir = path.dirname(dir)) {
@@ -325,6 +325,14 @@ function parseSerialPaths(file, v) {
   return paths;
 }
 
+// When the worker bundles by itself; null when the project does not say, and then it never does.
+function parseBundle(file, v) {
+  if (v === undefined) return null;
+  const b = plainObject(file, "bundle", v);
+  onlyKeys(file, "bundle", b, ["min", "maxGates"]);
+  return { min: int(file, "bundle.min", b.min, 3, 1), maxGates: int(file, "bundle.maxGates", b.maxGates, 4, 1) };
+}
+
 // The settings of a project, from the JSON of a lanekit.json or of the store's
 // config/project.json. `agentsBase` is where agent.rules and the prompts are resolved.
 function parseSettings(file, json, agentsBase, where) {
@@ -356,6 +364,7 @@ function parseSettings(file, json, agentsBase, where) {
     precheck: stringList(file, "precheck", json.precheck),
     sets: parseSets(file, json.sets),
     serialPaths: parseSerialPaths(file, json.serialPaths),
+    bundle: parseBundle(file, json.bundle),
     run,
     agent,
     services: { up: stringList(file, "services.up", services.up), down: stringList(file, "services.down", services.down) },

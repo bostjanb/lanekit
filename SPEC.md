@@ -131,6 +131,7 @@ A top-level key of the settings other than those below is an error naming the ke
 | `precheck` | optional list of commands run by `lk precheck` and by the runner before it publishes for review (13.6) |
 | `sets` | optional named check sets that a machine profile picks with `set` (1.4) |
 | `serialPaths` | optional list of paths inside the project where two branches cannot both add a file, such as a migration chain (3) |
+| `bundle` | optional `{ min, maxGates }`, positive integers with defaults 3 and 4; with it the worker bundles by itself (7.3) |
 | `services.up`, `services.down` | optional lists of commands |
 | `run` | optional runner settings (see 8.1) |
 | `agent` | optional; `tiers` (ordered list of lowercase names, last = strongest, default `["fast","standard","deep"]`), `efforts` (default `["low","medium","high"]`), `models` (tier or `default` to model name) and `rules` (path inside the project of the standing rules for agents, printed by `lk brief`). Unknown keys are errors |
@@ -187,6 +188,7 @@ any machine. All keys are optional; an unknown key is a usage error.
 | `minFreeMemMb` | replaces `runner.minFreeMemMb` of the machine file |
 | `env` | `{ NAME: "value" }`, set in the environment of `lk` and so of every command it runs |
 | `set` | `full` (default), or the name of a set of the project settings |
+| `bundle.after` | optional list of commands that run on this machine after a bundle (7.3) |
 
 Project settings key `sets`: `{ "<name>": { "gate"?: [...], "precheck"?: [...] } }`, the
 name lowercase and not `full`. On a machine whose profile names a set, the `gate` and the
@@ -538,6 +540,7 @@ is always released on exit, including on failure.
 | `lk start [<id>] [--stacked]` | See 6.4; at the workspace root it picks the first free lane |
 | `lk land [--no-item] [--to <branch>] [--force]` | See 7 |
 | `lk reconcile [--into <branch>]... [--apply] [--accept <ids>]` | See 7.2 |
+| `lk bundle [--plan <key>] [--dry-run]` | See 7.3 |
 | `lk run`, `lk pause`, `lk resume`, `lk accept <id> [--force]`, `lk reject` | See 8 |
 | `lk agent-guide`, `lk brief`, `lk results`, `lk exclusive`, `lk precheck` | See 13 |
 | `lk help`, `lk <command> --help` | Print usage |
@@ -737,6 +740,63 @@ that brought it in) and that commit's committer time.
 
 The run-record actor `reconcile` is not a lane (9.6).
 
+### 7.3 `lk bundle`
+
+`lk bundle [--plan <key>] [--dry-run]` takes every ready task in `review` into the work
+branch (`landBranch`) as one gated bundle. It runs inside a dev lane that is not the
+project's own checkout, with a clean tree, no claimed task and nothing on `lane/<name>`
+that the work branch lacks, and only on a machine that runs the full check set (1.4): a
+task built under a lighter set gets its full gate here. It holds the landing lock.
+
+**Ready.** A task is ready when it is in `review`, `origin/review/<id>` exists, it has no
+`result_red`, its `precheck` names the tip of that branch (when the project has `precheck`
+commands), the tip is not in the work branch already (that is for `lk reconcile`), and each
+task it needs is landed or ready too. A task needs its `depends_on` and its `stacked_on`.
+`--plan` takes the tasks of one plan only.
+
+**Order.** By plan, then by the order of the plan's phases, then by id, with every task
+after the tasks it needs.
+
+**Steps.**
+
+1. Fetch. Check out the tip of the work branch, detached.
+2. When the base branch (`integrationBranch`) is another branch, merge it in. A conflict
+   stops the bundle (exit 2): nothing is pushed and no task is touched.
+3. Send back each ready task whose branch changes a serial path (3) that the work branch
+   also changed since the two parted, whatever `paths` the task declares.
+4. Merge each task with `--no-ff` (`merge <id>: <title>`). A task whose merge conflicts is
+   sent back. A task that needs a task which left the bundle stays in `review`.
+5. Run the `gate`. On green the merged tasks are taken. On red the tasks are split at the
+   middle of their order: the first part is merged and gated alone, then the second on top
+   of what the first part kept. A task that is red alone is sent back. A combination that
+   was already gated red is not gated again. After `bundle.maxGates` gate runs (default 4)
+   the tasks not yet decided stay in `review`. Before the first task is sent back for a red
+   gate with nothing taken yet, the gate runs once without any task; when that is red the
+   bundle stops (exit 2) and sends nothing back.
+6. Merge the result into the tip of step 1 with `--no-ff` as `bundle: <ids>` and push it to
+   the work branch. Each bundle is one commit on the first-parent line of the work branch,
+   so it can be reverted alone. When the push fails, no task lands.
+7. Mark each taken task `landed`, with `commits=<old tip>..<bundle commit>` and
+   `bundle <commit> of <n> task(s)` in the run record, and delete its review branch.
+8. Run the commands of `bundle.after` of this machine's profile (1.4) in the project's
+   main checkout. A failing command is a warning and stops the rest of the list.
+
+A task is **sent back** as `lk reject` does it (8.6): to `open`, with the reason under
+`## Rejected`, its branch moved to `refs/wip/rejected/<id>`. The lane ends on
+`lane/<name>` at the tip of the work branch. A second run with nothing new does nothing.
+
+`--dry-run` fetches and prints the tasks it would bundle in order, the ones it would send
+back for a serial path, and why each other task in `review` waits. It changes nothing and
+runs on any machine and in any lane. `--json`: `{ work, commit, landed, sentBack, left,
+gates, warnings }`; the dry run gives `{ work, ready, sentBack, left }`.
+
+**The worker** (8.3) bundles by itself only when the project settings have a `bundle`
+block and the machine runs the full check set: in a free dev lane, as a process of its
+own, when `bundle.min` tasks are ready (default 3), or when at least one is and no lane of
+the project is working or can start a task. A run narrowed with `--plan` does not
+bundle. It does not bundle again until the work
+branch, the base branch or the ready tasks have changed.
+
 ## 8. Runner and recovery
 
 The worker, `lk run`, takes tasks through implement, review, gate and publish without a
@@ -840,7 +900,8 @@ exit 0, nothing done. Steps, in order:
 
 The worker's order: `priority`, then the number of open tasks that depend on the task,
 directly or through other open tasks (more first), then the order of section 3. With
-`run.reconcile`, a tick runs `lk reconcile --apply` after the fetch of step 4. A tick never
+`run.reconcile`, a tick runs `lk reconcile --apply` after the fetch of step 4. With a
+`bundle` block the worker also bundles (7.3). A tick never
 runs in a lane that is the project's own checkout (`own`) unless the lane entry holds `"worker": true`: it reports `busy`. A worker lane that is `own` counts as a `dev` lane whatever its kind, so it is taken only with no claim, a clean tree and no commit that no remote holds; the lane is reset to `landBranch` itself, not to a `lane/<name>` branch, and a rebase in progress there is aborted only when the worker has a journal in it.
 
 A tick that stops on a usage limit reports `stopped (limit)`; later ticks report `paused`.

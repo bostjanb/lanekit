@@ -4,9 +4,9 @@ import { pausedNow, readControl } from "../control.mjs";
 import { UsageError } from "../errors.mjs";
 import { Stopped, installSignals, live, sleep } from "../exec.mjs";
 import { runFiles } from "../journal.mjs";
-import { claimedTasks, laneBusy, machineClaims, requireKey, workerLane } from "../lanes.mjs";
+import { claimedTasks, laneBusy, machineClaims, ownCheckout, requireKey, workerLane } from "../lanes.mjs";
 import { useProfile } from "../profile.mjs";
-import { laneKind, tick, workerTasks } from "../runner.mjs";
+import { bundleLane, bundleTick, laneKind, tick, workerTasks } from "../runner.mjs";
 import { checkPlans, checkProjects, makeScope, plansOf } from "../run-scope.mjs";
 import { createStore } from "../store.mjs";
 
@@ -175,6 +175,12 @@ function pass(ctx, running, rested, start) {
       }
       start(key, lctx, !resumes);
     }
+    if (scope.plans) continue;
+    const state = store.load({ strict: false });
+    const free = lanes.filter((l) => laneKind(l) === "dev" && !ownCheckout(l) && !running.has(`${project.project}:${l.name}`) && !rested.has(`${project.project}:${l.name}`) && fs.existsSync(l.path));
+    const quiet = ![...running.keys()].some((k) => k.startsWith(`${project.project}:`));
+    const at = bundleLane(pctx, state, free.filter((l) => !laneBusy({ ...pctx, state }, l)), quiet);
+    if (at) start(`${project.project}:${at.name}`, { ...pctx, lane: at, actor: laneActor(machine, at) }, false, bundleTick);
   }
   return seen;
 }
@@ -187,14 +193,14 @@ async function everyProject(ctx) {
   const results = [];
   const { scope } = ctx;
   const fresh = new Set();
-  const start = (key, lctx, take) => {
+  const start = (key, lctx, take, work = tick) => {
     if (take) {
       scope.taken += 1;
       fresh.add(key);
     }
     running.set(
       key,
-      tick(lctx).then(
+      work(lctx).then(
         (r) => ({ key, r }),
         (e) => ({ key, r: e instanceof Stopped ? { status: "stopped-by-signal" } : { status: "error", note: e.message.split("\n")[0] } }),
       ),

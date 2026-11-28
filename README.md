@@ -468,6 +468,7 @@ This table is generated from the `meta` block of each command.
 | `lk run [--once] [--until-empty] [--lane <name>] [--project <name>]... [--plan <id>]... [--tasks <n>] [--for <duration>] [--until <time>]` | The worker of this machine: for every project registered here it fills the free lanes by priority and takes each task through implement, review, gate and publish for review; --lane or a lane's folder narrows it to one lane, --project and --plan to some projects or plans, --tasks, --for and --until bound the run |
 | `lk pause [--machine <name>] [--until <ISO time>] [--reason <text>]` | Pause the runner of a machine (default: this one) until resumed or the given time |
 | `lk resume [--machine <name>]` | Resume the runner of a machine (default: this one) |
+| `lk bundle [--plan <key>] [--dry-run]` | Inside a free dev lane: merge every ready task in review into the work branch as one gated bundle commit |
 | `lk accept <id> [--force]` | Inside a dev lane: land the work the runner published for review |
 | `lk reject <id> --note <text>` | Send a task in review back to open with a note |
 
@@ -480,6 +481,7 @@ Notes on a few commands:
 - `lk done <id>` moves a claimed task to `review`. With `--landed` it moves to `landed` and records the commit range. Inside a lane, when the lane has no commit past `origin/<landBranch>` and `origin/review/<id>` does not exist, there is nothing to merge: a task that declares no `paths` lands at once, with a run record that says so (read-only reviews, dry runs, notes); a task that declares `paths` is refused with a hint, and `--nothing-to-merge` lands it anyway. `--commits`, or running outside a lane, skips the check.
 - `lk land --to <branch>` pushes to another branch. `lk land --no-item` lands without a task.
 - `lk reconcile` is for work that was merged outside lanekit, for example by hand on the git host. It fetches, then compares every task in `review` with `origin/<landBranch>`, `origin/<integrationBranch>` and each `--into <branch>`, and prints a table: `merged` (the review branch, or the commit recorded by `lk done` when the branch is gone, is in the target), `partly merged` (the branch moved on after a merge), `candidate` (only a commit subject or a renamed branch names the task) and `no evidence`. It writes nothing until you pass `--apply`, which marks the `merged` tasks landed in one store commit, with the time of the merge as `landed_at`. A candidate lands only when you name it: `--apply --accept DEMO-0007,DEMO-0009`. A partly merged task is never landed. It deletes no branch, and a second run prints `nothing to reconcile`.
+- `lk bundle` lands review work in bulk. It takes each task in `review` that has a pushed branch, no red result and a passing precheck for that tip, merges them into a scratch copy of the work branch (with the base branch merged in first), runs the gate once, and pushes one `bundle: <ids>` merge commit, so a bundle can be reverted alone. A task whose merge conflicts, or that changes a serial path the work branch also changed, goes back to `open` as `lk reject` does. On a red gate the bundle is split in order until the red task is found and sent back; after `bundle.maxGates` gate runs the rest stays in review. `lk bundle --dry-run` shows what it would take and why the other tasks wait.
 - `lk up` first stops another active project on this machine, unless that project has a task claimed from this machine.
 
 ## Item format
@@ -732,6 +734,7 @@ This file sits in the project repo. lanekit finds it by walking up from the work
 | `precheck` | Cheap commands that `lk precheck` runs in a lane, with the same placeholders as `gate`. The runner runs them before it publishes for review. |
 | `sets` | Named lighter check sets, `{ "<name>": { "gate": [...], "precheck": [...] } }`. A machine profile picks one with `set`. See "Machine profiles". |
 | `serialPaths` | Paths where two branches cannot both add a file, such as a migration chain whose snapshots link to the one before. A task whose paths overlap one is not eligible while another task on that path is claimed or in review, and a stacked claim does not skip this. `lk plan check` reports two tasks on one serial path with no dependency between them as an error. |
+| `bundle` | `{ "min": 3, "maxGates": 4 }`. With this block the worker runs `lk bundle` by itself on a machine with the full check set, when `min` tasks are ready or when nothing else is left to do. `maxGates` is the most gate runs one bundle spends on splitting a red bundle. Without the block only you run `lk bundle`. |
 | `services.up`, `services.down` | Commands for `lk up` and `lk down`. |
 | `run` | Settings of the unattended runner. See below. |
 | `agent` | Optional. `tiers`, `efforts`, `models` and `rules` for agents. See Agents. |
@@ -780,6 +783,7 @@ lk config get --machine server
 | `minFreeMemMb` | The memory floor of the runner. Replaces `runner.minFreeMemMb`. |
 | `env` | Environment variables for every command that `lk` runs on this machine. |
 | `set` | `full` (the default) or the name of a set under `sets` in the project settings. |
+| `bundle.after` | Commands that run on this machine after each bundle, for example a pull in a try-out checkout. |
 
 A set gives a lighter `gate`, a lighter `precheck` or both, for a machine that cannot run the full ones. A machine on a lighter set does not land: `lk land` refuses there, and its work goes to review with `lk done`, to be gated in full on a machine that runs the `full` set. With a profile, the machine file needs only the machine's name, its lanes and its projects. Claiming a task by id with `lk claim` or `lk start` is not narrowed by `tiers` and `roles`, but a task whose `needs` the machine does not provide is refused there too; `lk plan check` warns about a need that no profile of the store provides.
 

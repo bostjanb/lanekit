@@ -8,7 +8,7 @@ import { agentOf } from "./tiers.mjs";
 
 export const PROFILE_DIR = "config/machines";
 export const FULL_SET = "full";
-const KEYS = ["tiers", "roles", "provides", "lanes", "heavy", "heavySlots", "minFreeMemMb", "env", "set"];
+const KEYS = ["tiers", "roles", "provides", "lanes", "heavy", "heavySlots", "minFreeMemMb", "env", "set", "bundle"];
 
 export const profilePath = (machine) => `${PROFILE_DIR}/${machine}.json`;
 
@@ -33,6 +33,8 @@ export function parseProfile(file, json, project) {
   for (const [k, v] of Object.entries(env)) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || typeof v !== "string") throw new UsageError(`${file}: "env.${k}" must be a variable name with a string value`);
   }
+  const bundle = plainObject(file, "bundle", p.bundle);
+  onlyKeys(file, "bundle", bundle, ["after"]);
   const set = p.set ?? FULL_SET;
   if (set !== FULL_SET && !Object.hasOwn(project.sets ?? {}, set)) {
     throw new UsageError(`${file}: "set" is ${JSON.stringify(set)}, which is not ${FULL_SET} or one of the project's sets (${Object.keys(project.sets ?? {}).join(", ") || "none"})`);
@@ -47,6 +49,7 @@ export function parseProfile(file, json, project) {
     minFreeMemMb: number(file, "minFreeMemMb", p.minFreeMemMb, null),
     env,
     set,
+    bundle: { after: stringList(file, "bundle.after", bundle.after) },
   };
 }
 

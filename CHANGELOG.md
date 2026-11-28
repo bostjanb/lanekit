@@ -8,6 +8,14 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- `lk bundle [--plan <key>] [--dry-run]` lands the ready tasks in review as one gated
+  bundle: the base branch merged in first, each task merged `--no-ff` by plan and phase in
+  dependency order, one gate run, one `bundle: <ids>` commit on the work branch. A task
+  whose merge conflicts, or whose branch changes a serial path that the work branch also
+  changed, goes back to `open` as `lk reject` does; a red bundle is split in order up to
+  `bundle.maxGates` gate runs. `bundle.after` in a machine profile runs after a bundle.
+  With a `bundle` block in the project settings the worker bundles by itself when
+  `bundle.min` tasks are ready or nothing else is left. See SPEC 7.3.
 - Plans take `after: [<plan> | <plan>:<phase> | <id>]`, the owner's sequencing. A task of the
   plan is not eligible until every entry is over; `depends_on` is unchanged.
   `lk plan after <key> add|rm <ref>` edits the list, `lk plan after <key>` and

@@ -26,7 +26,8 @@ import { resolveModel } from "./tiers.mjs";
 import { shortOf } from "./resources.mjs";
 import { expandCommand } from "./shell.mjs";
 import { heavyOf, hold } from "./heavy.mjs";
-import { profileRefusal } from "./profile.mjs";
+import { FULL_SET, profileRefusal } from "./profile.mjs";
+import { survey } from "./bundle.mjs";
 import { waitingLine } from "./lock.mjs";
 import { recordPrecheck } from "./commands/precheck.mjs";
 import { tailOf } from "./precheck.mjs";
@@ -687,6 +688,55 @@ async function locked(t) {
     const out = await phase(t, journal);
     if (out === "done") return { status: "finished", id: journal.id, ...(journal.ended === "needs-input" ? { note: "needs input" } : {}) };
     if (out === "stop") return { status: "stopped", id: journal.id, note: journal.lastError ?? "limit" };
+  }
+}
+
+const bundled = new Map();
+
+// The lane the worker bundles in now, or null (SPEC 7.3): the first of the free dev lanes
+// `lanes`, on a full-gate machine of a project with a bundle block, when bundle.min tasks
+// are ready, or when some are and nothing else is left (`quiet`). The worker does not bundle
+// twice over the same branches and ready tasks: what one bundle left, the next would leave.
+export function bundleLane(ctx, state, lanes, quiet) {
+  const { project } = ctx;
+  if (!project.bundle || !lanes.length || (project.checkSet ?? FULL_SET) !== FULL_SET) return null;
+  const cwd = lanes[0].path;
+  if (gitTry(["fetch", "--quiet", "--prune", "origin"], { cwd }).code !== 0) return null;
+  let found;
+  try {
+    found = survey({ ...ctx, state }, cwd);
+  } catch (e) {
+    if (e instanceof Refused) return null;
+    throw e;
+  }
+  if (!found.ready.length || (found.ready.length < project.bundle.min && !quiet)) return null;
+  const base = gitTry(["rev-parse", "--verify", "-q", `refs/remotes/origin/${project.integrationBranch}`], { cwd }).stdout.trim();
+  const mark = [found.start, base, ...found.ready.map((r) => `${r.stem}@${found.tips.get(r.stem)}`)].join(" ");
+  if (bundled.get(project.project) === mark) return null;
+  bundled.set(project.project, mark);
+  return lanes[0];
+}
+
+// One lk bundle in the lane, as a process of its own, so a gate does not hold the worker.
+export async function bundleTick(ctx) {
+  const { project, home, lane } = ctx;
+  const files = runFiles(home, project.project, lane.name);
+  fs.mkdirSync(files.dir, { recursive: true });
+  let release;
+  try {
+    release = takeLock(home, `run-${project.project}-${lane.name}.lock`, "runner");
+  } catch (e) {
+    if (e instanceof Refused) return { status: "locked", note: e.message };
+    throw e;
+  }
+  try {
+    const r = await exec([process.execPath, process.argv[1], "bundle"], { cwd: lane.path, env: { ...process.env, ...ctx.env } });
+    appendLog(files.log, `${new Date().toISOString()} lk bundle -> ${r.code}\n${r.stdout}${r.stderr}`);
+    if (r.code !== 0) return { status: "error", note: `lk bundle: ${r.stderr.trim().split("\n")[0] || `exit ${r.code}`}` };
+    const landed = /^bundle [0-9a-f]{7} on .*$/m.exec(r.stdout);
+    return landed ? { status: "finished", note: landed[0] } : { status: "idle", note: /^nothing bundled.*$/m.exec(r.stdout)?.[0] };
+  } finally {
+    release();
   }
 }
 

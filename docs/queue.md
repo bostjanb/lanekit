@@ -75,6 +75,12 @@ On the dev machine the worker can work off a few queued tasks and stop:
 
 `--until-empty` ends the run too. `lk run --plan launch --tasks 3` is the usual form.
 
+## Bundles
+
+With a `bundle` block in the project settings, a worker on a machine with the full check
+set also lands review work: when `bundle.min` tasks are ready, or when some are and nothing
+else is left, it runs `lk bundle` in a free dev lane. See SPEC 7.3.
+
 ## One lane
 
 `lk run --lane <name>`, or `lk run` inside a lane's folder, works that lane only. In this
