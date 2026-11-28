@@ -588,6 +588,8 @@ A parser test with a trailing comma passes.
 
 The commands work inside the project repo. They change the working tree and never commit: the gap file belongs to the change you are making. `lk gap new` is the exception that talks to the store, because it must hand out an id that no other lane or machine gets:
 
+The dashboard, the reports, the portfolio and `lk gap list` read the register from `origin/<landBranch>` (as last fetched), not from the working tree, so every lane shows the same gaps; without a `landBranch` they read the working tree. `lk check` refuses a task whose `paths` cover the whole gaps directory (`docs/gaps/`, `docs/` or `.`): name the gap files the task changes instead.
+
 ```
 $ lk gap new --sev deferred --surface src/parser/ --title "The parser skips rows that have a trailing comma." --safe "Read files without trailing commas." --closed-by "A parser test with a trailing comma passes."
 docs/gaps/GAP-0001.md

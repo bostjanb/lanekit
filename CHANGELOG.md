@@ -22,8 +22,14 @@ and command behaviour may change between minor versions.
   dashboard (Now) show the last log line, and `lk check` warns about a summary over 300
   characters. See SPEC 5.
 
+- `lk check` reports an open task whose path covers the whole gaps directory, and a write
+  refuses such a path on a new task or when its `paths` change. See SPEC 2.5.
+
 ### Changed
 
+- The dashboard, the reports, the portfolio and `lk gap list` read the gap register from
+  `origin/<landBranch>` (`git ls-tree` and `git cat-file`, no checkout) when the project
+  names a land branch and the checkout has it. See SPEC 12.5.
 - Lane rows come from the claims in the store. Only the runner writes `activity/<machine>/<lane>.json`,
   now a heartbeat: at most every `runner.heartbeatSec` (default 600, at most 600) or when the phase
   changes. `lk start`, `claim`, `next --take`, `precheck`, `land`, `accept`, `done` and `park` no

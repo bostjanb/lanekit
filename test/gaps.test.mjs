@@ -417,6 +417,7 @@ test("the dashboard trend counts gap files added to the register in the last 14 
   commit("new gaps", now);
   lkOk(env, ["gap", "close", "GAP-0001", "--note", "Done."]);
   commit("close one", now);
+  git(env.proj, "push", "-q", "origin", "main");
   const json = gapJson(env, []).gaps;
   assert.deepEqual(json.trend, { days: 14, opened: 2, closed: 1 });
   assert.match(lkOk(env, []), /\nlast 14 days: 2 opened, 1 closed\n/);
@@ -620,4 +621,82 @@ test("configuration of the optional gap rules is validated", () => {
     assert.equal(r.status, 1, JSON.stringify(extra));
     assert.match(r.stderr, pattern, JSON.stringify(extra));
   }
+});
+
+function landedRegister() {
+  const env = gapsEnv({}, true);
+  projectRepo(env);
+  put(env, "docs/gaps/GAP-0001.md", build({ sev: "blocking" }));
+  put(env, "docs/gaps/GAP-0002.md", build({ id: "GAP-0002", sev: "deferred" }));
+  put(env, "docs/gaps/closed/GAP-0003.md", build({ id: "GAP-0003", closed: today() }, `${DEFAULT_SECTIONS}\n## What proved it\n\nA test.\n`));
+  git(env.proj, "add", "-A");
+  git(env.proj, "commit", "-q", "-m", "gaps");
+  git(env.proj, "push", "-q", "origin", "main");
+  return env;
+}
+
+test("the dashboard, reports and gap list read the register from origin/<landBranch>, not the working tree", () => {
+  const env = landedRegister();
+  put(env, "docs/gaps/GAP-0004.md", build({ id: "GAP-0004", sev: "blocking" }));
+  fs.rmSync(path.join(env.proj, "docs/gaps/GAP-0002.md"));
+  const dash = gapJson(env, []).gaps;
+  assert.equal(dash.open, 2, "the unpushed gap is not counted, the unpushed deletion is not seen");
+  assert.deepEqual(dash.blocking.map((b) => b.id), ["GAP-0001"]);
+  assert.deepEqual(gapJson(env, ["gap", "list"]).map((g) => g.id), ["GAP-0001", "GAP-0002"]);
+  assert.deepEqual(gapJson(env, ["gap", "list", "--all"]).map((g) => [g.id, g.status, g.path]), [["GAP-0001", "open", "docs/gaps/GAP-0001.md"], ["GAP-0002", "open", "docs/gaps/GAP-0002.md"], ["GAP-0003", "closed", "docs/gaps/closed/GAP-0003.md"]]);
+  const report = lkOk(env, ["report", "--audience", "team"]);
+  assert.match(report, /GAP-0001/);
+  assert.doesNotMatch(report, /GAP-0004/);
+  const md = lkOk(env, ["gap", "list"]);
+  assert.match(md, /GAP-0001 {2}blocking {2}The parser skips rows\./);
+  assert.doesNotMatch(md, /GAP-0004/);
+});
+
+test("a gap file read from the tree is parsed like one from disk, and a bad one is unreadable, not fatal", () => {
+  const env = landedRegister();
+  put(env, "docs/gaps/GAP-0005.md", "---\nid: GAP-0005\nsev: [broken\n---\n");
+  git(env.proj, "add", "-A");
+  git(env.proj, "commit", "-q", "-m", "bad gap");
+  git(env.proj, "push", "-q", "origin", "main");
+  const dash = gapJson(env, []).gaps;
+  assert.equal(dash.open, 2);
+  assert.equal(dash.unreadable, 1);
+});
+
+test("without origin/<landBranch> the working tree is read, as before", () => {
+  const env = gapsEnv({}, true);
+  projectRepo(env, { landBranch: "nowhere" });
+  put(env, "docs/gaps/GAP-0001.md", build());
+  assert.equal(gapJson(env, []).gaps.open, 1);
+});
+
+test("lk check refuses an open task whose path covers the whole gaps directory; landed and narrower paths are fine", () => {
+  const env = gapsEnv({}, true);
+  const ok = lkOk(env, ["new", "task", "--title", "narrow", "--paths", "docs/gaps/GAP-0001.md,src/"]);
+  for (const bad of ["docs/gaps", "docs/gaps/", "docs", "./docs"]) {
+    const r = lk(env, ["new", "task", "--title", `covers ${bad}`, "--paths", bad]);
+    assert.equal(r.status, 1, bad);
+    assert.match(r.stderr, /covers the whole gaps directory docs\/gaps/);
+  }
+  assert.match(lkOk(env, ["check"]), /^ok$/m);
+  const landed = lkOk(env, ["new", "task", "--title", "old work", "--paths", "src/"]);
+  lkOk(env, ["claim", landed]);
+  lkOk(env, ["done", landed, "--landed"]);
+  lkOk(env, ["set", landed, "paths=docs"]);
+  assert.match(lkOk(env, ["check"]), /^ok$/m);
+  assert.ok(ok);
+});
+
+test("a task that already covers the gaps directory can still be claimed and finished; changing its paths to one is refused", () => {
+  const env = gapsEnv({}, true);
+  const id = lkOk(env, ["new", "task", "--title", "legacy", "--paths", "src/"]);
+  const file = path.join(storeDir(env), "items", `${id}.md`);
+  fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace(/^paths: .*$/m, "paths: [docs/gaps/]"));
+  assert.match(lk(env, ["check"]).stdout, /covers the whole gaps directory/);
+  assert.equal(lk(env, ["check"]).status, 1);
+  lkOk(env, ["claim", id]);
+  assert.equal(lk(env, ["set", id, "paths=docs"]).status, 1, "a new path of that kind is refused");
+  lkOk(env, ["set", id, "paths=src/,docs/gaps/GAP-0001.md"]);
+  lkOk(env, ["done", id, "--landed"]);
+  assert.match(lkOk(env, ["check"]), /^ok$/m);
 });

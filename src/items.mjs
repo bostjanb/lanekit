@@ -237,9 +237,12 @@ export function pathsOverlap(as, bs) {
   return asList(as).some((a) => asList(bs).some((b) => overlaps(a, b)));
 }
 
+// Marks the defect of a task path that covers the whole gaps directory (SPEC 2.2).
+const COVERS_GAPS = "covers-gaps";
+
 export function findDefects(state) {
   const defects = [];
-  const add = (files, msg) => defects.push({ files, msg });
+  const add = (files, msg, kind) => defects.push({ files, msg, kind });
   for (const p of state.problems) add([p.file], `malformed: ${p.msg}`);
   const prefix = state.config.idPrefix;
   const seen = new Map();
@@ -316,6 +319,13 @@ export function findDefects(state) {
       }
     }
     if (kind === "task" && fm.state === "claimed" && !fm.claimed_by) at("claimed task has no claimed_by");
+    if (kind === "task" && state.config.gaps && !["landed", "dropped"].includes(fm.state)) {
+      const gapsDirectory = state.config.gaps.dir.replace(/^\.\//, "").replace(/\/+$/, "");
+      for (const p of asList(fm.paths)) {
+        const q = p.replace(/^\.\//, "").replace(/\/+$/, "");
+        if (q === "" || q === "." || gapsDirectory === q || gapsDirectory.startsWith(`${q}/`)) add([file], `${file}: path ${p} covers the whole gaps directory ${gapsDirectory}: name the gap files the task changes`, COVERS_GAPS);
+      }
+    }
   }
   for (const [id, files] of seen) {
     if (files.length > 1) add(files, `duplicate id ${id}: ${files.join(", ")}`);
@@ -386,7 +396,13 @@ function findCycles(state) {
 
 export function ensureValid(state, records) {
   const touched = new Set(records.map((r) => r.file));
-  const bad = findDefects(withRecords(state, records)).filter((d) => d.files.some((f) => touched.has(f)));
+  // A task that already had such a path keeps working until its paths change: lk check reports it.
+  const samePaths = (file) => {
+    const before = state.records.find((r) => r.file === file);
+    const after = records.find((r) => r.file === file);
+    return before !== undefined && JSON.stringify(asList(before.fm.paths)) === JSON.stringify(asList(after.fm.paths));
+  };
+  const bad = findDefects(withRecords(state, records)).filter((d) => d.files.some((f) => touched.has(f)) && !(d.kind === COVERS_GAPS && samePaths(d.files[0])));
   if (bad.length) throw new UsageError(bad.map((d) => d.msg).join("\n"));
 }
 

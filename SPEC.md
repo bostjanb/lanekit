@@ -222,7 +222,7 @@ unknown id; a dependency cycle (it prints the cycle); a non-resolved item depend
 `dropped` one; two `claimed`/`review` tasks with overlapping paths (a stacked item's own
 base excepted); a counter lower than the highest allocated number of its prefix; a `claimed`
 task without `claimed_by`; an `estimate` that is not a positive number; an `internal` that
-is not `true` or `false`; a bad timestamp; a `tier` or `effort` outside the configured lists; a `role` that is not one word; a defect of `options`, `recommended` or `answer_option` (2.6).
+is not `true` or `false`; a bad timestamp; a `tier` or `effort` outside the configured lists; a `role` that is not one word; a defect of `options`, `recommended` or `answer_option` (2.6); and, when `gaps` is configured, a task that is not `landed` or `dropped` with a path that covers the whole gaps directory (the directory itself or a parent of it, `.` included): `DEMO-0004: path docs/ covers the whole gaps directory docs/gaps: name the gap files the task changes`. A write refuses such a path only for a task that is new or whose `paths` change, so a task that already has one can still be claimed and finished, while `lk check` keeps reporting it.
 
 It also prints warnings, which do not change the exit code: a task with the legacy stamp `[<role> @ <effort>]` and no `role` or `effort` (`DEMO-0001 has the legacy stamp "[assay @ high]": set role=assay effort=high`); claims older than 24 hours and
 reviews older than 48 hours (both by `claimed_at`); tasks whose dependencies are all
@@ -1297,13 +1297,21 @@ JSON: `{ ok, open, closed, errors, warnings }`, each entry `{ level, file, line,
 - **Dashboard, report, portfolio, check, done/land/accept:** see 9.4, 9.5, 10.2, 2.5 and 7.
   The numbers use the open gap files only; a file that does not parse is counted as
   `unreadable` and skipped.
+- **Where the register is read.** The dashboard, the reports, the portfolio and `lk gap list`
+  read the register from `origin/<landBranch>` as last fetched, with `git ls-tree` and one
+  `git cat-file --batch`, never from the working tree: a lane that is behind, on another
+  branch or half way through an edit shows the same gaps as every other. Without a
+  `landBranch`, or when the checkout has no `origin/<landBranch>`, the working tree is read.
+  `lk gap show`, `verify`, `close`, `new` and `check`, `lk brief` and the runner's idle work
+  keep reading and editing the working tree.
 - **Trend.** Opened and closed counts for the last 14 days come from
   `git log --since=<14 days ago> --diff-filter=A --name-only --no-renames --relative -- <dir>`
   run in the project directory: a gap file added directly under `dir` is opened, one added
   under `dir/closed` is closed (a moved file is an addition there). Each file counts once.
   There is no stored state. If the directory is not in a git repository, the repository is
   shallow or `git log` fails, the trend is `null` and nothing is printed. Uncommitted gap
-  files are not counted.
+  files are not counted. When the register is read from `origin/<landBranch>` the log is of
+  that ref, so unpushed commits are not counted either.
 
 ## 13. Agents
 

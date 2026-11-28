@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { GAP_LIMIT_KEYS, GAP_SECTIONS } from "./config.mjs";
@@ -105,25 +106,82 @@ export function gapsDir(config) {
   return path.resolve(config.root, config.gaps.dir);
 }
 
-export function readRegister(config, { closed = true } = {}) {
+// The ref the dashboard, the reports and `lk gap list` read the register from: origin/<landBranch>
+// as last fetched, when the project names a land branch and the checkout has that ref. Null
+// means the working tree is read.
+export function registerRef(config) {
+  if (!config.landBranch) return null;
+  const ref = `refs/remotes/origin/${config.landBranch}`;
+  return gitTry(["rev-parse", "--verify", "-q", `${ref}^{commit}`], { cwd: config.root }).code === 0 ? ref : null;
+}
+
+const posixDir = (config) => path.posix.normalize(config.gaps.dir.split(path.sep).join("/")).replace(/^\.\/|\/+$/g, "");
+
+// The files of the register as { name, rel, load }, from the working tree or, with `ref`, from
+// the tree of that ref (git ls-tree and one git cat-file --batch; nothing is checked out).
+function registerEntries(config, ref, closed) {
+  const parts = closed ? [["", "open"], ["closed", "closed"]] : [["", "open"]];
+  const out = [];
+  if (ref === null) {
+    for (const [sub, status] of parts) {
+      const dir = path.join(gapsDir(config), sub);
+      let names = [];
+      try {
+        names = fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isFile()).map((d) => d.name).sort();
+      } catch {}
+      for (const name of names) {
+        const file = path.join(dir, name);
+        out.push({ name, status, rel: path.relative(config.root, file).split(path.sep).join("/"), load: () => loadGap(config, file, status) });
+      }
+    }
+    return out;
+  }
+  const blobs = [];
+  for (const [sub, status] of parts) {
+    const dir = `${posixDir(config)}${sub ? `/${sub}` : ""}`;
+    const r = gitTry(["ls-tree", "-z", ref, `${dir}/`], { cwd: config.root });
+    if (r.code !== 0) continue;
+    for (const line of r.stdout.split("\0").filter(Boolean)) {
+      const m = /^\d+ blob ([0-9a-f]+)\t(.*)$/s.exec(line);
+      if (m) blobs.push({ sha: m[1], rel: m[2], name: path.posix.basename(m[2]), status });
+    }
+  }
+  const texts = catBlobs(config.root, [...new Set(blobs.map((b) => b.sha))]);
+  for (const b of blobs.sort((x, y) => x.status.localeCompare(y.status) || x.name.localeCompare(y.name))) {
+    out.push({ name: b.name, status: b.status, rel: b.rel, load: () => gapFrom(config, texts.get(b.sha) ?? "", b.rel, b.name.slice(0, -3), b.status) });
+  }
+  return out;
+}
+
+// sha -> text of each blob, read with one git process.
+function catBlobs(cwd, shas) {
+  const texts = new Map();
+  if (!shas.length) return texts;
+  const buf = execFileSync("git", ["cat-file", "--batch"], { cwd, input: `${shas.join("\n")}\n`, maxBuffer: 1 << 30 });
+  let at = 0;
+  while (at < buf.length) {
+    const eol = buf.indexOf(10, at);
+    if (eol < 0) break;
+    const [sha, type, size] = buf.toString("utf8", at, eol).split(" ");
+    if (type === "missing") {
+      at = eol + 1;
+      continue;
+    }
+    const start = eol + 1;
+    texts.set(sha, buf.toString("utf8", start, start + Number(size)));
+    at = start + Number(size) + 1;
+  }
+  return texts;
+}
+
+export function readRegister(config, { closed = true, ref = null } = {}) {
   const pattern = gapIdPattern(config.gaps.prefix);
   const gaps = [];
   const stray = [];
-  const parts = closed ? [["", "open"], ["closed", "closed"]] : [["", "open"]];
-  for (const [sub, status] of parts) {
-    const dir = path.join(gapsDir(config), sub);
-    let names = [];
-    try {
-      names = fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isFile()).map((d) => d.name).sort();
-    } catch {}
-    for (const name of names) {
-      const file = path.join(dir, name);
-      const md = name.endsWith(".md");
-      if (md && pattern.test(name.slice(0, -3))) gaps.push(loadGap(config, file, status));
-      else if (config.gaps.strictFiles ? !config.gaps.allow.includes(name) : md && name.toLowerCase() !== "readme.md") {
-        stray.push(path.relative(config.root, file).split(path.sep).join("/"));
-      }
-    }
+  for (const e of registerEntries(config, ref, closed)) {
+    const md = e.name.endsWith(".md");
+    if (md && pattern.test(e.name.slice(0, -3))) gaps.push(e.load());
+    else if (config.gaps.strictFiles ? !config.gaps.allow.includes(e.name) : md && e.name.toLowerCase() !== "readme.md") stray.push(e.rel);
   }
   return { gaps, stray };
 }
@@ -284,12 +342,12 @@ export function checkRegister(config, now = new Date()) {
   };
 }
 
-export function trend(config, now = new Date()) {
+export function trend(config, now = new Date(), ref = null) {
   const cwd = config.root;
   if (gitTry(["rev-parse", "--is-shallow-repository"], { cwd }).stdout.trim() !== "false") return null;
-  const dir = path.posix.normalize(config.gaps.dir.split(path.sep).join("/")).replace(/^\.\/|\/+$/g, "");
+  const dir = posixDir(config);
   const since = new Date(now.getTime() - TREND_DAYS * DAY).toISOString();
-  const r = gitTry(["log", `--since=${since}`, "--diff-filter=A", "--name-only", "--no-renames", "--format=", "--relative", "--", dir], { cwd });
+  const r = gitTry(["log", ...(ref === null ? [] : [ref]), `--since=${since}`, "--diff-filter=A", "--name-only", "--no-renames", "--format=", "--relative", "--", dir], { cwd });
   if (r.code !== 0) return null;
   const pattern = gapIdPattern(config.gaps.prefix);
   const opened = new Set();
@@ -306,7 +364,8 @@ export function trend(config, now = new Date()) {
 }
 
 export function gapSummary(config, now = new Date()) {
-  const { gaps } = readRegister(config, { closed: false });
+  const ref = registerRef(config);
+  const { gaps } = readRegister(config, { closed: false, ref });
   const readable = gaps.filter((g) => !g.unreadable);
   const bySeverity = Object.fromEntries(config.gaps.severities.map((s) => [s, 0]));
   for (const g of readable) bySeverity[g.sev] = (bySeverity[g.sev] ?? 0) + 1;
@@ -316,12 +375,12 @@ export function gapSummary(config, now = new Date()) {
     blocking: sortGaps(config, readable.filter((g) => config.gaps.blocking.includes(g.sev))).map((g) => ({ id: g.id, sentence: g.sentence, surface: g.surface })),
     notReverified: readable.filter((g) => isStale(config, g, now)).length,
     unreadable: gaps.length - readable.length,
-    trend: trend(config, now),
+    trend: trend(config, now, ref),
   };
 }
 
 export function blockingCount(config) {
-  const { gaps } = readRegister(config, { closed: false });
+  const { gaps } = readRegister(config, { closed: false, ref: registerRef(config) });
   return gaps.filter((g) => config.gaps.blocking.includes(g.sev)).length;
 }
 
