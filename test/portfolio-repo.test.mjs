@@ -173,6 +173,20 @@ test("a pause in the portfolio stops one host for both its projects, and a host'
   w.portfolio((json) => assert.deepEqual(json.hosts.m1.paused, { until: "2999-01-01T00:00:00.000Z", reason: "paused" }));
 });
 
+test("a project paused on one host is left by that host's worker only, and resuming it brings the host back", () => {
+  const w = twoHosts();
+  ready(w);
+  const [a, b] = [w.task("one", "first"), w.task("two", "second")];
+  assert.equal(w.ok("m2", w.root, ["host", "pause", "m1", "--project", "one", "--reason", "build broken"]), "m1 paused in one until resumed");
+  w.scenario([done, done, done]);
+  assert.deepEqual(w.worker("m1"), [`two:a tick: finished ${b}`, "stopped: one: one is paused on m1: build broken"]);
+  assert.equal(w.state("one", a), "open");
+  assert.deepEqual(w.worker("m2"), [`one:a tick: finished ${a}`, "stopped: nothing is left"]);
+  const c = w.task("one", "third");
+  assert.equal(w.ok("m2", w.root, ["host", "resume", "m1", "--project", "one"]), "m1 resumed in one");
+  assert.deepEqual(w.worker("m1"), [`one:a tick: finished ${c}`, "stopped: nothing is left"]);
+});
+
 test("lk machine sync refuses a host the portfolio does not name, and needs the portfolio once", () => {
   const w = twoHosts();
   fs.writeFileSync(w.at("m3.json"), "{}");

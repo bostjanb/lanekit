@@ -527,7 +527,7 @@ is always released on exit, including on failure.
 | `lk block <id> --question <text> [--who <name>] [--option <key>=<text>]... [--default <key>]` | `claimed` to `needs-input`, sets `waits_on` (default `user`), appends the question to the body, sets `options` and `recommended` (2.6) |
 | `lk ask --title ... --who <name> [--blocks a,b] [--body ...] [--option <key>=<text>]... [--default <key>]` | Creates a question with `waits_on`, `options` and `recommended`, and adds it to `depends_on` of each `--blocks` item, in one commit |
 | `lk answer <id> <key or text> [--note <text>]` | Question to `answered` with the answer appended and `waits_on` cleared; or a `needs-input` task to `open` with the answer appended and `waits_on` cleared. A bare option key selects that option (2.6). `--note` adds `Note: <text>` under the answer in the same `## Answer` section. JSON: `{ id, state, option, answer }` |
-| `lk ui [--tab overview\|plans\|inbox\|lanes] [--who <name>]` | The console; see 9.8. Without a terminal on stdin and stdout, or with `--json`, it prints one tab and exits 0: the inbox (JSON: the entries) unless `--tab` names another |
+| `lk ui [--tab overview\|plans\|inbox\|lanes\|hosts] [--who <name>]` | The console; see 9.8. Without a terminal on stdin and stdout, or with `--json`, it prints one tab and exits 0: the inbox (JSON: the entries) unless `--tab` names another |
 | `lk set <id> <key>=<value>...` | Edits frontmatter keys, validated like `check`. An empty value removes the key. List keys take `a,b` or `[a, b]`. `id` and `kind` cannot be changed |
 | `lk check` | See 2.5 |
 | `lk plan check\|apply\|show\|export` | See 11 |
@@ -537,6 +537,7 @@ is always released on exit, including on failure.
 | `lk status-page [--out <path>]` | See 9.7 |
 | `lk portfolio [--group <g>]` | See 10.2 |
 | `lk machine sync [--portfolio <remote>] [--branch <branch>] [--root <dir>] [--name <machine>]` | See 10.6 |
+| `lk host list\|pause\|resume\|assign\|unassign\|lanes ...`, `lk project priority <project> <n\|none> [--host <host>]` | See 10.8 |
 | `lk init ...` | See 10.3 |
 | `lk demo [<dir>] [--remove]` | See 10.5 |
 | `lk lane add\|create\|list\|free\|remove` | See 6.1 |
@@ -1405,7 +1406,8 @@ their machine files name different `user`s.
 
 ### 9.8 Console
 
-`lk ui` in a terminal is a console with four tabs. It draws on the alternate screen and
+`lk ui` in a terminal is a console with four tabs, and a fifth, Hosts, on a machine whose
+machine file names a portfolio (10.6, 10.8). It draws on the alternate screen and
 uses no library.
 
 | Tab | Rows | A row that can be marked |
@@ -1414,6 +1416,7 @@ uses no library.
 | Plans | every plan in the dashboard's order: key, state, bar, percent, landed and total weight, tasks in flight, title; done and dropped plans dimmed | each plan |
 | Inbox | the open questions and `needs-input` tasks whose `waits_on` is `--who` (default the machine's `user`), oldest `created` first, each with its summary and options, the `recommended` option first and marked | each item |
 | Lanes | the lanes of the project on this machine: name, kind, `holds <id>`, `free` or why not (6.1; `idle` for a lane that is not a dev lane), path, title of the held task; then the hosts of 9.6 | each lane |
+| Hosts | with a portfolio: each host of the portfolio and under it its projects (10.8) | each host and each of its projects |
 
 The first line names the tabs, the current one in brackets, and the number of inbox items.
 The last line lists the keys of the current tab; the line above it holds one message.
@@ -1432,6 +1435,7 @@ The last line lists the keys of the current tab; the line above it holds one mes
 | `a` (Plans, plan detail) | the prompt takes `add <ref>` or `rm <ref>`: `lk plan after <key> add\|rm <ref>` |
 | `n` (Plans) | the prompt takes a title: `lk plan new --draft <title>` |
 | `p`, `t` (item detail) | the prompt takes the item's priority, a whole number, or its tier; an empty value removes the key. The same write as `lk set <id> priority=<n>` and `lk set <id> tier=<t>` |
+| `p`, `c`, `u`, `d`, `n`, `a`, `x` (Hosts, host or project detail) | see 10.8 |
 | `r` | sync now |
 | `?` | every key |
 | `q`, `ctrl+c` | quit; `q` closes a detail or the key list first |
@@ -1573,6 +1577,7 @@ change is one pushed commit, retried three times on a race.
 | `hosts.<name>.projects.<p>.lanes` | positive integer, default 1: the lanes `lk machine sync` keeps for the project, and the most tasks the host's worker holds claimed in it at once |
 | `hosts.<name>.projects.<p>.kind` | `dev` (default) or `server`: the kind of a lane that is created |
 | `hosts.<name>.projects.<p>.priority` | the host's own priority for the project; replaces the portfolio's on that host |
+| `hosts.<name>.projects.<p>.paused` | `{ until: <ISO> or null, reason }`: the host leaves that project alone while it is in force; the host's other projects are not touched; absent when not paused |
 | `hosts.<name>.paused` | `{ until: <ISO> or null, reason }`; absent when not paused (8.7) |
 
 An unknown key, a host project that `projects` does not list and a value of the wrong type
@@ -1582,8 +1587,9 @@ are usage errors, also when a change is written.
 and the project's store has a profile for the host (1.4). On a machine with a portfolio the
 worker (`lk run`) fetches the portfolio at every check and, with no `lk machine sync` in
 between: rests while the host is paused; leaves a project with the note `<project>: the
-portfolio does not assign <project> to <machine>` or `<project>: the store of <project> has
-no profile for <machine>`; orders projects by the priority the portfolio gives this host; and
+portfolio does not assign <project> to <machine>`, `<project>: the store of <project> has
+no profile for <machine>` or, while the host's own pause of the project is in force,
+`<project>: <project> is paused on <machine>: <reason>`; orders projects by the priority the portfolio gives this host; and
 takes no new task in a project while the host holds `lanes` claims there. When the fetch
 fails the last checkout applies. A portfolio that cannot be read, or that does not name the
 host, stops every project with that note. A machine without a portfolio works as before.
@@ -1618,7 +1624,7 @@ heartbeat records `activity/<host>/*.json` (8.10).
 | State | When, first match |
 | --- | --- |
 | `no profile` | the portfolio assigns the host and the store has no profile for it |
-| `paused` | the portfolio pauses the host (10.6), else its `control/<host>.json` pauses it (8.7) |
+| `paused` | the portfolio pauses the host or the host in this project (10.6), else its `control/<host>.json` pauses it (8.7) |
 | `no heartbeat` | the host has heartbeat records and the newest is older than 20 minutes |
 | `working` | the host holds a claim, or a fresh record names a phase other than `idle` and `paused` |
 | `idle` | otherwise, also for a host that never wrote a record |
@@ -1639,6 +1645,49 @@ per project: `hosts` and `stuck: [{ id, title, why: [{ host, why }] }]`. The das
 and the console Overview list every host the store has a profile for under **Hosts**. The
 portfolio checkout is read as it is on the dashboard and fetched by `lk portfolio` unless
 `--offline`.
+
+### 10.8 Hosts from the command line and the console
+
+Every command below needs a machine file that names a portfolio (exit 1 otherwise), needs
+no project, and changes the portfolio in one commit made by `openPortfolio(...).write` (10.6):
+it fetches, changes `portfolio.json`, checks it, commits and pushes, retried three times. A
+change that leaves the file as it is makes no commit. What the portfolio refuses exits 2.
+
+| Command | Does | Commit |
+| --- | --- | --- |
+| `lk host list [--project <p>]` | One row per host of the portfolio: `<host>  <state>  <detail>  <heartbeat>` as in 10.7, with its projects under it in the order the host works them: `<project>  priority <n>  <k> lane(s)  <kind>` and the host's state in that project. `*` after the priority marks the host's own (10.6). `--project` keeps the hosts that work that project. Fetches the portfolio and the stores unless `--offline`. JSON `{ hosts: [{ host, state, current, claims, activity, heartbeat, heartbeatAgeMs, idleMs, paused, projects: [{ project, priority, ownPriority, portfolioPriority, lanes, kind, state, paused }] }] }` | none |
+| `lk host pause <host> [--until <ISO>] [--reason <text>]`, `lk host resume <host>` | The same function as `lk pause --machine <host>` and `lk resume --machine <host>` (8.7): the host for all its projects | `pause(<host>): <reason>`, `resume(<host>)` |
+| `lk host pause <host> --project <p> [--until <ISO>] [--reason <text>]`, `lk host resume <host> --project <p>` | Sets or removes `hosts.<host>.projects.<p>.paused`; the host must work the project. Here `--project` is a project name of the portfolio, not a directory | `pause(<host>/<p>): <reason>`, `resume(<host>/<p>)` |
+| `lk host assign <host> --project <p> [--lanes <n>] [--kind dev\|server]` | Adds `<p>` to the host's projects (`lanes` default 1). The host and the project must exist and the host must not work it already | `assign(<host>): <p>` |
+| `lk host unassign <host> --project <p>` | Removes it, with its own priority, pause and lanes | `unassign(<host>): <p>` |
+| `lk host lanes <host> <n> --project <p>` | Sets `lanes` (a whole number of 1 or more). It may not be more than the lanes the host is known to have for the project: for this machine the worker lanes of its machine file; for another host the lanes it keeps a heartbeat record for (8.10) in the project's store, when this machine has that store. Where nothing tells, the value is taken | `lanes(<host>/<p>): <n>` |
+| `lk project priority <project> <n> [--host <host>]` | Sets the project's `priority`, or with `--host` that host's own priority for it (`none` removes it; the host must work the project) | `priority(<project>): <n>`, `priority(<host>/<project>): <n>` |
+
+A host's state in `lk host list` is the first match of: `paused` when the portfolio pauses
+the host, or pauses it in every project it works; `working` when it is working in a project
+this machine has a store for; `no heartbeat` when such a project shows a heartbeat that went
+quiet and none is fresh; `no profile` when the host has no profile in any of those; `unknown`
+when this machine has no store of the host's projects; else `idle`.
+
+The Hosts tab lists the hosts alphabetically and under each its projects, as `lk host list`
+prints them, with the host's own priority marked `*` and a line saying so below the rows.
+The mark rests on a host or a project; `enter` shows its detail. The keys act on the marked
+row and on the open detail, each through the function of the command above, with its commit
+subject and its refusals:
+
+| Key | Does |
+| --- | --- |
+| `p` | host row: `lk host pause <host>`; project row: `lk host pause <host> --project <p>`; the prompt takes the reason, which may be empty |
+| `c` | host row: `lk host resume <host>`; project row: `lk host resume <host> --project <p>` |
+| `u`, `d` | project row: moves it one row up or down in the host's order by setting the host's own priority: `lk project priority <p> <n> --host <host>`, with `n` the least change that puts it one row beyond its neighbour (the neighbour's priority one less or one more, else equal when the project name decides). When no `n` does it, the message says so and nothing is written |
+| `n` | project row: `lk host lanes <host> <n> --project <p>`; the prompt takes the number |
+| `a` | host or project row: `lk host assign <host> --project <p> [--lanes <n>]`; the prompt takes `<project> [lanes]` |
+| `x` | project row: `lk host unassign <host> --project <p>`, after `y` and `enter` at the prompt |
+
+The tab reads the local checkouts of the portfolio and the stores every 5 s; the background
+sync of 9.8 runs `lk host list` after `lk sync` when a portfolio is configured, so that both
+are fetched. `lk ui --tab hosts` prints the rows without a terminal and needs a portfolio
+(exit 1 without one). A portfolio that cannot be read shows its reason as the only row.
 
 ## 11. Plan documents
 

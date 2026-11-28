@@ -7,9 +7,11 @@ import { gitTry } from "../git.mjs";
 import { claimedTasks, laneStates } from "../lanes.mjs";
 import { colourWanted, widthOf } from "../term.mjs";
 import { applyAction } from "../ui/actions.mjs";
+import { applyHostAction, hostDetail } from "../ui/hosts.mjs";
 import { createConsole, TABS } from "../ui/console.mjs";
 import { createSession, entryOf, oldestFirst, toKey } from "../ui/inbox.mjs";
 import { answerItem, answerText } from "./answer.mjs";
+import { hostModel } from "./host.mjs";
 import { digestItems } from "./inbox.mjs";
 import { dashboardModel } from "./overview.mjs";
 import { run as planShow } from "./plan-show.mjs";
@@ -19,7 +21,7 @@ const USAGE = `lk ui [--tab ${TABS.join("|")}] [--who <name>]`;
 
 export const meta = {
   usage: USAGE,
-  summary: "The console: the dashboard, the plans, your inbox and the lanes in tabs, with the detail of each row; without a terminal, print one tab (the inbox unless --tab names another)",
+  summary: "The console: the dashboard, the plans, your inbox, the lanes and, with a portfolio, the hosts in tabs, with the detail of each row; without a terminal, print one tab (the inbox unless --tab names another)",
   mode: "write",
   options: { who: { type: "string" }, tab: { type: "string" } },
 };
@@ -61,10 +63,11 @@ function laneDetail(c, lane) {
 }
 
 // The console over a store. `now` fixes the clock of the dashboard, for tests.
-export function consoleFor(ctx, { now = null, tab } = {}) {
+export function consoleFor(ctx, { now = null, tab, fresh = false } = {}) {
   const owner = ctx.values.who ?? ctx.machine.user;
   let c = ctx;
   let lanes = [];
+  let hosts = null;
   return createConsole({
     owner,
     tab,
@@ -72,13 +75,16 @@ export function consoleFor(ctx, { now = null, tab } = {}) {
       const state = ctx.store.load({ strict: false });
       c = { ...ctx, state, values: {} };
       lanes = lanesOf(c);
-      return { dash: dashboardModel(c, now ?? new Date()), entries: entries(state, owner), lanes };
+      const at = now ?? new Date();
+      hosts = ctx.machine.portfolio ? hostModel(ctx.machine, ctx.home, { offline: !fresh, now: at }) : null;
+      return { dash: dashboardModel(c, at), entries: entries(state, owner), lanes, hosts };
     },
     answer: (id, key, note) => answerText(answerItem(ctx.store, id, key, note)),
-    act: (action) => applyAction(ctx.store, ctx.actor, action),
+    act: (action) => (action.type.startsWith("host") ? applyHostAction(ctx, action) : applyAction(ctx.store, ctx.actor, action)),
     detail(ref) {
       if (ref.kind === "plan") return { title: `Plan ${ref.id}`, text: planShow({ ...c, positionals: [ref.id] }).text };
       if (ref.kind === "lane") return laneDetail(c, lanes.find((l) => l.name === ref.id));
+      if (ref.kind === "host" || ref.kind === "hproject") return hostDetail({ hosts }, ref);
       return { title: ref.id, text: show({ ...c, positionals: [ref.id] }).text };
     },
   });
@@ -133,19 +139,25 @@ export function drive(session, input, output, { redrawMs = REDRAW_MS, syncMs = S
   });
 }
 
-// `lk sync` in a process of its own, so that a slow remote never holds a key back.
+// `lk sync` in a process of its own, so that a slow remote never holds a key back; with a
+// portfolio `lk host list` follows it, which fetches the portfolio and the stores of the hosts.
 function backgroundSync(ctx) {
   let child = null;
+  const lk = (args, done) => {
+    let err = "";
+    child = spawn(process.execPath, [process.argv[1], ...args], { stdio: ["ignore", "ignore", "pipe"] });
+    child.stderr.on("data", (d) => (err += d));
+    child.on("error", (e) => done(e.message));
+    child.on("exit", (code) => {
+      child = null;
+      done(code === 0 ? null : err.trim().split("\n").at(-1) || `exit ${code}`);
+    });
+  };
   return {
     start(done) {
-      const args = [process.argv[1], "sync", ...(ctx.values.project ? ["--project", ctx.values.project] : [])];
-      let err = "";
-      child = spawn(process.execPath, args, { stdio: ["ignore", "ignore", "pipe"] });
-      child.stderr.on("data", (d) => (err += d));
-      child.on("error", (e) => done(e.message));
-      child.on("exit", (code) => {
-        child = null;
-        done(code === 0 ? null : err.trim().split("\n").at(-1) || `exit ${code}`);
+      lk(["sync", ...(ctx.values.project ? ["--project", ctx.values.project] : [])], (failed) => {
+        if (failed || !ctx.machine.portfolio) done(failed);
+        else lk(["host", "list"], done);
       });
     },
     stop: () => child?.kill(),
@@ -155,13 +167,14 @@ function backgroundSync(ctx) {
 export async function run(ctx) {
   const tab = ctx.values.tab;
   if (tab !== undefined && !TABS.includes(tab)) throw new UsageError(`--tab must be one of ${TABS.join(", ")}`);
+  if (tab === "hosts" && !ctx.machine.portfolio) throw new UsageError("--tab hosts needs a portfolio in the machine file: lk machine sync --portfolio <remote>");
   if (ctx.positionals.length) throw new UsageError(`usage: ${USAGE}`);
   if (!process.stdin.isTTY || !process.stdout.isTTY || ctx.values.json) {
     if (tab === undefined || tab === "inbox") {
       const session = sessionFor(ctx);
       return { text: session.print({ width: widthOf(process.stdout) }), json: session.view().entries };
     }
-    return { text: consoleFor(ctx).print(tab, { width: widthOf(process.stdout) }), json: null };
+    return { text: consoleFor(ctx, { fresh: true }).print(tab, { width: widthOf(process.stdout) }), json: null };
   }
   const bg = backgroundSync(ctx);
   await drive(consoleFor(ctx, { tab }), process.stdin, process.stdout, { startSync: bg.start });

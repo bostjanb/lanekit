@@ -93,6 +93,14 @@ export const STORE_BRANCH = "lanekit/store";
 const MAX_RETRIES = 3;
 const text = (v) => typeof v === "string" && v !== "";
 
+function parsePause(file, at, value) {
+  const p = plainObject(file, at, value);
+  onlyKeys(file, at, p, ["until", "reason"]);
+  if (p.until !== undefined && p.until !== null && (typeof p.until !== "string" || Number.isNaN(Date.parse(p.until)))) throw new UsageError(`${file}: "${at}.until" must be a time or null`);
+  if (!text(p.reason)) throw new UsageError(`${file}: "${at}.reason" must be a non-empty string`);
+  return { pausedUntil: p.until ?? null, reason: p.reason };
+}
+
 // portfolio.json of a portfolio repository: the projects of one owner or organisation and
 // the hosts that work them. It names repositories and stores and holds no item text.
 export function parsePortfolio(file, json) {
@@ -133,19 +141,18 @@ export function parsePortfolio(file, json) {
       const pat = `${at}.projects.${project}`;
       if (!byName.has(project)) throw new UsageError(`${file}: "${pat}" names a project that "projects" does not list`);
       const w = plainObject(file, pat, value);
-      onlyKeys(file, pat, w, ["lanes", "kind", "priority"]);
+      onlyKeys(file, pat, w, ["lanes", "kind", "priority", "paused"]);
       if (w.kind !== undefined && !["dev", "server"].includes(w.kind)) throw new UsageError(`${file}: "${pat}.kind" must be dev or server`);
       const own = int(file, `${pat}.priority`, w.priority, null, Number.MIN_SAFE_INTEGER);
-      works[project] = { lanes: int(file, `${pat}.lanes`, w.lanes, 1, 1), kind: w.kind ?? "dev", priority: own ?? byName.get(project).priority, ownPriority: own !== null };
+      works[project] = {
+        lanes: int(file, `${pat}.lanes`, w.lanes, 1, 1),
+        kind: w.kind ?? "dev",
+        priority: own ?? byName.get(project).priority,
+        ownPriority: own !== null,
+        ...(w.paused === undefined ? {} : { paused: parsePause(file, `${pat}.paused`, w.paused) }),
+      };
     }
-    let paused = null;
-    if (h.paused !== undefined) {
-      const p = plainObject(file, `${at}.paused`, h.paused);
-      onlyKeys(file, `${at}.paused`, p, ["until", "reason"]);
-      if (p.until !== undefined && p.until !== null && (typeof p.until !== "string" || Number.isNaN(Date.parse(p.until)))) throw new UsageError(`${file}: "${at}.paused.until" must be a time or null`);
-      if (!text(p.reason)) throw new UsageError(`${file}: "${at}.paused.reason" must be a non-empty string`);
-      paused = { pausedUntil: p.until ?? null, reason: p.reason };
-    }
+    const paused = h.paused === undefined ? null : parsePause(file, `${at}.paused`, h.paused);
     hosts[name] = { projects: works, paused };
   }
   return { projects, hosts };
@@ -210,9 +217,10 @@ export function readPortfolio(machine, home, { sync = false } = {}) {
     }
   }
   try {
-    return { error: null, hosts: repo.read().hosts };
+    const { hosts, projects } = repo.read();
+    return { error: null, hosts, projects };
   } catch (e) {
-    return { error: e.message.split("\n")[0], hosts: {} };
+    return { error: e.message.split("\n")[0], hosts: {}, projects: [] };
   }
 }
 
@@ -233,6 +241,8 @@ export function notWorked(view, machine, name) {
   if (view.error) return view.error;
   if (!view.projects[name]) return `the portfolio does not assign ${name} to ${machine.machine}`;
   if (machine.profile === null) return `the store of ${name} has no profile for ${machine.machine}`;
+  const { paused } = view.projects[name];
+  if (paused && pausedNow(paused)) return `${name} is paused on ${machine.machine}: ${paused.reason}`;
   return null;
 }
 
@@ -241,11 +251,14 @@ export function pauseOf(machine, home, storeDir, view = hostView(machine, home))
   return view?.paused ?? readControl(storeDir, machine.machine);
 }
 
-// The pause in force for any host of a project: the portfolio's, else the store's.
-export function pauseFor(portfolio, storeDir) {
+// The pause in force for any host of a project: the portfolio's for the host, the portfolio's
+// for the host in this project, else the store's.
+export function pauseFor(portfolio, storeDir, project) {
   return (host) => {
     const own = portfolio?.hosts[host]?.paused;
     if (own && pausedNow(own)) return own;
+    const here = portfolio?.hosts[host]?.projects[project]?.paused;
+    if (here && pausedNow(here)) return here;
     const control = readControl(storeDir, host);
     return pausedNow(control) ? control : null;
   };
@@ -254,13 +267,13 @@ export function pauseFor(portfolio, storeDir) {
 // The hosts that work a project and how they stand (SPEC 10.7): with a portfolio the hosts it
 // assigns there, else every host the store has a profile for. `stuck` lists the eligible
 // tasks that none of them may take.
-function projectFleet(read, name, machine, portfolio, now) {
+export function projectFleet(read, name, machine, portfolio, now) {
   const { project, store, state } = read;
   const profiled = profileHosts(store.dir);
   const assigned = portfolio && !portfolio.error ? Object.keys(portfolio.hosts).filter((h) => portfolio.hosts[h].projects[name]).sort() : null;
   const names = assigned ?? profiled;
   const model = lanesAndHosts(state, now, liveActivities(store.dir, machine, project.project));
-  const hosts = fleetHosts(model, names, now, { paused: pauseFor(portfolio, store.dir), hasProfile: (h) => profiled.includes(h) });
+  const hosts = fleetHosts(model, names, now, { paused: pauseFor(portfolio, store.dir, name), hasProfile: (h) => profiled.includes(h) });
   const profiles = names.map((host) => {
     try {
       return { host, profile: profiled.includes(host) ? readProfile(store.dir, host, project) : null };

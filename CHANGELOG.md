@@ -8,6 +8,15 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- Hosts from the console and the command line: `lk host list|pause|resume|assign|unassign|lanes
+  <host> [--project <p>]` and `lk project priority <project> <n|none> [--host <host>]`, each
+  change one commit to the portfolio; `lk host pause <host>` is `lk pause --machine <host>`.
+  A host's project can be paused on its own (`hosts.<h>.projects.<p>.paused`): that host's
+  worker leaves the project and works the rest. `lk ui` gains a Hosts tab when the machine
+  names a portfolio: every host with its state, task, heartbeat age and its projects in
+  order with their lanes, the host's own priority marked, and keys to pause or resume a host
+  or one project on it, move a project up or down, assign or remove it and set its lanes.
+  A host's lanes are limited by the lanes known for it. See SPEC 10.8.
 - Console actions: on the Plans tab of `lk ui` and in the detail of a plan, `u` and `d` move
   the plan a row up or down by its priority, `p` pauses, `c` resumes, `x` drops (it asks
   first), `o` reopens, `w` sends it back to draft with a note, `a` adds or removes an `after`

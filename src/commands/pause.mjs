@@ -23,15 +23,19 @@ export function setHostPause(ctx, name, paused, message) {
   }, message);
 }
 
-export function run(ctx) {
-  const name = ctx.values.machine ?? ctx.machine.machine;
+export function pauseOptions(values) {
   let until = null;
-  if (ctx.values.until !== undefined) {
-    const t = Date.parse(ctx.values.until);
-    if (Number.isNaN(t)) throw new UsageError(`--until ${ctx.values.until} is not a date`);
+  if (values.until !== undefined) {
+    const t = Date.parse(values.until);
+    if (Number.isNaN(t)) throw new UsageError(`--until ${values.until} is not a date`);
     until = new Date(t).toISOString();
   }
-  const reason = ctx.values.reason?.trim() || "paused";
+  return { until, reason: values.reason?.trim() || "paused" };
+}
+
+export function run(ctx) {
+  const name = ctx.values.machine ?? ctx.machine.machine;
+  const { until, reason } = pauseOptions(ctx.values);
   const all = ctx.project === null;
   if (all) setHostPause(ctx, name, { until, reason }, `pause(${name}): ${reason}`);
   else writeControl(ctx.store, name, { pausedUntil: until, reason }, `pause(${name}): ${reason}`);

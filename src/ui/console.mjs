@@ -3,16 +3,18 @@ import { hostsLines } from "../hosts.mjs";
 import { bar, fmt, isLive } from "../progress.mjs";
 import { ago, fit, pad, paintBar, styler } from "../term.mjs";
 import { planPriority } from "./actions.mjs";
+import { hostOfRef, hostTabRows, moveTarget } from "./hosts.mjs";
 import { PRINTABLE, initialView, reduce, renderInbox } from "./inbox.mjs";
 
-export const TABS = ["overview", "plans", "inbox", "lanes"];
-const TITLE = { overview: "Overview", plans: "Plans", inbox: "Inbox", lanes: "Lanes" };
+export const TABS = ["overview", "plans", "inbox", "lanes", "hosts"];
+const TITLE = { overview: "Overview", plans: "Plans", inbox: "Inbox", lanes: "Lanes", hosts: "Hosts" };
 const GUTTER = 2;
 const BAR = 10;
 
 const MOVE = "[↑↓ j k] move  [enter] detail";
 const SHELL = "[←→ tab] switch tab  [r] sync  [?] keys  [q] quit";
 const PLAN_KEYS = "[u d] priority  [p] pause  [c] resume  [x] drop  [o] reopen  [w] rework  [a] after";
+const HOST_KEYS = "[p] pause  [c] resume  [u d] move  [n] lanes  [a] assign  [x] remove";
 const BACK = "[↑↓ j k] scroll  [space b] page  [g G] top, end  [q esc enter] back";
 const FOOTER = {
   overview: `${MOVE}  ${SHELL}`,
@@ -20,10 +22,14 @@ const FOOTER = {
   plansActs: `${PLAN_KEYS}  [n] draft  ${MOVE}  ${SHELL}`,
   inbox: `[1-9] answer  [n] note  ${MOVE}  ${SHELL}`,
   lanes: `${MOVE}  ${SHELL}`,
+  hosts: `${MOVE}  ${SHELL}`,
+  hostsActs: `${HOST_KEYS}  ${MOVE}  ${SHELL}`,
   note: "[enter] keep the note  [esc] cancel",
   prompt: "[enter] done  [esc] cancel",
   detail: BACK,
   plan: `${PLAN_KEYS}  [↑↓] scroll  [q] back`,
+  host: `${HOST_KEYS}  [↑↓] scroll  [q] back`,
+  hproject: `${HOST_KEYS}  [↑↓] scroll  [q] back`,
   item: `[p] priority  [t] tier  [↑↓ j k] scroll  [space b] page  [q esc enter] back`,
   help: "[q esc ?] back",
 };
@@ -50,6 +56,13 @@ const HELP = [
   "  w                rework: back to draft, with a note",
   "  a                after: add <ref> or rm <ref>, a plan, <plan>:<phase> or an id",
   "  n                a new draft plan from a title (Plans only)",
+  "",
+  "Hosts (when the machine file names a portfolio), and the detail of a host or of one of its projects",
+  "  p, c             pause, resume the marked host, or the marked project on its host (asks for a reason)",
+  "  u, d             move the marked project a row up, down in its host's order: sets the host's own priority",
+  "  n                lanes: the most tasks the host works the project with, up to the lanes it has",
+  "  a                assign a project to the marked host: <project> [lanes]",
+  "  x                remove the marked project from its host (asks first)",
   "",
   "The detail of an item",
   "  p, t             set its priority, its tier; an empty value removes it",
@@ -148,7 +161,7 @@ function overviewRows(data, { width, colour }) {
     .map((text, i) => ({ text, ref: refs.get(i) ?? null }));
 }
 
-const ROWS = { overview: overviewRows, plans: planRows, lanes: laneRows };
+const ROWS = { overview: overviewRows, plans: planRows, lanes: laneRows, hosts: (data, opts) => hostTabRows(data.hosts, opts) };
 
 // The rows of a list tab at a width: [{ text, ref }], ref null for a row that cannot be marked.
 export function tabRows(tab, data, opts = {}) {
@@ -161,8 +174,8 @@ function windowOf(lines, focus, height, first, last) {
   return lines.slice(top, top + height);
 }
 
-// The console without a terminal. load() returns { dash, entries, lanes }: the dashboard
-// model, the inbox entries and the lanes of this machine. answer() writes one answer and
+// The console without a terminal. load() returns { dash, entries, lanes, hosts }: the dashboard
+// model, the inbox entries, the lanes of this machine and, with a portfolio, the hosts. answer() writes one answer and
 // returns the line to show; detail(ref) returns { title, text } for a marked row. The TTY
 // driver feeds keys, draws screens, calls refresh() and says with onSync() how to sync.
 // act(action) makes one store change (see actions.mjs) and returns the line to show.
@@ -170,8 +183,9 @@ export function createConsole({ owner, load, answer, detail, act, tab = "overvie
   let data = load();
   let sync = () => {};
   let size = { width: 100, height: 30, colour: false };
-  const st = { tab: Math.max(0, TABS.indexOf(tab)), cursor: { overview: 0, plans: 0, lanes: 0 }, inbox: initialView(data.entries, owner), overlay: null, prompt: null, message: "" };
-  const name = () => TABS[st.tab];
+  const tabs = () => (data.hosts ? TABS : TABS.filter((t) => t !== "hosts"));
+  const st = { tab: clamp(TABS.indexOf(tab), tabs().length - 1), cursor: { overview: 0, plans: 0, lanes: 0, hosts: 0 }, inbox: initialView(data.entries, owner), overlay: null, prompt: null, message: "" };
+  const name = () => tabs()[st.tab];
   const inner = () => ({ width: Math.max(20, size.width - GUTTER), colour: size.colour });
   const marks = (tab) => tabRows(tab, data, inner()).map((r) => r.ref).filter(Boolean);
   const marked = () => (name() === "inbox" ? (st.inbox.entries[st.inbox.cursor] ? { kind: "item", id: st.inbox.entries[st.inbox.cursor].id } : null) : (marks(name())[st.cursor[name()]] ?? null));
@@ -183,6 +197,7 @@ export function createConsole({ owner, load, answer, detail, act, tab = "overvie
     const kept = Object.fromEntries(Object.keys(st.cursor).map((t) => [t, refKey(marks(t)[st.cursor[t]])]));
     const at = st.inbox.entries[st.inbox.cursor]?.id;
     data = load();
+    st.tab = clamp(st.tab, tabs().length - 1);
     for (const t of Object.keys(st.cursor)) {
       const now = marks(t);
       const found = now.findIndex((r) => refKey(r) === kept[t]);
@@ -292,15 +307,40 @@ export function createConsole({ owner, load, answer, detail, act, tab = "overvie
     return true;
   }
 
+  function hostKey(ch, ref) {
+    const [host, project] = ref.id.split("/");
+    const h = hostOfRef(data, ref);
+    if (!h) return false;
+    const scope = project ? `${host}/${project}` : host;
+    if (ch === "p") ask(`pause ${scope}, a reason`, (reason) => ({ type: "hostPause", host, project, reason }));
+    else if (ch === "c") perform({ type: "hostResume", host, project });
+    else if (ch === "a") {
+      ask(`assign to ${host}: <project> [lanes]`, (text) => {
+        const [name, lanes, ...extra] = text.split(/\s+/);
+        if (!name || extra.length || (lanes !== undefined && !/^[1-9]\d*$/.test(lanes))) return "assign: <project> [lanes], lanes a whole number of 1 or more";
+        return { type: "hostAssign", host, project: name, lanes: lanes === undefined ? undefined : Number(lanes) };
+      });
+    } else if (["u", "d", "x", "n"].includes(ch) && !project) st.message = `${ch} works on a project: mark one of ${host}'s`;
+    else if (ch === "u" || ch === "d") {
+      const to = moveTarget(h.projects, project, ch === "u" ? -1 : 1);
+      if (to.why) st.message = to.why;
+      else perform({ type: "hostMove", host, project, value: to.value });
+    } else if (ch === "x") ask(`remove ${project} from ${host}? y to remove`, (text) => (text === "y" ? { type: "hostRemove", host, project } : `${project} not removed`));
+    else if (ch === "n") ask(`${scope} lanes`, (text) => (/^[1-9]\d*$/.test(text) ? { type: "hostLanes", host, project, value: Number(text) } : "lanes: a whole number of 1 or more"));
+    else return false;
+    return true;
+  }
+
   // The keys that change the store: a plan on the Plans tab or in its detail, an item in its detail.
   function actionKey(key) {
     if (!act || key.ctrl) return false;
-    const ref = st.overlay ? (st.overlay.kind === "detail" ? st.overlay.ref : null) : name() === "plans" ? marked() : null;
+    const ref = st.overlay ? (st.overlay.kind === "detail" ? st.overlay.ref : null) : name() === "plans" || name() === "hosts" ? marked() : null;
     if (!st.overlay && name() === "plans" && key.ch === "n") {
       ask("new draft, its title", (title) => (title ? { type: "draft", title } : "no draft: a title is needed"));
       return true;
     }
     if (ref?.kind === "plan") return planKey(key.ch, ref.id);
+    if (ref?.kind === "host" || ref?.kind === "hproject") return hostKey(key.ch, ref);
     if (ref?.kind === "item" && st.overlay) return itemKey(key.ch, ref.id);
     return false;
   }
@@ -328,8 +368,8 @@ export function createConsole({ owner, load, answer, detail, act, tab = "overvie
     if (key.name === "q") return false;
     if (actionKey(key)) return true;
     if (key.ch === "?") st.overlay = { kind: "help", title: "Keys", lines: HELP, top: 0 };
-    else if (key.name === "tab" ? !key.shift : key.name === "right" || key.name === "l") st.tab = (st.tab + 1) % TABS.length;
-    else if (key.name === "tab" || key.name === "left" || key.name === "h") st.tab = (st.tab + TABS.length - 1) % TABS.length;
+    else if (key.name === "tab" ? !key.shift : key.name === "right" || key.name === "l") st.tab = (st.tab + 1) % tabs().length;
+    else if (key.name === "tab" || key.name === "left" || key.name === "h") st.tab = (st.tab + tabs().length - 1) % tabs().length;
     else if (enter) open();
     else if (key.name === "r") {
       sync();
@@ -369,7 +409,7 @@ export function createConsole({ owner, load, answer, detail, act, tab = "overvie
     size = { ...size, ...opts };
     const s = styler(size.colour);
     const height = page();
-    const tabs = TABS.map((t, i) => {
+    const bar = tabs().map((t, i) => {
       const label = t === "inbox" && data.entries.length ? `${TITLE[t]} ${data.entries.length}` : TITLE[t];
       return i === st.tab ? s.bold(s.cyan(`[${label}]`)) : ` ${label} `;
     }).join(" ");
@@ -389,11 +429,11 @@ export function createConsole({ owner, load, answer, detail, act, tab = "overvie
     }
     if (st.prompt) keys = FOOTER.prompt;
     while (lines.length < height) lines.push("");
-    return [tabs, "", ...lines.slice(0, height), st.prompt ? `${st.prompt.label}: ${st.prompt.draft}_` : st.message, s.dim(keys)].map((l) => clip(l, size.width)).join("\n");
+    return [bar, "", ...lines.slice(0, height), st.prompt ? `${st.prompt.label}: ${st.prompt.draft}_` : st.message, s.dim(keys)].map((l) => clip(l, size.width)).join("\n");
   }
 
   return {
-    state: () => ({ tab: name(), cursor: { ...st.cursor }, marked: marked(), inbox: st.inbox, overlay: st.overlay, prompt: st.prompt, message: st.message }),
+    state: () => ({ tab: name(), cursor: Object.fromEntries(tabs().filter((t) => t in st.cursor).map((t) => [t, st.cursor[t]])), marked: marked(), inbox: st.inbox, overlay: st.overlay, prompt: st.prompt, message: st.message }),
     screen,
     step,
     refresh,

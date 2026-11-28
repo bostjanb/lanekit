@@ -131,7 +131,7 @@ export function dashboardModel(ctx, now = new Date(), { withHints = true } = {})
     gaps: project.gaps ? gapSummary(project, now) : null,
     nextUp: next,
     lanesAndHosts: hostModel,
-    fleet: fleetHosts(hostModel, profileHosts(store.dir), now, { paused: pauseFor(readPortfolio(machine, home), store.dir) }),
+    fleet: fleetHosts(hostModel, profileHosts(store.dir), now, { paused: pauseFor(readPortfolio(machine, home), store.dir, project.project) }),
     user: machine.user,
   };
 }
