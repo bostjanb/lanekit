@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { loadProject } from "../src/config.mjs";
@@ -18,7 +19,7 @@ function withLandBranch(extra = {}) {
 }
 
 test("with landBranch set, start cuts from it and land pushes only to it", () => {
-  const marker = path.join(fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "lk-base-")), "base");
+  const marker = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "lk-base-")), "base");
   const { env, dir, id } = withLandBranch({ gate: [`echo {base} > ${marker}`] });
   const mainBefore = ref(env, "refs/heads/main");
   commitIn(path.join(env.proj), "later.txt");
@@ -58,7 +59,7 @@ test("bare lk says how far landBranch is ahead of the integration branch", () =>
 });
 
 test("landBranch must be a non-empty string and defaults to the integration branch", () => {
-  const dir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "lk-cfg-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lk-cfg-"));
   const base = { project: "demo", idPrefix: "DEMO", store: { remote: "/x.git" }, integrationBranch: "main" };
   fs.writeFileSync(path.join(dir, "lanekit.json"), JSON.stringify(base));
   assert.equal(loadProject(dir, "/").landBranch, "main");
@@ -67,7 +68,7 @@ test("landBranch must be a non-empty string and defaults to the integration bran
 });
 
 test("branches.base and branches.work name the branches, and the old names still read", () => {
-  const dir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "lk-cfg-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lk-cfg-"));
   const base = { project: "demo", idPrefix: "DEMO", store: { remote: "/x.git" } };
   const load = (extra) => {
     fs.writeFileSync(path.join(dir, "lanekit.json"), JSON.stringify({ ...base, ...extra }));

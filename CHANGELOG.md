@@ -125,6 +125,8 @@ and command behaviour may change between minor versions.
 
 ### Changed
 
+- The test suite removes its temporary folders: each test file works under one folder of
+  its own in the system temp directory and deletes it when the process ends.
 - The runner takes a task of a plan only when the plan is `active`; a task of a `proposed`
   plan waits. In a `dev` lane it leaves a claim it did not journal to the session that made
   it. `docs/queue.md` describes how the worker takes work; the shell loop it held is gone.

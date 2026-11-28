@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { briefModel, DROP_ORDER, planSections } from "../src/brief.mjs";
@@ -154,7 +155,7 @@ function big() {
 const ctx = (s, extra = {}) => ({ state: s, project: { landBranch: "main", root: "/nonexistent", gaps: null }, lane: null, ...extra });
 
 test("over budget, sections are dropped in the documented order, never the task, exit or rules, and the last line says what and how to see it", () => {
-  const rules = fs.mkdtempSync("/tmp/lk-rules-");
+  const rules = fs.mkdtempSync(path.join(os.tmpdir(), "lk-rules-"));
   fs.writeFileSync(path.join(rules, "r.md"), "Rule one.\n");
   const c = ctx(big(), { project: { landBranch: "main", root: rules, gaps: null, agent: { rules: "r.md", tiers: ["a"], efforts: ["b"], models: {} } } });
   const full = briefModel(c, "DEMO-0001", { budget: 100000 });
@@ -229,7 +230,7 @@ test("brief refuses what it cannot brief and a missing rules file", () => {
 
 test("a dropped sibling is not listed, and a task without paths overlaps no gap", () => {
   assert.doesNotMatch(briefModel(ctx(big()), "DEMO-0001").text, /A dropped sibling/);
-  const dir = fs.mkdtempSync("/tmp/lk-gap-");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lk-gap-"));
   fs.mkdirSync(path.join(dir, "docs", "gaps"), { recursive: true });
   fs.writeFileSync(path.join(dir, "docs", "gaps", "GAP-0001.md"), "---\nid: GAP-0001\nsev: watch\nsurface: [src/a/]\nverified: 2026-01-01\n---\n\n## Gap\n\nSomething. More.\n\n## Safe to do anyway\n\nAll else\n\n## Closed by\n\nA fix\n");
   const project = { landBranch: "main", root: dir, gaps: { dir: "docs/gaps", prefix: "GAP", severities: ["watch"], blocking: [], limits: {}, staleDays: 60, tags: null } };
