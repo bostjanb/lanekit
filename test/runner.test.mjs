@@ -432,17 +432,17 @@ test("check and status ignore control/", () => {
   assert.equal(lk(env, ["status"]).status, 0);
 });
 
-test("lk run refuses a dev lane and a missing run block", () => {
+test("lk run in a lane needs a run block, and refuses a lane that does not exist", () => {
   const w = world({ steps: [] });
-  const dev = makeLane(w.env, "d");
-  const r = lkIn(w.env, dev, ["run", "--once"]);
+  const r = lk(w.env, ["run", "--once", "--lane", "nope"]);
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /not a server lane/);
+  assert.match(r.stderr, /no lane nope for demo/);
   const plain = setup();
   projectRepo(plain);
-  const p = lk(plain, ["run", "--once"]);
+  const lane = makeLane(plain, "s", ["--kind", "server"]);
+  const p = lkIn(plain, lane, ["run", "--once"]);
   assert.equal(p.status, 1);
-  assert.match(p.stderr, /run/);
+  assert.match(p.stderr, /"run" is required/);
 });
 
 test("the journal records the agent, and a journal of another agent is refused untouched", () => {

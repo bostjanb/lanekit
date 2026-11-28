@@ -17,6 +17,13 @@ and command behaviour may change between minor versions.
   --take` and the worker skip a task whose needs the host does not provide, `lk claim` and
   `lk start` refuse it, and `lk plan check` warns about a need no profile provides. `lk new`
   takes `--needs a,b`. See SPEC 1.4 and 2.2.
+- `lk run` is the worker of a machine. Started outside a lane, one process serves every
+  project in the machine file's `projects` by priority, fills `server` lanes and free `dev`
+  lanes up to `maxActiveLanes`, and looks again when a lane ends or every `run.pollSec`
+  seconds. `--until-empty` exits when nothing is left. It takes tasks of `active` plans and
+  tasks without a plan, by priority and then by how many open tasks they unblock. A stop at
+  the turn limit is resumed once when the tree holds changes. `run.reconcile` runs
+  `lk reconcile --apply` in each tick. See SPEC 8.3, 8.4 and `docs/queue.md`.
 - Project setting `serialPaths`: paths where two branches cannot both add a file, such as a
   migration chain. A task on one is not eligible while another task on it is claimed or in
   review, a stacked claim does not skip this, and `lk plan check` reports two unchained tasks
@@ -62,6 +69,10 @@ and command behaviour may change between minor versions.
   The dashboard hints for a day after the gate or the precheck changed.
 
 ### Changed
+
+- The runner takes a task of a plan only when the plan is `active`; a task of a `proposed`
+  plan waits. In a `dev` lane it leaves a claim it did not journal to the session that made
+  it. `docs/queue.md` describes how the worker takes work; the shell loop it held is gone.
 
 - `lk init` no longer writes `lanekit.json` and no longer takes `--integration`: the
   settings go to the store and the base branch is `--base`. See SPEC 10.3.

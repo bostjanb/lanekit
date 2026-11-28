@@ -57,6 +57,7 @@ export const claudeCode = {
     return {
       ok,
       limit,
+      turnLimit: obj?.subtype === "error_max_turns",
       lostSession: !ok && LOST_SESSION.test(errorText),
       retryAt: limit ? resetTime(errorText, Date.now()) : null,
       errorText,

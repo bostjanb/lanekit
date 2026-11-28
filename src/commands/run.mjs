@@ -1,28 +1,36 @@
-import { expandHome, laneActor } from "../config.mjs";
+import fs from "node:fs";
+import { defaultBranches, expandHome, laneActor, loadMachine, loadProject, useStoreConfig } from "../config.mjs";
+import { pausedNow, readControl } from "../control.mjs";
 import { UsageError } from "../errors.mjs";
 import { Stopped, installSignals, live, sleep } from "../exec.mjs";
-import { requireKey } from "../lanes.mjs";
-import { tick } from "../runner.mjs";
+import { runFiles } from "../journal.mjs";
+import { claimedTasks, laneStates, machineClaims, ownCheckout, requireKey } from "../lanes.mjs";
+import { useProfile } from "../profile.mjs";
+import { laneKind, tick, workerTasks } from "../runner.mjs";
+import { createStore } from "../store.mjs";
 
 export const meta = {
-  usage: "lk run [--once] [--lane <name>]",
-  summary: "Unattended runner for one server lane: take, implement, review, gate, publish for review",
+  usage: "lk run [--once] [--until-empty] [--lane <name>]",
+  summary: "The worker of this machine: for every project registered here it fills the free lanes by priority and takes each task through implement, review, gate and publish for review; --lane or a lane's folder narrows it to one lane",
   mode: "none",
-  options: { once: { type: "boolean" }, lane: { type: "string" } },
+  options: { once: { type: "boolean" }, lane: { type: "string" }, "until-empty": { type: "boolean" } },
 };
+
+// A tick that ends like this did no work: the lane rests until the next poll.
+const RESTS = ["idle", "busy", "offline", "resources", "locked", "error", "yielded", "paused"];
 
 function pickLane(ctx) {
   const name = ctx.values.lane;
   const found = name
     ? ctx.machine.lanes.find((l) => l.project === ctx.project.project && l.name === name)
     : ctx.lane;
-  if (!found) throw new UsageError(name ? `no lane ${name} for ${ctx.project.project}` : "lk run needs --lane or to run inside a lane");
-  if ((found.kind ?? "dev") !== "server") throw new UsageError(`lane ${found.name} is not a server lane`);
+  if (!found) throw new UsageError(`no lane ${name} for ${ctx.project.project}`);
+  if (ownCheckout(found)) throw new UsageError(`lane ${found.name} is the project's own checkout; the worker does not work in it`);
   return { ...found, path: expandHome(found.path) };
 }
 
-function line(r) {
-  const parts = [`tick: ${r.status}`];
+function line(r, where = null) {
+  const parts = [`${where ? `${where} ` : ""}tick: ${r.status}`];
   if (r.id) parts.push(r.id);
   if (r.note) parts.push(`(${r.note})`);
   return parts.join(" ");
@@ -34,37 +42,182 @@ function delay(machine, r) {
     const left = r.until ? (Date.parse(r.until) - Date.now()) / 1000 : limitSleepSec;
     return Math.max(1, Math.min(limitSleepSec, left));
   }
-  return ["idle", "offline", "resources", "locked", "error", "yielded"].includes(r.status) ? idleSleepSec : 0;
+  return RESTS.includes(r.status) ? idleSleepSec : 0;
+}
+
+const STOPPED = { text: "stopped; the journal is kept", json: { status: "stopped-by-signal" } };
+
+async function oneLane(ctx) {
+  const lane = pickLane(ctx);
+  const rctx = { ...ctx, lane, actor: laneActor(ctx.machine, lane) };
+  if (ctx.values.once) {
+    try {
+      const r = await tick(rctx);
+      return { text: line(r), json: r };
+    } catch (e) {
+      if (e instanceof Stopped) return STOPPED;
+      throw e;
+    }
+  }
+  while (!live.stopping) {
+    let r;
+    try {
+      r = await tick(rctx);
+    } catch (e) {
+      if (e instanceof Stopped) break;
+      r = { status: "error", note: e.message.split("\n")[0] };
+    }
+    if (r.status !== "idle") console.log(line(r));
+    if (ctx.values["until-empty"] && RESTS.includes(r.status)) return { text: `stopped: ${r.note ?? "nothing is left"}`, json: { status: "empty", last: r } };
+    await sleep(delay(ctx.machine, r));
+  }
+  return STOPPED;
+}
+
+// The projects the worker serves, first first: the ones the machine file registers, by
+// priority and name; when it does not register the project lk runs in, that project alone.
+function projectsOf(ctx) {
+  const entries = [...ctx.machine.projects].sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name));
+  if (!entries.some((e) => e.name === ctx.project.project)) return [{ name: ctx.project.project, here: true }];
+  return entries.map((e) => (e.name === ctx.project.project ? { ...e, here: true } : e));
+}
+
+// The context of one project, its store synced. Another project gets its own machine
+// object, because a profile changes it, and the profile's environment apart.
+function contextOf(ctx, entry) {
+  if (entry.here) {
+    ctx.store.sync();
+    useStoreConfig(ctx.project, ctx.store.dir);
+    return ctx;
+  }
+  const dir = expandHome(entry.path);
+  const project = loadProject(dir, dir);
+  const store = createStore(project, ctx.home);
+  store.sync();
+  useStoreConfig(project, store.dir);
+  const machine = loadMachine();
+  const env = {};
+  useProfile(machine, project, store.dir, env);
+  defaultBranches(project, [project.root, ...machine.lanes.filter((l) => l.project === project.project).map((l) => expandHome(l.path))]);
+  return { ...ctx, project, store, machine, env, lane: null, actor: machine.actor };
+}
+
+// One look at every project: start a tick in each lane that has work to continue, then in
+// free lanes while the project has a task the worker may take and the machine has a slot.
+// A started tick runs to its claim before this returns, so the next lane sees it.
+function pass(ctx, running, rested, start) {
+  const seen = { projects: 0, paused: 0, pollSec: null, notes: [] };
+  let active = null;
+  const contexts = [];
+  for (const entry of projectsOf(ctx)) {
+    try {
+      const pctx = contextOf(ctx, entry);
+      if (pctx.project.run && pctx.project.landBranch) contexts.push(pctx);
+    } catch (e) {
+      seen.notes.push(`${entry.name}: ${e.message.split("\n")[0]}`);
+    }
+  }
+  const claims = () => contexts.reduce((n, c) => n + machineClaims(c.store.load({ strict: false }), c.machine).length, 0);
+  for (const pctx of contexts) {
+    const { project, store, machine, home } = pctx;
+    seen.projects += 1;
+    seen.pollSec = Math.min(seen.pollSec ?? Infinity, project.run.pollSec);
+    if (pausedNow(readControl(store.dir, machine.machine))) {
+      seen.paused += 1;
+      continue;
+    }
+    const lanes = machine.lanes.filter((l) => l.project === project.project && !ownCheckout(l)).map((l) => ({ ...l, path: expandHome(l.path) }));
+    for (const lane of lanes) {
+      const key = `${project.project}:${lane.name}`;
+      if (running.has(key) || rested.has(key) || !fs.existsSync(lane.path)) continue;
+      const actor = laneActor(machine, lane);
+      const lctx = { ...pctx, lane, actor, slots: "worker" };
+      const state = store.load({ strict: false });
+      const held = claimedTasks(state, (by) => by === actor).length > 0;
+      const resumes = fs.existsSync(runFiles(home, project.project, lane.name).journal) || (held && laneKind(lane) === "server");
+      if (!resumes) {
+        if (held || workerTasks(lctx, state, laneKind(lane)).length === 0) continue;
+        if (laneKind(lane) === "dev" && laneStates({ ...lctx, state }).find((l) => l.name === lane.name)?.busy) continue;
+        active ??= claims();
+        if (machine.maxActiveLanes !== null && active >= machine.maxActiveLanes) {
+          seen.notes.push(`${project.project}: ${active} task(s) claimed on this machine, the profile allows ${machine.maxActiveLanes}`);
+          break;
+        }
+        active += 1;
+      }
+      start(key, lctx);
+    }
+  }
+  return seen;
+}
+
+async function everyProject(ctx) {
+  const once = ctx.values.once === true;
+  const untilEmpty = ctx.values["until-empty"] === true;
+  const running = new Map();
+  const rested = new Set();
+  const results = [];
+  const start = (key, lctx) => {
+    running.set(
+      key,
+      tick(lctx).then(
+        (r) => ({ key, r }),
+        (e) => ({ key, r: e instanceof Stopped ? { status: "stopped-by-signal" } : { status: "error", note: e.message.split("\n")[0] } }),
+      ),
+    );
+  };
+  const settle = ({ key, r }) => {
+    running.delete(key);
+    results.push({ lane: key, ...r });
+    if (RESTS.includes(r.status)) rested.add(key);
+    if (r.status !== "stopped-by-signal" && !once) console.log(line(r, key));
+  };
+  let why = null;
+  while (!live.stopping) {
+    const seen = pass(ctx, running, rested, start);
+    if (seen.projects === 0) throw new UsageError(`lk run needs a project with a "run" block and a land branch${seen.notes.length ? `: ${seen.notes.join("; ")}` : ""}`);
+    if (once) break;
+    if (running.size === 0) {
+      if (untilEmpty) {
+        const held = results.filter((r) => rested.has(r.lane) && r.note).map((r) => `${r.lane}: ${r.note}`);
+        why = seen.paused === seen.projects ? "paused" : [...seen.notes, ...new Set(held)].join("; ") || "nothing is left";
+        break;
+      }
+      rested.clear();
+      await sleep(seen.pollSec);
+      continue;
+    }
+    let wake;
+    const poll = new Promise((resolve) => {
+      const timer = setTimeout(resolve, seen.pollSec * 1000, null);
+      wake = () => {
+        clearTimeout(timer);
+        resolve(null);
+      };
+    });
+    live.wake = wake;
+    const first = await Promise.race([...running.values(), poll]);
+    wake();
+    live.wake = null;
+    if (first === null) rested.clear();
+    else settle(first);
+  }
+  for (const ended of await Promise.all(running.values())) settle(ended);
+  if (once) return { text: results.map((r) => line(r, r.lane)).join("\n") || "tick: idle", json: { status: "once", ticks: results } };
+  if (why !== null) return { text: `stopped: ${why}`, json: { status: "empty", why, ticks: results } };
+  return STOPPED;
 }
 
 export async function run(ctx) {
-  requireKey(ctx.project.run, "run");
-  requireKey(ctx.project.landBranch, "landBranch");
-  const lane = pickLane(ctx);
-  const rctx = { ...ctx, lane, actor: laneActor(ctx.machine, lane) };
+  if (ctx.positionals.length) throw new UsageError(`usage: ${meta.usage}`);
   const off = installSignals();
   try {
-    if (ctx.values.once) {
-      try {
-        const r = await tick(rctx);
-        return { text: line(r), json: r };
-      } catch (e) {
-        if (e instanceof Stopped) return { text: "stopped; the journal is kept", json: { status: "stopped-by-signal" } };
-        throw e;
-      }
+    if (ctx.values.lane || (ctx.lane && !ownCheckout(ctx.lane))) {
+      requireKey(ctx.project.run, "run");
+      requireKey(ctx.project.landBranch, "landBranch");
+      return await oneLane(ctx);
     }
-    while (!live.stopping) {
-      let r;
-      try {
-        r = await tick(rctx);
-      } catch (e) {
-        if (e instanceof Stopped) break;
-        r = { status: "error", note: e.message.split("\n")[0] };
-      }
-      if (r.status !== "idle") console.log(line(r));
-      await sleep(delay(ctx.machine, r));
-    }
-    return { text: "stopped; the journal is kept", json: { status: "stopped-by-signal" } };
+    return await everyProject(ctx);
   } finally {
     off();
   }

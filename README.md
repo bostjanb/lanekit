@@ -236,7 +236,7 @@ The digest has no ids (add `--ids` for them) and no actor or machine names, so i
 
 **Isolation rule.** One store per project, each with its own remote. lanekit never copies item text from one store to another. Cross-project views are computed and printed locally; `lk portfolio` only reads.
 
-**The unattended runner.** `lk run` works a `server` lane without a person: it takes a task, runs an agent to implement it, optionally runs a review agent, runs the gate and publishes the commits for a person to accept. See Unattended runner.
+**The unattended runner.** `lk run` works `server` lanes, and `dev` lanes no session is in, without a person, for every project of the machine: it takes a task, runs an agent to implement it, optionally runs a review agent, runs the gate and publishes the commits for a person to accept. See Unattended runner.
 
 ## Sample output
 
@@ -464,7 +464,7 @@ This table is generated from the `meta` block of each command.
 
 | Command | What it does |
 | --- | --- |
-| `lk run [--once] [--lane <name>]` | Unattended runner for one server lane: take, implement, review, gate, publish for review |
+| `lk run [--once] [--until-empty] [--lane <name>]` | The worker of this machine: for every project registered here it fills the free lanes by priority and takes each task through implement, review, gate and publish for review; --lane or a lane's folder narrows it to one lane |
 | `lk pause [--machine <name>] [--until <ISO time>] [--reason <text>]` | Pause the runner of a machine (default: this one) until resumed or the given time |
 | `lk resume [--machine <name>]` | Resume the runner of a machine (default: this one) |
 | `lk accept <id> [--force]` | Inside a dev lane: land the work the runner published for review |
@@ -827,7 +827,9 @@ Run these inside a lane:
 
 ## Unattended runner
 
-`lk run` works a `server` lane without a person. One tick takes the next eligible task, runs the agent command to implement it, optionally runs a review agent, runs the `gate`, and publishes the commits to `refs/heads/review/<id>` with the item in state `review`. It never pushes to `landBranch` or `integrationBranch`. A person lands the work with `lk accept <id>` in a dev lane, or sends it back with `lk reject <id> --note ...`. A rejected review branch is kept under `refs/wip/rejected/<id>`.
+`lk run` is the worker of a machine. Started at a workspace root it serves every project the machine file lists under `projects`, first priority first, and fills the free lanes up to the profile's `maxActiveLanes`: every `server` lane, and a `dev` lane only when no session is in it (no claim, a clean tree, nothing unpushed). It takes tasks of `active` plans and tasks without a plan, by priority, and within a priority the task that unblocks the most others. `lk run --until-empty` stops when nothing is left, `lk run --lane <name>` works one lane. A task whose agent stops at the turn limit is resumed once; a task that keeps failing becomes `needs-input`, its work is parked, and the worker goes on. See [docs/queue.md](docs/queue.md).
+
+One tick takes the next eligible task, runs the agent command to implement it, optionally runs a review agent, runs the `gate`, and publishes the commits to `refs/heads/review/<id>` with the item in state `review`. It never pushes to `landBranch` or `integrationBranch`. A person lands the work with `lk accept <id>` in a dev lane, or sends it back with `lk reject <id> --note ...`. A rejected review branch is kept under `refs/wip/rejected/<id>`.
 
 The runner drives a coding agent through an adapter. The only adapter is `claude-code` (the Claude Code CLI); it is the default and the only one that has been tested. Choose it with `runner.agent` and name the executable with `runner.bin`. See [docs/agents.md](docs/agents.md) for the adapter contract.
 

@@ -395,7 +395,7 @@ needs an id, refuses more than one base and cuts the lane from `origin/review/<b
 
 **Taking.** `lk next --take --max-tier <t> [--as <actor>] [--lane dev|server] [--skip <ids>]
 [--allow-held]` claims one task
-for a queue that feeds itself (`docs/queue.md`). It takes the first task, in the order above,
+for a script that feeds itself (the worker of 8.3 does not use it). It takes the first task, in the order above,
 that is eligible (never stacked) for `--lane` (none given: any lane) and also:
 
 - is no stronger than `--max-tier`, by the order of `agent.tiers` (1.3). A task without
@@ -721,7 +721,9 @@ The run-record actor `reconcile` is not a lane (9.6).
 
 ## 8. Runner and recovery
 
-The unattended runner works one `server` lane. Principle: every step is recorded before it
+The worker, `lk run`, takes tasks through implement, review, gate and publish without a
+person. One process serves every project of the machine and several lanes at once (8.3,
+`docs/queue.md`); in each lane it works one task at a time. Principle: every step is recorded before it
 starts, and every step can be repeated. The store says what is claimed; a local journal says
 how far the lane got; the lane's working tree and branch hold the work. A tick reads all
 three and continues.
@@ -729,7 +731,7 @@ three and continues.
 The runner drives the agent through an adapter (`src/agents/`, contract in `docs/agents.md`).
 An adapter is an object with `name`, `defaultBin`, `newSession()`, `command({ bin, session,
 resume, prompt, model, maxTurns })` returning `{ argv }`, and `classify({ code, stdout,
-stderr })` returning `{ ok, limit, lostSession, retryAt, errorText, summary, turns, cost }`.
+stderr })` returning `{ ok, limit, turnLimit, lostSession, retryAt, errorText, summary, turns, cost }`.
 The runner owns the phases, the journal and the pause; the adapter owns every flag of the
 agent CLI and the reading of its output. Only `claude-code` exists. Sections 8.4 and 8.8
 describe it.
@@ -751,6 +753,8 @@ Project file `run` block (all keys optional; unknown keys are errors):
 | `stopAfterFailures` | none | integer >= 1; see 8.11 |
 | `unansweredPolicy` | `next` | `next` or `wait`; see 8.11 |
 | `whenIdle` | none | `{ "gaps": { "max", "severity", "paths", "tier" } }`; see 8.12 |
+| `pollSec` | 120 | number >= 0; how long the worker waits before it looks at the stores again when no lane ended (8.3) |
+| `reconcile` | `false` | `true`: each tick first runs `lk reconcile --apply` (never `--accept`); a failure is logged and the tick goes on |
 
 In prompt files `{id}`, `{item}` (the item file text), `{lane}`, `{target}` (the land
 branch), `{outcome}` (absolute path of the outcome file), `{result}` (absolute path of the result file, 13.1) and `{findings}` are replaced.
@@ -770,7 +774,7 @@ Machine file `runner` block (all keys optional; unknown keys are errors):
 | `heavy` | `[]` | list of command prefixes that run under the machine-wide lock `heavy` (13.5) |
 | `heartbeatSec` | 600 | integer from 60 to 600; the longest the worker leaves its heartbeat record unwritten (8.10) |
 
-`lk run` needs a `run` block, a land branch and a `server` lane. Gate commands run as `<wrap>
+`lk run` needs a `run` block and a land branch; a project without them is not served. Gate commands run as `<wrap>
 sh -c <command>`, with `{lane}` and `{base}` expanded first.
 
 ### 8.2 Files
@@ -799,23 +803,57 @@ exit 0, nothing done. Steps, in order:
 4. **Reconcile** the journal with the store:
    - the journal names item X and the store has X `claimed` by this lane: continue X at the
      journal's phase;
-   - the store has a task claimed by this lane but there is no journal (a crash between
-     claim and journal, or a `lk start` by hand): new journal, phase `implement`;
+   - the store has a task claimed by this lane but there is no journal: in a `server` lane
+     (a crash between claim and journal, or a `lk start` by hand) new journal, phase
+     `implement`; in a `dev` lane the claim is a session's and the tick does nothing
+     (status `busy`);
    - the journal names X but the store no longer has X claimed by this lane (released,
      dropped, re-planned): **park** (see 8.5);
-   - neither: **take** the first task eligible for `server` whose stamp maps to a model,
-     unless a limit of 8.11 holds the lane back; with none and `whenIdle` set, make the
-     fallback task of 8.12; `lk start` it; write the journal. None: `lk down` if this machine holds no claims; the
+   - neither: **take** the first task, in the worker's order below, that is eligible for
+     the lane's kind, belongs to an `active` plan or to none, resolves to a model and fits
+     the profile, unless a limit of 8.11 holds the lane back; a `dev` lane is taken only
+     with a clean tree and no commit that no remote holds (else `busy`); in a `server` lane
+     with none and `whenIdle` set, make the fallback task of 8.12; `lk start` it; write the journal. None: `lk down` if this machine holds no claims; the
      tick does nothing.
 5. **Body check**: if the item body's hash differs from `bodyHash`, record the new hash; the
    next agent prompt is prefixed with one line saying the item text changed.
 6. Run the journal's phase, write the journal, continue with the next phase in the same tick
    until the item leaves the lane or the tick must stop.
 
+The worker's order: `priority`, then the number of open tasks that depend on the task,
+directly or through other open tasks (more first), then the order of section 3. With
+`run.reconcile`, a tick runs `lk reconcile --apply` after the fetch of step 4. A tick never
+runs in a lane that is the project's own checkout (`own`): it reports `busy`.
+
 A tick that stops on a usage limit reports `stopped (limit)`; later ticks report `paused`.
 At the end of every tick that could sync, the runner writes the status page (9.7).
-Without `--once`, `lk run` repeats ticks forever, sleeping `idleSleepSec` after a tick that
-did nothing and `limitSleepSec`-bounded sleeps while paused.
+
+**The worker.** `lk run [--once] [--until-empty] [--lane <name>]`, started outside a lane and
+without `--lane`, serves every project in the machine file's `projects`, by `priority` then
+name; when the list does not name the project it runs in, that project alone. One pass,
+per project in that order: sync the store; skip a project without `run` or a land branch,
+and a paused one; in each lane that is not `own`, start a tick when the
+lane has a journal (or, for a `server` lane, a claim); else start one when the lane is free,
+the project has a task the worker may take, and the tasks claimed by this machine over all
+those projects are fewer than `maxActiveLanes`. A tick runs up to its claim before the next
+lane is looked at, so two lanes never count the same slot or take the same task. Ticks of
+different lanes run side by side in the one process; each project's profile environment
+(1.4) reaches only its own agent and gate commands. In this mode the yield of 10.4 is not
+used: the pass already serves projects in order.
+
+The worker makes the next pass when a tick ends, and otherwise every `run.pollSec` seconds
+(the smallest of the served projects). A lane whose tick did nothing (`idle`, `busy`,
+`paused`, `offline`, `resources`, `locked`, `yielded`, or an error) is not started again
+before the next poll. Each ended tick prints `<project>:<lane> tick: <status> [<id>]
+[(<note>)]`. `--until-empty` exits 0 when no tick is running and none can start, printing
+`stopped: <why>` (`paused` when every project is paused). `--once` makes one pass, waits for
+its ticks and prints their lines. No project with a `run` block and a land branch: usage
+error.
+
+With `--lane <name>`, or inside a lane's folder (not the `own` checkout), `lk run` repeats
+ticks in that one lane, sleeping `idleSleepSec` after a tick that did nothing and
+`limitSleepSec`-bounded sleeps while paused; `--until-empty` exits after the first tick that
+did nothing. An `own` lane is refused.
 
 ### 8.4 Phases
 
@@ -826,6 +864,11 @@ did nothing and `limitSleepSec`-bounded sleeps while paused.
   fails with "No conversation found" rotates to a new session. The text of a failed attempt
   is prefixed to the next prompt for that item. By result:
   - usage limit (see 8.8): pause, stop the tick, journal unchanged;
+  - the adapter reports the turn limit (`turnLimit`) and the outcome is neither `done` nor
+    `blocked`: with changes in the working tree and no earlier resume in this round, start
+    the same session again once, the prompt prefixed with a line that says so, taking no
+    attempt; otherwise `lk block` with `the agent stopped at the turn limit again after one
+    resume` or `... with a clean tree`, park the work, delete the journal;
   - outcome `done`, a result file (13.1) that is absent or valid, and the lane has commits
     over `base`: phase `review`. An invalid result file is a failed attempt whose error text
     is `the result file is invalid: <errors>`;

@@ -2,12 +2,12 @@ import { spawn } from "node:child_process";
 
 export class Stopped extends Error {}
 
-export const live = { child: null, stopping: false, wake: null };
+export const live = { children: new Set(), stopping: false, wake: null };
 
 export function installSignals() {
   const handler = (signal) => {
     live.stopping = true;
-    live.child?.kill(signal);
+    for (const child of live.children) child.kill(signal);
     live.wake?.();
   };
   process.on("SIGTERM", handler);
@@ -26,17 +26,17 @@ export function exec(argv, { cwd, env }) {
   checkpoint();
   return new Promise((resolve, reject) => {
     const child = spawn(argv[0], argv.slice(1), { cwd, env: env ?? process.env, stdio: ["ignore", "pipe", "pipe"] });
-    live.child = child;
+    live.children.add(child);
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (d) => (stdout += d));
     child.stderr.on("data", (d) => (stderr += d));
     child.on("error", (e) => {
-      live.child = null;
+      live.children.delete(child);
       resolve({ code: 127, signal: null, stdout, stderr: `${stderr}${e.message}\n` });
     });
     child.on("close", (code, signal) => {
-      live.child = null;
+      live.children.delete(child);
       resolve({ code: code ?? 128, signal, stdout, stderr });
     });
     if (live.stopping) child.kill("SIGTERM");

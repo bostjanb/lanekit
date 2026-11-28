@@ -12,7 +12,9 @@ import { eligibleTasks } from "./eligibility.mjs";
 import { Refused } from "./errors.mjs";
 import { checkpoint, exec } from "./exec.mjs";
 import { git, gitTry } from "./git.mjs";
-import { claimedTasks, machineClaims } from "./lanes.mjs";
+import { claimedTasks, laneStates, machineClaims, ownCheckout } from "./lanes.mjs";
+import { asList } from "./items.mjs";
+import { run as reconcile } from "./commands/reconcile.mjs";
 import { appendLog, readJournal, readLaneState, runFiles, writeJournal } from "./journal.mjs";
 import { takeLock } from "./lock.mjs";
 import { readActive } from "./machine-state.mjs";
@@ -40,6 +42,43 @@ Work item {id}:
 
 {item}
 `;
+
+// How many open tasks wait on this one, directly or through other open tasks.
+export function unblocks(state, id) {
+  const open = state.records.filter((r) => r.fm.kind === "task" && r.fm.state === "open" && r.stem !== id);
+  const freed = new Set();
+  const todo = [id];
+  while (todo.length) {
+    const on = todo.pop();
+    for (const r of open) {
+      if (freed.has(r.stem) || !asList(r.fm.depends_on).includes(on)) continue;
+      freed.add(r.stem);
+      todo.push(r.stem);
+    }
+  }
+  return freed.size;
+}
+
+// What the worker may take in a lane of `kind`, in the order it takes it (SPEC 8.3): an
+// eligible task of an active plan, or of no plan, that has a model and fits the profile;
+// by priority, and within one priority the task that unblocks the most open tasks first.
+export function workerTasks(ctx, state, kind, log = () => {}) {
+  const { project, machine } = ctx;
+  const freed = new Map();
+  const count = (r) => freed.get(r.stem) ?? freed.set(r.stem, unblocks(state, r.stem)).get(r.stem);
+  return eligibleTasks(state, kind)
+    .filter((r) => {
+      const plan = state.byId.get(r.fm.plan);
+      if (plan?.fm.kind === "plan" && plan.fm.state !== "active") return false;
+      const { model, why } = resolveModel(project, r);
+      const refusal = model === null ? why : profileRefusal(project, machine.profile, r);
+      if (refusal !== null) log(`not starting ${r.stem}: ${refusal}`);
+      return refusal === null;
+    })
+    .sort((a, b) => Number(a.fm.priority ?? 50) - Number(b.fm.priority ?? 50) || count(b) - count(a));
+}
+
+export const laneKind = (lane) => lane.kind ?? "dev";
 
 function fill(template, vars) {
   return template.replace(/\{(id|item|lane|target|outcome|result|findings)\}/g, (_, k) => vars[k]);
@@ -146,6 +185,7 @@ function fail(t, j, message) {
 function newSession(t, j) {
   j.sessionId = t.agent.newSession();
   j.sessionStarted = false;
+  j.resumedAtLimit = false;
 }
 
 function fixRound(t, j, findings, why) {
@@ -187,6 +227,7 @@ async function runAgent(t, j, { model, prompt }) {
   save(t, j);
   const prefix = [];
   if (j.bodyChanged) prefix.push("Note: the item text changed since the last run; read it again below.");
+  if (resume && j.resumedAtLimit) prefix.push("Note: you stopped at the turn limit. Continue the work and finish it.");
   if (j.attempts > 0 && j.lastError) prefix.push(`Note: the previous run failed: ${j.lastError}`);
   const text = prefix.length ? `${prefix.join("\n")}\n\n${prompt}` : prompt;
   const { argv } = t.agent.command({
@@ -198,7 +239,7 @@ async function runAgent(t, j, { model, prompt }) {
     maxTurns: t.run.maxTurns,
   });
   t.log(`agent ${resume ? "resume" : "start"} session=${j.sessionId} model=${model}`);
-  const r = await exec([...t.wrap, ...argv], { cwd: lane.path });
+  const r = await exec([...t.wrap, ...argv], { cwd: lane.path, env: { ...process.env, ...t.ctx.env } });
   const c = t.agent.classify(r);
   appendLog(t.files.log, `agent exit ${r.code}${c.summary ? `: ${c.summary}` : ""}${r.stderr ? `\n${r.stderr}` : ""}`);
   j.turns += c.turns;
@@ -209,7 +250,7 @@ async function runAgent(t, j, { model, prompt }) {
   save(t, j);
   const wip = lanTry(t, ["push", "--force", "origin", `HEAD:${wipRef(t, j.id)}`]);
   if (wip.code !== 0) t.log(`wip push failed: ${wip.stderr.trim()}`);
-  return { failed: !c.ok, errorText: c.errorText, code: r.code, limit: c.limit, retryAt: c.retryAt };
+  return { failed: !c.ok, errorText: c.errorText, code: r.code, limit: c.limit, turnLimit: c.turnLimit === true, retryAt: c.retryAt };
 }
 
 function pauseForLimit(t, res) {
@@ -260,8 +301,17 @@ async function implement(t, j) {
   if (res.limit) return pauseForLimit(t, res);
   const asked = blockedByAgent(t, j);
   if (asked) return asked;
-  if (res.failed) return fail(t, j, describeFailure(res));
   const out = readOutcome(t);
+  if (res.turnLimit && !["done", "blocked"].includes(out?.status)) {
+    if (!j.resumedAtLimit && lanGit(t, ["status", "--porcelain"]).trim() !== "") {
+      j.resumedAtLimit = true;
+      save(t, j);
+      t.log(`${j.id} stopped at the turn limit; resuming the session once`);
+      return "next";
+    }
+    return blockAndPark(t, j, `the agent stopped at the turn limit ${j.resumedAtLimit ? "again after one resume" : "with a clean tree"}`);
+  }
+  if (res.failed) return fail(t, j, describeFailure(res));
   if (out?.status === "blocked") {
     return blockAndPark(t, j, String(out.question ?? out.summary ?? "the agent reported it is blocked"));
   }
@@ -325,7 +375,7 @@ const PRECHECK_ROUNDS = 2;
 async function execLine(t, line, merge = false) {
   const held = await hold(heavyOf(t.ctx), line, { onWait: (holder) => t.log(waitingLine(holder)), between: checkpoint });
   try {
-    return await exec([...t.wrap, "sh", "-c", merge ? `exec 2>&1; ${line}` : line], { cwd: t.ctx.lane.path, env: held.env });
+    return await exec([...t.wrap, "sh", "-c", merge ? `exec 2>&1; ${line}` : line], { cwd: t.ctx.lane.path, env: { ...held.env, ...t.ctx.env } });
   } finally {
     held.release();
   }
@@ -420,6 +470,7 @@ function newJournal(t, rec) {
     agent: t.agent.name,
     sessionId: t.agent.newSession(),
     sessionStarted: false,
+    resumedAtLimit: false,
     attempts: 0,
     round: 0,
     bodyHash: hash(rec.body),
@@ -502,8 +553,18 @@ async function locked(t) {
     t.activity(`waiting for resources: ${short}`);
     return { status: "resources", note: short };
   }
+  if (ownCheckout(lane)) return { status: "busy", note: `lane ${lane.name} is the project's own checkout; the worker does not work in it` };
   healLane(t);
   lanGit(t, ["fetch", "--quiet", "origin"]);
+  if (t.run.reconcile) {
+    try {
+      const { json } = reconcile({ ...ctx, values: { apply: true }, positionals: [], state: undefined });
+      if (json.landed.length) t.log(`reconcile landed ${json.landed.join(", ")}`);
+    } catch (e) {
+      t.log(`reconcile failed: ${e.message.split("\n")[0]}`);
+    }
+  }
+  const kind = laneKind(lane);
   let state = store.load();
   let journal = readJournal(files.journal);
   if (journal) {
@@ -528,16 +589,15 @@ async function locked(t) {
   }
   if (!journal) {
     const mine = claimedTasks(state, (by) => by === actor);
+    // Only a server lane is the worker's alone: elsewhere a claim without a journal is a
+    // session's, and so is a tree with changes or commits that no remote holds.
+    const busy = kind === "server" ? null : mine.length ? `${mine[0].stem} is claimed there without a journal of the worker` : (laneStates({ ...ctx, state }).find((l) => l.name === lane.name)?.busy ?? null);
+    if (busy) return { status: "busy", note: busy };
     if (mine.length) {
       journal = newJournal(t, mine[0]);
     } else {
-      let next = eligibleTasks(state, "server").find((r) => {
-        const { model, why } = resolveModel(project, r);
-        const refusal = model === null ? why : profileRefusal(project, machine.profile, r);
-        if (refusal !== null) t.log(`not starting ${r.stem}: ${refusal}`);
-        return refusal === null;
-      });
-      const fallback = next ? false : idleWork(t, state);
+      let next = workerTasks(ctx, state, kind, t.log)[0];
+      const fallback = next || kind !== "server" ? false : idleWork(t, state);
       if (!next && !fallback) {
         if (project.services.down.length && readActive(home) === project.project && machineClaims(state, machine).length === 0) {
           down(ctx);
@@ -551,7 +611,7 @@ async function locked(t) {
         t.activity(`idle: ${held}`);
         return { status: "idle", note: held };
       }
-      const decision = startDecision(ctx, state, (other, r) => resolveModel(other, r).model !== null);
+      const decision = ctx.slots === "worker" ? { action: "start" } : startDecision(ctx, state, (other, r) => resolveModel(other, r).model !== null);
       if (decision.action === "wait") {
         const note = `${decision.active} task(s) already claimed on this machine across projects (maxActiveLanes ${decision.cap})`;
         t.log(`waiting: ${note}`);

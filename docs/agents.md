@@ -49,6 +49,7 @@ prompt files are passed to the adapter as they are; the runner does not interpre
 | --- | --- |
 | `ok` | the run succeeded |
 | `limit` | the run failed because of a usage or rate limit; never true when `ok` |
+| `turnLimit` | the agent stopped because it reached `maxTurns`; the runner resumes the session once when the tree holds changes (SPEC 8.4) |
 | `lostSession` | the run failed because the agent no longer has the session; never true when `ok` |
 | `retryAt` | ISO time at which the limit resets, when the output states one in the future; else `null` |
 | `errorText` | the text of the failure; empty when `ok` |

@@ -10,7 +10,7 @@ import { createStore } from "../src/store.mjs";
 import { clip } from "../src/ui/console.mjs";
 import { entryOf, initialView, oldestFirst, reduce, renderInbox, toKey } from "../src/ui/inbox.mjs";
 import { NOW, fixture } from "./fixtures.mjs";
-import { git, lk, lkOk, setup, storeDir } from "./helpers.mjs";
+import { git, lk, lkOk, setup, storeDir, waitFor } from "./helpers.mjs";
 
 const key = (ch, name = ch) => toKey(ch, { name });
 const ENTER = toKey("\r", { name: "return" });
@@ -320,8 +320,8 @@ test("the terminal driver draws on the alternate screen, redraws and syncs on it
   let syncs = 0;
   const refresh = con.refresh;
   con.refresh = () => (refreshes += 1, refresh());
-  const done = drive(con, input, output, { redrawMs: 10, syncMs: 25, startSync: (cb) => (syncs += 1, setTimeout(() => cb(syncs === 1 ? "no route" : null), 1)) });
-  await new Promise((r) => setTimeout(r, 120));
+  const done = drive(con, input, output, { redrawMs: 10, syncMs: 80, startSync: (cb) => (syncs += 1, setTimeout(() => cb(syncs === 1 ? "no route" : null), 1)) });
+  await waitFor(() => refreshes >= 3 && syncs >= 2, "three redraws and two syncs");
   input.write("r");
   input.write("q");
   await done;
