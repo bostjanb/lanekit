@@ -26,7 +26,7 @@ const task = (w, title, ...args) => lkOk(w.env, ["new", "task", "--title", title
 const calls = (w) => (fs.existsSync(`${w.scenario}.calls`) ? fs.readFileSync(`${w.scenario}.calls`, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
 const worked = (w) => calls(w).map((c) => /Work item (\S+):/.exec(c.prompt)[1]);
 const item = (w, id) => fs.readFileSync(path.join(storeDir(w.env), "items", `${id}.md`), "utf8");
-const state = (w, id) => /^state: (.+)$/m.exec(item(w, id))[1];
+const state = (w, id) => /^state: (.+)$/m.exec(item(w, id))?.[1];
 const worker = (w, ...args) => lkOkIn(w.env, w.env.proj, ["run", ...args]);
 const machineJson = (w, change) => {
   const json = JSON.parse(fs.readFileSync(w.env.machine, "utf8"));
