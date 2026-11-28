@@ -8,6 +8,9 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- `lk reconcile`: marks the tasks in review as landed when git shows their work in the land
+  or integration branch (or a branch named with `--into`). A dry run unless `--apply`;
+  candidates land only when named in `--accept`. See SPEC 7.2.
 - `lk --version` (and `-v`) prints the version. See SPEC 4.3.
 - `minVersion` in the project file: a command that writes to the store, run by an older
   `lk`, is refused with exit 2; reads still work. See SPEC 1.3.

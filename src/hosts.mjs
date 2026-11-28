@@ -1,6 +1,7 @@
 import { heartbeatStale } from "./activity.mjs";
 import { expandHome, laneActor } from "./config.mjs";
 import { gitTry } from "./git.mjs";
+import { RECONCILE_ACTOR } from "./merged.mjs";
 import { weightOf } from "./progress.mjs";
 
 const DAY = 86400000;
@@ -96,7 +97,7 @@ export function lanesAndHosts(state, now = new Date(), activities = [], checkout
   for (const r of state.records) {
     if (r.fm.kind !== "task" || r.fm.state !== "landed") continue;
     const by = lander(r);
-    if (!by || by.actor === r.fm.claimed_by || by.at > t) continue;
+    if (!by || by.actor === r.fm.claimed_by || by.actor === RECONCILE_ACTOR || by.at > t) continue;
     forOthers.set(by.actor, [...(forOthers.get(by.actor) ?? []), by.at]);
     if (!byActor.has(by.actor)) byActor.set(by.actor, []);
   }

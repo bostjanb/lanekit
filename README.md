@@ -395,6 +395,7 @@ This table is generated from the `meta` block of each command.
 | --- | --- |
 | `lk start [<id>] [--stacked] [--tier <t>]` | Inside a lane: claim a task and reset the lane branch |
 | `lk land [--no-item] [--to <branch>] [--force]` | Inside a lane: rebase, gate, push, mark the task landed |
+| `lk reconcile [--into <branch>]... [--apply] [--accept <ids>]` | Land the tasks in review whose work git shows as merged; a dry run without --apply |
 
 **Agents**
 
@@ -424,6 +425,7 @@ Notes on a few commands:
 - `lk claim <id> --stacked` also accepts a task whose open dependencies are all tasks in `review`.
 - `lk done <id>` moves a claimed task to `review`. With `--landed` it moves to `landed` and records the commit range. Inside a lane, when the lane has no commit past `origin/<landBranch>` and `origin/review/<id>` does not exist, there is nothing to merge: a task that declares no `paths` lands at once, with a run record that says so (read-only reviews, dry runs, notes); a task that declares `paths` is refused with a hint, and `--nothing-to-merge` lands it anyway. `--commits`, or running outside a lane, skips the check.
 - `lk land --to <branch>` pushes to another branch. `lk land --no-item` lands without a task.
+- `lk reconcile` is for work that was merged outside lanekit, for example by hand on the git host. It fetches, then compares every task in `review` with `origin/<landBranch>`, `origin/<integrationBranch>` and each `--into <branch>`, and prints a table: `merged` (the review branch, or the commit recorded by `lk done` when the branch is gone, is in the target), `partly merged` (the branch moved on after a merge), `candidate` (only a commit subject or a renamed branch names the task) and `no evidence`. It writes nothing until you pass `--apply`, which marks the `merged` tasks landed in one store commit, with the time of the merge as `landed_at`. A candidate lands only when you name it: `--apply --accept DEMO-0007,DEMO-0009`. A partly merged task is never landed. It deletes no branch, and a second run prints `nothing to reconcile`.
 - `lk up` first stops another active project on this machine, unless that project has a task claimed from this machine.
 
 ## Item format

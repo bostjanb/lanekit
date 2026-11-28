@@ -406,6 +406,7 @@ is always released on exit, including on failure.
 | `lk up`, `lk down` | See 6.3 |
 | `lk start [<id>] [--stacked]` | See 6.4 |
 | `lk land [--no-item] [--to <branch>] [--force]` | See 7 |
+| `lk reconcile [--into <branch>]... [--apply] [--accept <ids>]` | See 7.2 |
 | `lk run`, `lk pause`, `lk resume`, `lk accept <id> [--force]`, `lk reject` | See 8 |
 | `lk agent-guide`, `lk brief`, `lk results`, `lk exclusive`, `lk precheck` | See 13 |
 | `lk help`, `lk <command> --help` | Print usage |
@@ -539,6 +540,45 @@ lacks; for a candidate, its commits (newest first) and renamed branches; and, fo
 and `candidate`, where it landed: the first commit on the target's first-parent line that
 contains the evidence tip (the tip itself when it sits on that line, otherwise the merge
 that brought it in) and that commit's committer time.
+
+### 7.2 `lk reconcile`
+
+`lk reconcile [--into <branch>]... [--apply] [--accept <ids>]` marks as landed the tasks in
+`review` whose work was merged outside lanekit. It never touches a task in another state.
+
+- **Checkout.** It reads the lane it runs in, else the project root when that is a
+  repository, else the first registered lane of the project that is one; without any it is
+  a usage error. It runs `git fetch --prune origin` there, unless `--offline`.
+- **Targets.** Every branch among `landBranch`, `integrationBranch` and each `--into` that
+  exists on origin. A missing one is a warning line; when none exists it exits 1 naming the
+  keys and branches. Nothing is guessed.
+- **Dry run** (no `--apply`). Prints `targets: ...`, then the verdicts of 7.1 grouped
+  strongest first: each `merged` task with the rule, the evidence commit, the target and the
+  merge time; each `partly merged` task with the count of commits outside the target; each
+  `candidate` with its commits or renamed branches; the ids without evidence on one line. A
+  task whose result is red is marked `(red result)`. The last line is
+  `dry run: lk reconcile --apply lands <n>`, or `nothing to reconcile`. It writes nothing.
+- **`--apply`.** One store commit `reconcile: <n> landed (<branch>[, <branch>])` sets, per
+  task with the verdict `merged`, `state: landed`, `landed_at` to the committer time of the
+  landing commit of 7.1 (the time of the run when there is none) and appends the run record
+  `- <now> reconcile landed commits=<landing commit> — merged into <branch>; evidence <rule> <tip>`.
+  `claimed_by`, `review_at` and `stacked_on` are kept. The verdicts are computed again on
+  each attempt of the write (4.2). With nothing to land there is no commit and the output
+  is `nothing to reconcile`, so a second run changes nothing. A red result does not stop the
+  landing: the merge is a fact. No branch is deleted. `--offline` with `--apply` is a usage
+  error.
+- **`--accept <ids>`** (comma-separated) lands the named `candidate` tasks as well, with
+  `accepted as merged into <branch>` in the run record. An id that is already landed, or
+  whose verdict is `merged`, is accepted silently. An unknown id is a usage error; an id in
+  another state, or with the verdict `partly merged` or `no evidence`, is refused (exit 2)
+  and nothing is written. A `partly merged` task is never landed by reconcile.
+- **After the landing** it prints `still in review: ...` with the counts left, a warning for
+  each landed task with an entry of `stacked_on` that stays in `review`, and the gap
+  reminders of `lk done --landed` (12).
+- **`--json`**: `{ targets, missing, applied, landed, verdicts, warnings }`; each verdict is
+  the object of 7.1 plus `red` and `lands`.
+
+The run-record actor `reconcile` is not a lane (9.6).
 
 ## 8. Runner and recovery
 
@@ -937,7 +977,8 @@ for each machine:
   last `landed` run record (2.4) names this actor while `claimed_by` names another. A lane
   that gates and lands the reviews of other lanes has no claims of its own, so this is its
   work. Such an actor gets a row even without a claimed task, and the time of its latest
-  such landing counts for `idle since`.
+  such landing counts for `idle since`. A landing recorded by the actor `reconcile` (7.2) is
+  nobody's: it gets no row and no credit, and the task counts for `claimed_by`.
 
 - every lane of this project registered in the machine file (1.4) has a row, even without
   claims. Its checkout is probed with `git status --porcelain` and `git rev-list --count HEAD

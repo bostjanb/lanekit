@@ -3,6 +3,9 @@ import { git, gitTry } from "./git.mjs";
 // Strongest first: across several targets a task takes its strongest verdict.
 export const VERDICTS = ["merged", "partly merged", "candidate", "no evidence"];
 
+// The run-record actor of a landing that reconcile made from this evidence. It is not a lane.
+export const RECONCILE_ACTOR = "reconcile";
+
 const REMOTE = "refs/remotes/origin/";
 const SHA = /^[0-9a-f]{7,40}$/;
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

@@ -132,6 +132,14 @@ test("a lane that lands another lane's task is credited: a row, the idle time an
   assert.equal(line.stat, "no history yet  landed for others 14d 2");
 });
 
+test("a landing made by reconcile is no lane's work: no row and no credit, the task counts for its claimant", () => {
+  const body = `## Runs\n\n- ${hoursAgo(5)} server:s review\n- ${hoursAgo(4)} reconcile landed commits=abc1234 — merged into main; evidence branch abc1234\n`;
+  const model = lanesAndHosts(build([{ ...landed(1, "server:s", { claimed: 9, at: 4 }), body }]), NOW);
+  assert.deepEqual(model.machines.map((m) => m.machine), ["server"]);
+  assert.equal(actor(model, "server:s").landedForOthers14, 0);
+  assert.equal(actor(model, "server:s").idleSince, hoursAgo(4));
+});
+
 test("a task without a run log, or landed by its own lane, credits nobody else", () => {
   const model = lanesAndHosts(world(), NOW);
   assert.ok(model.machines.flatMap((m) => [m, ...m.actors]).every((x) => x.landedForOthers14 === 0));
