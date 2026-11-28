@@ -6,6 +6,8 @@ The plan lives in a plain git repository, the store. It holds tasks, questions a
 
 lanekit is a command line tool, `lk`. It needs Node 22 or newer and has no dependencies.
 
+The documentation is in [docs/](docs/index.md): getting started, working through an agent, concepts, the daily loop, the worker, the console and configuration, one page each, and [every command](docs/commands.md).
+
 ## The problem
 
 Say you work on one project in three clones at the same time, and some of them are on another machine. Or some of the work is done by coding agents. Then you need answers to simple questions:
@@ -892,7 +894,7 @@ Run these inside a lane:
 
 `lk run` is the worker of a machine. Started at a workspace root it serves every project the machine file lists under `projects`, first priority first, and fills the free lanes up to the profile's `maxActiveLanes`: every `server` lane, and a `dev` lane only when no session is in it (no claim, a clean tree, nothing unpushed). It takes tasks of `active` plans and tasks without a plan, by priority, and within a priority the task that unblocks the most others. `lk run --until-empty` stops when nothing is left, `lk run --lane <name>` works one lane. A task whose agent stops at the turn limit is resumed once; a task that keeps failing becomes `needs-input`, its work is parked, and the worker goes on.
 
-A run can be bounded: `--project <name>` and `--plan <id>` (each may repeat) take only those projects and plans, `--tasks <n>` stops after that many tasks, `--for 2h` and `--until 18:30` stop starting tasks at that time, and Ctrl-C once lets the running tasks end and takes no more, twice parks them with their work. `lk run --plan launch --tasks 3` is a few queued tasks on the dev machine. The worker never works in a lane that is the project's own checkout, because it resets and cleans the lane it works in, unless that lane was registered with `lk lane add <name> --own --worker`; even then it takes the lane only with no claim, a clean tree and nothing unpushed. See [docs/queue.md](docs/queue.md).
+A run can be bounded: `--project <name>` and `--plan <id>` (each may repeat) take only those projects and plans, `--tasks <n>` stops after that many tasks, `--for 2h` and `--until 18:30` stop starting tasks at that time, and Ctrl-C once lets the running tasks end and takes no more, twice parks them with their work. `lk run --plan launch --tasks 3` is a few queued tasks on the dev machine. The worker never works in a lane that is the project's own checkout, because it resets and cleans the lane it works in, unless that lane was registered with `lk lane add <name> --own --worker`; even then it takes the lane only with no claim, a clean tree and nothing unpushed. See [docs/worker.md](docs/worker.md).
 
 One tick takes the next eligible task, runs the agent command to implement it, optionally runs a review agent, runs the `gate`, and publishes the commits to `refs/heads/review/<id>` with the item in state `review`. It never pushes to `landBranch` or `integrationBranch`. A person lands the work with `lk accept <id>` in a dev lane, or sends it back with `lk reject <id> --note ...`. A rejected review branch is kept under `refs/wip/rejected/<id>`.
 

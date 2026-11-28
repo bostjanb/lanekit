@@ -1,0 +1,181 @@
+# Configuration
+
+Every setting, where it lives and its default. [SPEC.md](../SPEC.md) sections 1.3, 1.4 and 8.1 hold the exact rules.
+
+| Where | What | Changed with |
+| --- | --- | --- |
+| the store, `config/project.json` | the project settings: gate, branches, agents, the worker | `lk config set <key> <value>` |
+| the store, `config/machines/<machine>.json` | one profile per machine | `lk config set --machine <m> <key> <value>` |
+| the store, `config/agents/` | the guide and the prompts for agents | edit, then `lk workspace sync` |
+| `<workspace>/.lanekit/workspace.json` | which project and which store this folder is | `lk init` writes it |
+| `~/.config/lanekit/machine.json` | this machine: its name, lanes, projects | lk writes it; `lk config` does not |
+| a portfolio repository | which host works which project | `lk host ...`, `lk project priority` |
+
+## Settings in the store
+
+`lk init` puts the project settings in the store, so the project repository holds no lanekit file and every machine reads the same settings.
+
+```
+lk config get                  # everything
+lk config get gate
+lk config set gate '["npm test"]'
+lk config set branches.work lanekit/next
+```
+
+Each change is one store commit that names the key and the actor. A value is JSON when it parses as JSON, else a string. For a day after the gate or the precheck changed, the dashboard shows a hint, and `lk check` warns when `config/project.json` was last changed by hand.
+
+Keep the gate itself in a script of the repository (`"gate": ["scripts/gate.sh"]`), so that a branch can change what its gate runs and such a change goes through review.
+
+**The guide for agent sessions** is `config/agents/AGENTS.md` in the store. `lk workspace sync` writes it to `AGENTS.md` at the workspace root with a `CLAUDE.md` that imports it, and `lk sync` keeps both current. Neither overwrites a file that lk did not write, unless you pass `--force`.
+
+## Project settings
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `project` | required | the project name |
+| `idPrefix` | required | uppercase letters and digits; ids are `<idPrefix>-<number>` |
+| `branches.base` | the remote's default branch | the project's own branch |
+| `branches.work` | `branches.base` | the branch lanekit lands on. When it differs from the base branch, nothing in lanekit pushes to the base branch |
+| `branches.deleteMerged` | `false` | `lk reconcile --apply` deletes the remote branch `review/<id>` of a landed task once the base branch holds it |
+| `branches.archiveTags` | `false` | push a tag `archive/<id>` at the tip of each branch before it is deleted |
+| `gate` | none | commands that must pass before a landing is pushed. The first failure stops it |
+| `precheck` | none | cheap commands for `lk precheck`; the worker runs them before it publishes |
+| `sets` | none | named lighter check sets, `{ "<name>": { "gate": [...], "precheck": [...] } }`; a machine profile picks one with `set` |
+| `serialPaths` | none | paths where two branches cannot both add a file; see [The daily loop](daily-loop.md#serial-paths) |
+| `bundle` | none | `{ "min": 3, "maxGates": 4 }`. With this block the worker bundles review work by itself. `maxGates` is the most gate runs one bundle spends on finding a red task |
+| `lane.setup` | none | commands that `lk lane create` runs in the new clone |
+| `lane.copy` | none | files that `lk lane create` copies from the main checkout, if they exist |
+| `lane.pathTemplate` | `<workspace>/lanes/<name>` in a workspace | where `lk lane create` puts the clone, with `{parent}`, `{dir}`, `{project}` and `{lane}`. Without a workspace the default is `{parent}/{dir}-lane-{lane}` |
+| `services.up`, `services.down` | none | commands for `lk up` and `lk down` |
+| `agent` | see below | tiers, efforts, models and rules for agents |
+| `run` | none | the worker; see [The run block](#the-run-block) |
+| `gaps` | none | the gap register; see [Gaps](gaps.md) |
+| `minVersion` | none | `major.minor.patch`. A command that writes to the store, run by an older lk, is refused; reads still work |
+
+The older names `integrationBranch` (for `branches.base`) and `landBranch` (for `branches.work`) still work. Any other top-level key is an error.
+
+Every command string runs through `sh -c` in the lane's folder. `{lane}` is replaced by the lane name, and in gate commands `{base}` by `origin/<work branch>`.
+
+### The agent block
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `agent.tiers` | `["fast", "standard", "deep"]` | the tiers, weakest first |
+| `agent.efforts` | `["low", "medium", "high"]` | the efforts a task may name |
+| `agent.models` | none | a model name per tier. The worker starts a task with the model of its tier, and does not start a task whose tier has no model |
+| `agent.rules` | none | a file of standing rules that `lk brief` adds to every brief |
+
+### The run block
+
+The worker serves a project only when it has a `run` block; `lk config set run '{}'` is enough.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `maxTurns` | 250 | the turn limit of one agent run |
+| `attempts` | 3 | failed runs before a task is parked as `needs-input` |
+| `implementPrompt` | built in | a prompt file for the build step |
+| `reviewPrompt` | none | a prompt file for the review step. Without it there is no review step |
+| `reviewModel` | none | the model of the review step |
+| `reviewRounds` | 2 | fix rounds after a review or a red gate before the task is parked |
+| `pollSec` | 120 | how long an idle worker waits before it looks at the stores again |
+| `reconcile` | `false` | each tick first lands the review tasks that git shows as merged |
+| `maxTasksPerDay` | none | the most tasks a lane starts in one day |
+| `stopAfterFailures` | none | pause the machine after this many tasks in a row ended in `needs-input` |
+| `unansweredPolicy` | `next` | `next`: go on with the next task while one waits for an answer. `wait`: start nothing until it is answered |
+| `whenIdle.gaps` | none | `{ "max", "severity", "paths", "tier" }`: with nothing eligible, make one task that closes up to `max` open gaps |
+| `models` | `{}` | older form, for tasks without a tier. Prefer `agent.models` |
+
+In prompt files `{id}`, `{item}`, `{lane}`, `{target}`, `{outcome}`, `{result}` and `{findings}` are replaced.
+
+## Machine profiles
+
+One file per machine in the store: which tiers and roles the machine takes, what it provides, how many tasks it holds, and its check set. The keys and their defaults are in [The worker](worker.md#machine-profiles).
+
+## The workspace file
+
+`<workspace>/.lanekit/workspace.json` names the project and the store, and optionally `checkout`, the folder of the main checkout (`code` by default). lk finds it by walking up from the folder you are in.
+
+A project set up before workspaces keeps its settings in a file `lanekit.json` in the repository, with the same keys plus `store.remote` and `store.branch` (default `main`). `lk config migrate --workspace <dir>` moves them to the store and writes the workspace file; from then on the store's settings win.
+
+## The machine file
+
+`~/.config/lanekit/machine.json`. lk writes it when you add or remove a lane or a project, and keeps keys it does not know.
+
+```json
+{ "machine": "laptop", "user": "sam",
+  "projects": [ { "name": "demo", "path": "~/dev/demo-workspace", "priority": 10, "group": "web" } ],
+  "lanes": [ { "project": "demo", "name": "a", "path": "~/dev/demo-workspace/lanes/a", "kind": "dev" } ] }
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `machine` | the host name | the machine name. The actor of a lane is `<machine>:<lane>` |
+| `actor` | the host name | who a command acts as outside a lane |
+| `user` | `user` | the name whose questions the dashboard shows under "Needs you" |
+| `projects` | none | `name`, `path`, `priority` (lower is more important, default 100) and `group` (a free label) |
+| `lanes` | none | `project`, `name`, `path`, `kind` (`dev` or `server`). A lane name is lowercase letters and digits |
+| `portfolio` | none | `remote`, `branch` (default `main`) and `root`, where `lk machine sync` makes workspaces (default `~/lanekit`) |
+| `runner` | see below | the worker on this machine |
+
+### The runner block
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `agent` | `claude-code` | the [adapter](agents.md) |
+| `bin` | `claude` | the agent's executable |
+| `wrap` | none | a prefix for every agent and gate command line, for example a sandbox |
+| `minFreeMemMb` | 1500 | the worker takes no task with less free memory. A profile's value replaces it |
+| `minFreeDiskGb` | 5 | nor with less free disk |
+| `idleSleepSec` | 300 | the pause after a tick that found nothing |
+| `limitSleepSec` | 1800 | the pause after a usage limit without a reset time |
+| `heavy` | `[]` | heavy command prefixes. A profile's value replaces it |
+| `heartbeatSec` | 600 | the longest the worker leaves its heartbeat unwritten, from 60 to 600 |
+
+## A portfolio for several hosts
+
+With more than one host, keep the list of projects and who works what in one place: a private git repository with a single file, `portfolio.json`. It names repositories, stores and hosts and holds no task text, so the stores stay separate.
+
+```json
+{
+  "projects": [
+    { "name": "demo", "repository": "git@example.com:team/demo.git", "priority": 10, "group": "web" },
+    { "name": "docs", "repository": "git@example.com:team/docs.git", "store": { "remote": "git@example.com:team/docs-planning.git" }, "priority": 20 }
+  ],
+  "hosts": {
+    "laptop": { "projects": { "demo": { "lanes": 2 }, "docs": { "lanes": 1 } } },
+    "server": { "projects": { "demo": { "lanes": 3, "kind": "server", "priority": 5 } } }
+  }
+}
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `projects[].name`, `.repository` | required | the name is unique |
+| `projects[].store` | the `lanekit/store` branch of the repository | `{ remote, branch }`; with a `remote`, the branch defaults to `main` |
+| `projects[].priority`, `.group` | 100, none | one order for the whole portfolio |
+| `hosts.<name>.projects.<p>.lanes` | 1 | the lanes the host keeps for the project, and the most tasks its worker holds there at once |
+| `hosts.<name>.projects.<p>.kind` | `dev` | the kind of a lane that is created |
+| `hosts.<name>.projects.<p>.priority` | the project's | the host's own priority for the project |
+| `hosts.<name>.paused` | absent | `{ until, reason }`, written by `lk pause` |
+
+On a new host, one command sets everything up:
+
+```
+lk machine sync --portfolio git@example.com:team/portfolio.git --root ~/work --name server
+```
+
+It clones each assigned project into `<root>/<name>` as a workspace, creates the lanes and writes the machine file. A project the machine already registers keeps its place. Later runs need no flags and change only what the portfolio changed.
+
+A host works a project only when both sides agree: the portfolio assigns it there, and the project's store has a profile for the host (`lk config set --machine server lanes 3`, run in that project). `lk machine sync` says which project waits for a profile. The worker reads the portfolio at every check, so a project taken off a host, a new priority or a lower `lanes` applies without logging in to the host.
+
+With a portfolio, `lk pause --machine server` pauses that host for all its projects in one commit, from any machine that uses the same portfolio. `lk pause --project <dir>` pauses one project only, through its store.
+
+## Environment
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `LANEKIT_HOME` | `~/.local/share/lanekit` | store checkouts, locks, run journals, logs |
+| `LANEKIT_MACHINE` | `~/.config/lanekit/machine.json` | the path of the machine file |
+| `LANEKIT_FRESH_SEC` | 30 | a read command skips the fetch when the last sync is younger; 0 always fetches |
+| `LANEKIT_SLOW_SYNC_SEC` | 5 | a slower sync prints which git step was slowest |
+| `NO_COLOR` | unset | turns colour off |

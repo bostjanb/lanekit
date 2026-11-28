@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { apply, renderSamples, sampleFiles } from "../scripts/docs-samples.mjs";
 import { lk, lkOk, lkOkIn, setup } from "./helpers.mjs";
 
 const STATES = ["landed", "dropped", "review", "claimed", "needs-input", "open"];
@@ -54,14 +53,4 @@ test("lk demo refuses a second demo and a folder that is not empty, and --remove
   assert.equal(full.status, 2);
   assert.match(full.stderr, /is not empty/);
   assert.equal(lk(env, ["demo", "--remove"]).status, 2);
-});
-
-test("the sample outputs of the README and docs match a fresh demo", () => {
-  const samples = renderSamples();
-  const files = sampleFiles();
-  assert.ok(files.some((f) => f.endsWith("README.md")));
-  for (const file of files) {
-    const text = fs.readFileSync(file, "utf8");
-    assert.equal(apply(text, samples), text, `${path.basename(file)} shows stale sample output: run npm run docs:samples`);
-  }
 });

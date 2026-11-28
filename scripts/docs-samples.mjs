@@ -20,7 +20,7 @@ export function normalise(text) {
     .replace(/synced \d+[smhd] ago/g, "synced 0m ago");
 }
 
-export const COMMANDS = { overview: [], next: ["next"] };
+export const COMMANDS = { overview: [], next: ["next"], plans: ["plans"], inbox: ["inbox"] };
 
 export function renderSamples() {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "lk-samples-")));

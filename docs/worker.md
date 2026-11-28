@@ -1,56 +1,166 @@
-# The worker as a service
+# The worker
 
-`lk run` is one process per account and machine. A service keeps it running through a
-dropped SSH session, a crash and a restart of the machine, and `lk worker` manages it. Run
-every command in the workspace of a project the machine serves.
+`lk run` is the worker of a machine: one process that takes tasks by itself, starts a coding agent for each, checks the result and publishes it for review. It never pushes to the work branch or the base branch. A person, or a bundle, lands what it made.
 
-## Install
+This page covers how the worker chooses and works a task, how to run it as a service, how to pause it from anywhere, and the machine profile that says what each machine may take.
+
+## What it needs
+
+- A `run` block in the project settings, even an empty one (`lk config set run '{}'`), and a model for the tasks it should take: `agent.models` maps a tier to a model name.
+- A coding agent on the machine. The only adapter is `claude-code`, the Claude Code CLI; see [Agent adapters](agents.md).
+- A lane it may use, and a profile for the machine (below).
+- Plans in state `active`. The worker takes tasks of active plans and tasks without a plan, nothing else.
+
+```
+lk config set agent.models '{"fast":"haiku","standard":"sonnet","deep":"opus"}'
+lk config set --machine server lanes 2
+lk lane create s --kind server
+lk run --once          # one pass, to see it work
+```
+
+## Which lanes it uses
+
+A `server` lane is the worker's alone. A `dev` lane is shared with sessions, so the worker uses it only while nothing shows a session there: no task claimed by the lane, a clean working tree and no commit that no remote holds. It never works in the project's own checkout, because it resets and cleans the lane it works in, unless that lane was registered with `lk lane add <name> --own --worker`.
+
+A lane where the worker left a journal is continued first, whatever else waits.
+
+## Which task it takes
+
+For each free lane, the first task that
+
+- is eligible for the lane's kind ([Concepts](concepts.md#eligible));
+- belongs to a plan in state `active`, or to no plan;
+- has a model, and fits the machine's profile: its tier and role are ones the machine takes, and the machine provides everything the task `needs`.
+
+The order is `priority` (lower first); within one priority the task on which the most open tasks depend, directly or through others; then the plan's phase order and the id.
+
+Projects are served by their priority on the machine, then by name. The worker starts a task only while the tasks this machine holds claimed, over all its projects, are fewer than the profile's `lanes`. The lanes run side by side in the one process.
+
+## One task, start to finish
+
+```mermaid
+flowchart TD
+  sync["sync the store"] --> paused{"paused, or short<br>of memory or disk?"}
+  paused -->|yes| rest["do nothing this tick"]
+  paused -->|no| journal{"journal of an<br>interrupted task?"}
+  journal -->|yes| phase
+  journal -->|no| take["take the next task:<br>claim it, cut the lane branch,<br>write the journal"]
+  take --> phase["implement: run the agent"]
+  phase --> rv["review: a second agent,<br>when a review prompt is set"]
+  rv -->|findings| phase
+  rv -->|pass| gate["precheck and gate"]
+  gate -->|red| phase
+  gate -->|green| publish["publish to review/&lt;id&gt;<br>task state: review"]
+  phase -->|"blocked, or out of attempts"| park["park the work,<br>task state: needs-input"]
+```
+
+The store says what is claimed, a local journal says how far the lane got, and the lane's tree holds the work. Every step is recorded before it starts, so a tick after a crash or a reboot reads all three and continues at the recorded phase with the same agent session. At most the last agent run is lost.
+
+When a task stops:
+
+- The agent stops at the turn limit with changes in the tree: the same session is resumed once. A second stop, or a stop with a clean tree, makes the task `needs-input` and parks the work under `refs/wip/<machine>/<lane>/<id>`.
+- Any other failure is tried `run.attempts` times (3 by default), then the task is `needs-input` and parked the same way.
+- The agent asks a question (`lk block`): the task waits for its answer. With `unansweredPolicy` `next`, the default, the lane goes on with the next task; with `wait` it starts nothing until the answer.
+- A usage limit pauses the machine until the time the limit resets, or `limitSleepSec` later. It does not count as an attempt.
+
+In each case the lane is reset and the worker goes on.
+
+## When there is nothing to do
+
+The worker looks at the stores again every `run.pollSec` seconds (120 by default), and at once when a lane finishes a task. It starts when a task gets its green light: an answer arrives, a dependency lands, a plan becomes active.
+
+Three optional things fill or bound the idle time:
+
+- `run.reconcile: true`: each tick first lands the tasks in review whose work git shows as merged.
+- A `bundle` block in the project settings: a worker on a machine with the full check set lands review work as a bundle, when `bundle.min` tasks are ready, or when some are and nothing else is left. See [The daily loop](daily-loop.md#bundles).
+- `run.whenIdle.gaps`: when no task is eligible, the worker makes one task to close a few open [gaps](gaps.md).
+
+For a machine that works alone for days: `run.maxTasksPerDay` caps the tasks a lane starts per day, and `run.stopAfterFailures` pauses the machine after that many tasks in a row ended waiting for input.
+
+## A bounded run
+
+On your own machine the worker can work off a few queued tasks and stop.
+
+| Option | What it does |
+| --- | --- |
+| `--once` | one pass; waits for the lanes it started |
+| `--until-empty` | exits when no lane is running and none can start, and prints why |
+| `--project <name>`, `--plan <key>` | only those projects and plans; each may repeat |
+| `--tasks <n>` | at most `n` tasks. A task continued from a journal is not counted |
+| `--for 2h`, `--until 18:30` | a deadline; nothing starts after it and the running tasks end |
+| `--lane <name>` | that lane only; `lk run` inside a lane's folder does the same |
+
+`lk run --plan launch --tasks 3` is the usual form. Ctrl-C once lets the running tasks end and takes no more. Ctrl-C twice stops them at once and parks them: the work goes to `refs/wip/<machine>/<lane>/<id>`, a patch file is written next to the run's log, and the task is `open` again with a note that names both.
+
+## Run it as a service
+
+A service keeps the worker running through a dropped SSH session, a crash and a restart of the machine. Run these in the workspace of a project the machine serves.
 
 ```
 lk worker install --dry-run     # what would be written and run, nothing done
 lk worker install
 ```
 
-On **Linux** it writes `~/.config/systemd/user/lanekit-worker.service`, runs `systemctl
---user daemon-reload` and `enable --now`, and turns lingering on (`loginctl enable-linger`),
-which is what keeps a user service running after logout and starts it at boot. When your
-account may not do that it prints the one command to run once with `sudo`.
+On **Linux** it writes `~/.config/systemd/user/lanekit-worker.service`, runs `systemctl --user daemon-reload` and `enable --now`, and turns lingering on (`loginctl enable-linger`), which keeps a user service running after logout and starts it at boot. When your account may not do that, it prints the one command to run once with `sudo`.
 
-On **macOS** it writes `~/Library/LaunchAgents/dev.lanekit.worker.plist` and loads it into
-your login session with `launchctl bootstrap`. A launchd agent starts when you log in, not
-at boot. Its output goes to `$LANEKIT_HOME/logs/worker.log`.
+On **macOS** it writes `~/Library/LaunchAgents/dev.lanekit.worker.plist` and loads it into your login session. A launchd agent starts when you log in, not at boot. Its output goes to `$LANEKIT_HOME/logs/worker.log`.
 
-The service runs the node and the lk that installed it, in the workspace, with the `PATH`
-of the installing shell. After `git pull` in the checkout of lk the running worker still
-has the old code: `lk worker stop`, then `lk worker start`. It is restarted ten seconds
-after a failure, not after it ended by itself.
-
-## Day to day
+The service runs the node and the lk that installed it, with the `PATH` of the installing shell. After you update lk, the running worker still has the old code: `lk worker stop`, then `lk worker start`. It is restarted ten seconds after a failure, not after it ended by itself.
 
 | Command | What it does |
-|---|---|
+| --- | --- |
 | `lk worker status` | `worker: working`, `idle`, `paused`, `stopped` or `not installed`, with the task of each lane and the age of its heartbeat |
 | `lk worker logs` | follow the log (`--lines 100`, `--no-follow`) |
 | `lk worker stop` | the worker takes nothing new and ends when its running tasks have ended; it stays stopped |
-| `lk worker stop --now` | the running tasks are parked: their work goes to `refs/wip/<machine>/<lane>/<id>`, a patch is written and the task is open again |
+| `lk worker stop --now` | the running tasks are parked with their work, as after Ctrl-C twice |
 | `lk worker start` | start it again |
 | `lk worker uninstall` | stop it and remove the unit or the agent |
 
-`stop` is Ctrl-C once and `stop --now` Ctrl-C twice (`docs/queue.md`). A plain `systemctl
-stop` or a reboot ends the agent at once and keeps the journal: the worker resumes the same
-session when it starts again.
+A plain `systemctl stop` or a reboot ends the agent at once and keeps the journal: the worker resumes the same session when it starts again. Always run the worker under a supervisor; a worker killed outside one can leave its agent running.
 
 ## Pause from anywhere
 
-`lk pause --machine <name> [--reason <text>]` and `lk resume --machine <name>` write a file
-in the store, so they work from any machine, whether or not the host answers. The host
-reads it at its next poll (`run.pollSec`, 120 seconds by default) and starts nothing while
-it is paused; a task already running goes on. `lk worker status` on the host shows the pause.
-Stopping or starting the service itself stays a command on the host.
+`lk pause --machine server [--until <ISO time>] [--reason <text>]` and `lk resume --machine server` work from any machine, whether or not the host answers. The pause is a file in the store, or with a [portfolio](configuration.md#a-portfolio-for-several-hosts) one commit there for all the host's projects. The host reads it at its next poll and starts nothing while it is paused; a task already running goes on. Stopping or starting the service itself stays a command on the host.
 
-## Tests
+## See what it does
 
-The service commands run every program through one seam. A test sets
-`LANEKIT_SERVICE_RUNNER` to a script that is run in place of `systemctl`, `loginctl`,
-`launchctl`, `journalctl` and `tail`, `LANEKIT_SERVICE_PLATFORM` to `linux` or `darwin`, and
-`HOME` to a temporary directory.
+A worker keeps a heartbeat record in the store for each lane: its phase (`building DEMO-0042`, `review of DEMO-0042`, `gate DEMO-0042`, `idle`, `paused: limit`), since when, and when it last wrote. Every machine's dashboard shows it, for example `server:s  review of DEMO-0042 for 1h, heartbeat 2m ago`. A heartbeat older than 20 minutes reads `no heartbeat since <time>`: the worker died or lost the network.
+
+At the end of every tick the worker writes the status page, `STATUS.md` in the store, so you can check progress on the git host from a phone. `lk portfolio` lists every host of every project with what it is doing.
+
+## Machine profiles
+
+What a machine takes and how hard it may work is one file per machine in the store, `config/machines/<machine>.json`. You change it from any machine, and the machine reads it at its next sync.
+
+```
+lk config set --machine server tiers '["fast","standard"]'
+lk config set --machine server lanes 4
+lk config set --machine server provides '["docker"]'
+lk config get --machine server
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `tiers` | all | the tiers the worker takes on this machine. A task without a tier counts as the strongest |
+| `roles` | all | the roles it takes. A task without a role is always taken |
+| `provides` | nothing | what the machine offers, as words such as `docker` or `macos`. A task with `needs: [docker]` is taken only where `docker` is provided |
+| `lanes` | no limit | the most tasks the machine holds claimed at once |
+| `heavy` | none | command prefixes that are heavy: gate and precheck commands that start with one take turns under a machine-wide lock |
+| `heavySlots` | 1 | how many heavy commands run at once |
+| `minFreeMemMb` | 1500 | the worker takes no task with less free memory |
+| `env` | none | environment variables for every command lk runs on this machine |
+| `set` | `full` | the check set: `full`, or the name of a set under `sets` in the project settings |
+| `bundle.after` | none | commands that run on this machine after each bundle, for example a pull in a try-out checkout |
+
+**Lighter check sets.** A machine that cannot run the full gate picks a lighter one:
+
+```
+lk config set sets.light '{"gate":["npm run test:unit"]}'
+lk config set --machine server set light
+```
+
+A machine on a lighter set does not land: `lk land` refuses there, and its work goes to review, to be gated in full where the `full` set runs.
+
+`tiers` and `roles` narrow only what the worker takes by itself. Claiming a task by id with `lk claim` or `lk start` is a person's choice and is not narrowed by them, but a task whose `needs` the machine does not provide is refused there too. A machine without a profile provides nothing, and with a portfolio it is not worked at all until it has one.
+
+The settings of the worker itself, the `run` block of the project and the `runner` block of the machine file, are in [Configuration](configuration.md#the-run-block).

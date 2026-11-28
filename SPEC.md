@@ -522,7 +522,7 @@ is always released on exit, including on failure.
 | `lk plan pause\|resume\|drop\|reopen\|done\|rework <key> [--note <text>]` | Moves a plan to the next state and commits `plan(<key>): <paused\|resumed\|dropped\|reopened\|done\|sent back to draft>[: <note>]`; with `--note` a dated line `<actor>: <verb>: <note>` is appended to the plan's `## Log`. Allowed moves: `pause` from `proposed` or `active` to `paused`; `resume` from `paused` to `active`; `drop` from `draft`, `proposed`, `active` or `paused` to `dropped`; `reopen` from `done` or `dropped` to `active`; `done` from `proposed`, `active` or `paused` to `done`; `rework` from `proposed`, `active` or `paused` to `draft`. Any other move is a usage error naming the state. A task of a plan that is `draft`, `paused`, `done` or `dropped` is not eligible (section 3), so `lk next`, `lk claim`, `lk start` and the runner skip it; a task already claimed is not touched. `lk plan apply` keeps the plan's `## Log` when the document has none. JSON `{ id, state }` |
 | `lk plan after <key> [add\|rm <ref>]` | Lists, adds to or removes from the plan's `after` (section 3). JSON `{ id, after }` |
 | `lk plan new --draft <title> [--body <text> \| --edit]` | Creates a plan in state `draft` (id from the title, as `lk new plan`) to be worked out from free text: the body is `--body`, or what `$VISUAL`, `$EDITOR` or `vi` leaves in a temporary file with `--edit`; `--body` and `--edit` exclude each other. Prints the id; commit `plan(<id>): new draft`. The dashboard lists a draft under Plans as `draft <key> <title> needs planning` (the status page as `Draft <key>`); it is not counted as a plan with nothing planned. A paused plan keeps its row with `paused` |
-| `lk park <id> --note <text> [--patch <file>]` | The same change as `lk release`, in the same write, plus a `## Parked` section appended to the body: the note, `Patch: <absolute path>` when `--patch` is given, and `Parked by <claimed_by> at <ISO time>.` The patch must be an existing file; the store records only its path. The commit is `park(<id>): <title>`. A queue parks a task that stopped or failed (`docs/queue.md`). JSON: `{ id, note, patch, claimed_by }` |
+| `lk park <id> --note <text> [--patch <file>]` | The same change as `lk release`, in the same write, plus a `## Parked` section appended to the body: the note, `Patch: <absolute path>` when `--patch` is given, and `Parked by <claimed_by> at <ISO time>.` The patch must be an existing file; the store records only its path. The commit is `park(<id>): <title>`. A queue parks a task that stopped or failed (`docs/worker.md`). JSON: `{ id, note, patch, claimed_by }` |
 | `lk done <id> [--landed] [--commits <range>] [--result <text>] [--result-file <path>] [--note <text>] [--nothing-to-merge] [--force]` | `claimed` to `review`, or `claimed`/`review` to `landed` with `--landed`; appends a run record. With `--landed` and `gaps` configured it prints `reminder: <id> closes <gap>, which is still open: run lk gap close <gap> and commit it` for each gap the task `closes` that is still open; the JSON holds them as `openGaps`. Inside a lane, with no `--landed` and no `--commits`, `done` checks for work to merge: when the lane has no commit past `origin/<landBranch>` and `origin/review/<id>` does not exist, a task that declares no `paths` goes to `landed` (run record `landed result=no commits past origin/<landBranch> and no review branch — nothing to merge`); a task that declares `paths` is refused with exit 2 and a hint unless `--nothing-to-merge` is given |
 | `lk block <id> --question <text> [--who <name>] [--option <key>=<text>]... [--default <key>]` | `claimed` to `needs-input`, sets `waits_on` (default `user`), appends the question to the body, sets `options` and `recommended` (2.6) |
 | `lk ask --title ... --who <name> [--blocks a,b] [--body ...] [--option <key>=<text>]... [--default <key>]` | Creates a question with `waits_on`, `options` and `recommended`, and adds it to `depends_on` of each `--blocks` item, in one commit |
@@ -810,7 +810,7 @@ branch, the base branch or the ready tasks have changed.
 
 The worker, `lk run`, takes tasks through implement, review, gate and publish without a
 person. One process serves every project of the machine and several lanes at once (8.3,
-`docs/queue.md`); in each lane it works one task at a time. Principle: every step is recorded before it
+`docs/worker.md`); in each lane it works one task at a time. Principle: every step is recorded before it
 starts, and every step can be repeated. The store says what is claimed; a local journal says
 how far the lane got; the lane's working tree and branch hold the work. A tick reads all
 three and continues.
@@ -1546,8 +1546,16 @@ open, and an open question), with times relative to now.
 `npm run docs:samples` runs `lk demo` in a temporary folder, with its own machine file named
 `laptop`, and rewrites each block between `<!-- sample:<name> -->` and `<!-- /sample -->` in
 `README.md` and `docs/*.md` with the output of the sample's command (`overview`: `lk`, `next`:
-`lk next`), with the clock and the sync age normalised. `test/demo.test.mjs` fails when a
-block differs from a fresh run.
+`lk next`, `plans`: `lk plans`, `inbox`: `lk inbox`), with the clock and the sync age
+normalised. `test/docs.test.mjs` fails when a block differs from a fresh run.
+
+`npm run docs:commands` writes `docs/commands.md` from the `usage` and `summary` of every
+command (5), in fixed groups; a command no group names is listed under "More commands".
+`test/docs.test.mjs` fails when the file differs from a fresh run, when a relative link or
+heading anchor of a page under `docs/` leads nowhere, when a page names an `lk` command that
+does not exist, when `docs/index.md` does not link a page, and when the pages hold more than
+five Mermaid diagrams. `test/readme.test.mjs` checks the links and command names of
+`README.md` the same way.
 
 ### 10.6 Portfolio repository
 

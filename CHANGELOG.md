@@ -8,6 +8,13 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- Documentation under `docs/`, one page per question: getting started, working through an
+  agent (with prompts to copy), concepts, the daily loop, the worker and machine profiles,
+  the console, configuration with every key and default, and gaps, with `docs/index.md` as
+  the entry. `docs/commands.md` is generated from the commands by `npm run docs:commands`.
+  `docs/queue.md` is folded into `docs/worker.md`. Tests check every relative link and
+  anchor, the generated command page, the command names the pages use and the sample
+  outputs (`plans` and `inbox` are new samples).
 - Hosts from the console and the command line: `lk host list|pause|resume|assign|unassign|lanes
   <host> [--project <p>]` and `lk project priority <project> <n|none> [--host <host>]`, each
   change one commit to the portfolio; `lk host pause <host>` is `lk pause --machine <host>`.
