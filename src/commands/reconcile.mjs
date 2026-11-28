@@ -1,6 +1,7 @@
 import { Refused, UsageError } from "../errors.mjs";
 import { expandHome } from "../config.mjs";
 import { stillOpen } from "../gaps.mjs";
+import { cleanMerged } from "../branches.mjs";
 import { gitTry } from "../git.mjs";
 import { appendRun, asList, ensureValid, recordText, splitList, updated } from "../items.mjs";
 import { mergeVerdicts, RECONCILE_ACTOR, resolveTargets, VERDICTS } from "../merged.mjs";
@@ -134,6 +135,7 @@ export function run(ctx) {
   } else {
     done = plan(ctx.state, cwd, targets, acceptIds, now);
   }
+  const cleaned = apply ? cleanMerged(ctx.project, ctx.store.load({ strict: false }), cwd) : { deleted: [], warnings: [] };
   const lands = done.rows.filter((r) => r.lands);
   const rest = done.rows.filter((r) => !r.lands);
   const count = (verdict) => rest.filter((r) => r.verdict === verdict).length;
@@ -147,9 +149,10 @@ export function run(ctx) {
     lines.push(`targets: ${targets.map((t) => `origin/${t.branch}`).join(", ")}`, ...table(done.rows));
     lines.push(lands.length ? `dry run: lk reconcile --apply${acceptIds.length ? ` --accept ${acceptIds.join(",")}` : ""} lands ${lands.length}` : "nothing to reconcile");
   }
-  lines.push(...done.warnings.map((w) => `warning: ${w}`), ...(apply ? done.reminders : []));
+  if (cleaned.deleted.length) lines.push(`deleted merged branches: ${cleaned.deleted.map((id) => `review/${id}`).join(" ")}`);
+  lines.push(...done.warnings.map((w) => `warning: ${w}`), ...cleaned.warnings.map((w) => `warning: ${w}`), ...(apply ? done.reminders : []));
   return {
     text: lines.join("\n"),
-    json: { targets: targets.map((t) => t.branch), missing, applied: apply, landed: apply ? lands.map((r) => r.id) : [], verdicts: done.rows, warnings: done.warnings },
+    json: { targets: targets.map((t) => t.branch), missing, applied: apply, landed: apply ? lands.map((r) => r.id) : [], verdicts: done.rows, warnings: done.warnings, deleted: cleaned.deleted },
   };
 }

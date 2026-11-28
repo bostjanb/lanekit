@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { liveActivities } from "../activity.mjs";
+import { aheadLine, workAhead } from "../branches.mjs";
 import { pausedNow, readControl } from "../control.mjs";
 import { eligibleTasks } from "../eligibility.mjs";
 import { gitTry } from "../git.mjs";
@@ -85,9 +86,12 @@ export function dashboardModel(ctx, now = new Date(), { withHints = true } = {})
     .map((r) => ({ lane: r.name, id: r.journal.id, phase: r.journal.phase }));
   const { integrationBranch, landBranch } = project;
   let ahead = null;
+  let bundles = null;
   if (landBranch && integrationBranch && landBranch !== integrationBranch) {
-    const r = gitTry(["rev-list", "--count", `origin/${integrationBranch}..origin/${landBranch}`], { cwd: lane ? lane.path : project.root });
+    const cwd = lane ? lane.path : project.root;
+    const r = gitTry(["rev-list", "--count", `origin/${integrationBranch}..origin/${landBranch}`], { cwd });
     ahead = r.code === 0 ? Number(r.stdout.trim()) : null;
+    bundles = ahead === null ? null : workAhead(cwd, integrationBranch, landBranch, now.getTime());
   }
   const mail = inbox({ state, values: { who: machine.user } });
   const next = eligibleTasks(state, lane ? (lane.kind ?? "dev") : undefined)
@@ -107,6 +111,7 @@ export function dashboardModel(ctx, now = new Date(), { withHints = true } = {})
     syncAgeMs: syncAge(store, now),
     paused,
     landAhead: ahead,
+    landBundles: bundles,
     landBranch: landBranch ?? null,
     integrationBranch: integrationBranch ?? null,
     runs,
@@ -151,7 +156,7 @@ function headLine(m) {
   return [m.project, m.machine, stamp(m.now), m.syncAgeMs === null ? "not synced" : `synced ${ago(m.syncAgeMs)} ago`].join("  ·  ");
 }
 
-const mergeLine = (m) => (m.landAhead === 0 ? `nothing waiting to be merged into ${m.integrationBranch}` : `${plural(m.landAhead, "commit")} waiting to be merged into ${m.integrationBranch}`);
+const mergeLine = (m) => aheadLine(m.landBranch, m.integrationBranch, m.landBundles) ?? (m.landAhead === 0 ? `nothing waiting to be merged into ${m.integrationBranch}` : `${plural(m.landAhead, "commit")} waiting to be merged into ${m.integrationBranch}`);
 const reviewLine = (g) => `${g.count} in review${g.oldestAgeMs === null ? "" : `, oldest ${ago(g.oldestAgeMs)}`}${g.attention ? `, ${g.attention} ${g.attention === 1 ? "needs" : "need"} a look: lk results` : ""}`;
 const landedLine = (m) => `landed in ${LANDED_DAYS} days: ${m.landed}`;
 
@@ -303,6 +308,7 @@ export function dashboardJson(ctx, m) {
     syncAgeMs: m.syncAgeMs,
     paused: m.paused,
     landAhead: m.landAhead,
+    landBundles: m.landBundles,
     runs: m.runs,
     lane: m.lane,
     plans,

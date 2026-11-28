@@ -294,7 +294,7 @@ function parseBranches(file, json) {
     if (json[old] !== undefined && !nonEmptyString(json[old])) throw new UsageError(`${file}: "${old}" must be a non-empty string`);
   }
   const b = plainObject(file, "branches", json.branches);
-  onlyKeys(file, "branches", b, ["base", "work"]);
+  onlyKeys(file, "branches", b, ["base", "work", "deleteMerged", "archiveTags"]);
   const pick = (name, old) => {
     const v = optionalString(file, `branches.${name}`, b[name], null);
     if (v !== null && json[old] !== undefined && json[old] !== v) throw new UsageError(`${file}: "branches.${name}" and "${old}" (its old name) differ; keep "branches.${name}" only`);
@@ -302,7 +302,9 @@ function parseBranches(file, json) {
   };
   const base = pick("base", "integrationBranch");
   const work = pick("work", "landBranch");
-  return { base: base.value, work: work.value ?? base.value, keys: { base: base.key, work: work.key } };
+  const options = { deleteMerged: bool(file, "branches.deleteMerged", b.deleteMerged, false), archiveTags: bool(file, "branches.archiveTags", b.archiveTags, false) };
+  if (options.deleteMerged && base.key !== "branches.base") throw new UsageError(`${file}: "branches.deleteMerged" needs "branches.base" set explicitly, under that name`);
+  return { base: base.value, work: work.value ?? base.value, keys: { base: base.key, work: work.key }, options };
 }
 
 // The named check sets a machine profile may run in place of the full gate and precheck.
@@ -359,6 +361,7 @@ function parseSettings(file, json, agentsBase, where) {
     integrationBranch: branches.base,
     landBranch: branches.work,
     branchKeys: branches.keys,
+    branches: branches.options,
     lane: { setup: stringList(file, "lane.setup", lane.setup), copy: stringList(file, "lane.copy", lane.copy), pathTemplate: parsePathTemplate(file, lane.pathTemplate) },
     gate: stringList(file, "gate", json.gate),
     precheck: stringList(file, "precheck", json.precheck),

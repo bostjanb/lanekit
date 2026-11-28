@@ -123,6 +123,8 @@ A top-level key of the settings other than those below is an error naming the ke
 | `minVersion` | optional; `major.minor.patch`. A command that writes to the store, run by an `lk` older than this, is refused with exit 2 (4.2); reads still work |
 | `branches.base` | optional string: the project's own branch. Default: the default branch of the remote (`origin/HEAD` of the lane, the main checkout or a registered lane), read when a command runs |
 | `branches.work` | optional string: the branch lanekit lands work on. Default `branches.base` |
+| `branches.deleteMerged` | optional boolean, default `false`: `lk reconcile --apply` deletes the remote branch `review/<id>` of a landed task once `branches.base` holds it (7.2). Only with `branches.base` set under that name, not by default and not through `integrationBranch`: otherwise the configuration is an error |
+| `branches.archiveTags` | optional boolean, default `false`: push the tag `archive/<id>` at the tip of a branch before it is deleted |
 | `integrationBranch`, `landBranch` | the old names of `branches.base` and `branches.work`, still read. An old and a new name that differ are an error |
 | `lane.setup` | optional list of commands run by `lk lane create` |
 | `lane.copy` | optional list of files copied by `lk lane create` |
@@ -725,8 +727,12 @@ that brought it in) and that commit's committer time.
   `claimed_by`, `review_at` and `stacked_on` are kept. The verdicts are computed again on
   each attempt of the write (4.2). With nothing to land there is no commit and the output
   is `nothing to reconcile`, so a second run changes nothing. A red result does not stop the
-  landing: the merge is a fact. No branch is deleted. `--offline` with `--apply` is a usage
-  error.
+  landing: the merge is a fact. No branch is deleted unless `branches.deleteMerged` is on (1.3):
+  then, after the write, each remote branch `review/<id>` of a task in `landed` whose tip
+  `origin/<branches.base>` holds is deleted, after a tag `archive/<id>` is pushed at its tip
+  when `branches.archiveTags` is on (a branch whose tag cannot be pushed stays), and the
+  output lists `deleted merged branches: review/<id> ...`; JSON `deleted` lists the ids. A
+  failed push is a warning. `--offline` with `--apply` is a usage error.
 - **`--accept <ids>`** (comma-separated) lands the named `candidate` tasks as well, with
   `accepted as merged into <branch>` in the run record. An id that is already landed, or
   whose verdict is `merged`, is accepted silently. An unknown id is a usage error; an id in
@@ -1217,7 +1223,12 @@ Bare `lk` and `lk status` print the dashboard. Colour is used only on a terminal
 - header: `<project> · <machine> · <UTC time> · synced <age> ago` (the age of the last
   sync of the store checkout, 4.1; `not synced` when there was none); then `<N> commit(s)
   waiting to be merged into <integrationBranch>` (from the remote-tracking refs; omitted
-  when land and integration branch are the same or either ref is missing); `paused until
+  when land and integration branch are the same or either ref is missing), or, when the
+  first-parent line of `<integrationBranch>..<landBranch>` holds bundles (7.3), `<landBranch>
+  is <T> tasks in <B> bundles ahead of <integrationBranch>, oldest <age>`, where `T` counts
+  the ids in the subjects `bundle: <ids>`, `B` those commits, and commits of the line that
+  are not bundles are added as `and <n> commits landed without one`; JSON `landBundles`
+  `{ commits, bundles, tasks, direct, oldestMs }` (null without the two branches); `paused until
   ...` when this machine is paused; inside a lane, the lane and its claimed item; then the
   hints, `hint: <text>` each (below);
 - **Now**: one row per claimed task by `claimed_by`, with age since `claimed_at`, `stale?`

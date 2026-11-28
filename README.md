@@ -726,8 +726,10 @@ This file sits in the project repo. lanekit finds it by walking up from the work
 | `minVersion` | Optional, `major.minor.patch`. A command that writes to the store, run by an older `lk`, is refused (exit 2); reads still work. Set it when you start using a store key that older versions would drop. |
 | `branches.base` | The project's own branch (`main`, `dev`). Default: the default branch of the remote. `integrationBranch` is its old name and still works. |
 | `branches.work` | The branch lanekit lands work on. Default `branches.base`. `landBranch` is its old name and still works; the rows below use the old names. |
+| `branches.deleteMerged` | Optional, default `false`. `lk reconcile --apply` deletes the remote branch `review/<id>` of a landed task once `branches.base` holds it. Needs `branches.base` set under that name. |
+| `branches.archiveTags` | Optional, default `false`. Push a tag `archive/<id>` at the tip of each branch before it is deleted. |
 | `integrationBranch` | The branch that `landBranch` is merged into. Default for `landBranch`. |
-| `landBranch` | The branch all landing goes through. Default `integrationBranch`. `lk start` cuts lanes from it; `lk land` and `lk accept` push to it. When it differs from `integrationBranch`, nothing in lanekit pushes to `integrationBranch`. Bare `lk` shows how far `landBranch` is ahead. |
+| `landBranch` | The branch all landing goes through. Default `integrationBranch`. `lk start` cuts lanes from it; `lk land` and `lk accept` push to it. When it differs from `integrationBranch`, nothing in lanekit pushes to `integrationBranch`. Bare `lk` shows how far `landBranch` is ahead: in bundles and tasks, with the age of the oldest, once `lk bundle` has landed some. |
 | `lane.setup` | Commands that `lk lane create` runs in the new clone. |
 | `lane.copy` | Files that `lk lane create` copies from the project directory, if they exist. |
 | `lane.pathTemplate` | Where `lk lane create` puts the clone. Default `{parent}/{dir}-lane-{lane}`, which is `<project dir>-lane-<name>`. `{parent}` is the directory above the project directory, `{dir}` its name, `{project}` the project key and `{lane}` the lane name. A project kept as `~/dev/demo/main` with lanes in `~/dev/demo/lane-a` says `{parent}/lane-{lane}`. A path inside or around another lane is refused. |

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { aheadLine } from "./branches.mjs";
 import { readControls, pausedNow } from "./control.mjs";
 import { UsageError } from "./errors.mjs";
 import { NEEDS_TEXT } from "./hygiene.mjs";
@@ -62,7 +63,9 @@ export function renderStatusPage(m) {
   const out = [`# ${m.project} status`, "", `Generated ${at(m.now.toISOString())} by ${m.machineName}.`];
   const section = (title, lines, none) => out.push("", `## ${title}`, "", ...(lines.length ? lines : [none]));
   const head = [];
-  if (m.landAhead !== null && m.integrationBranch) head.push(m.landAhead === 0 ? `Nothing waiting to be merged into ${m.integrationBranch}.` : `${plural(m.landAhead, "commit")} waiting to be merged into ${m.integrationBranch}.`);
+  const bundled = aheadLine(m.landBranch, m.integrationBranch, m.landBundles);
+  if (bundled) head.push(`${bundled}.`);
+  else if (m.landAhead !== null && m.integrationBranch) head.push(m.landAhead === 0 ? `Nothing waiting to be merged into ${m.integrationBranch}.` : `${plural(m.landAhead, "commit")} waiting to be merged into ${m.integrationBranch}.`);
   for (const c of m.paused) head.push(`**${c.machine} is paused ${c.pausedUntil ? `until ${at(c.pausedUntil)}` : "until resumed"}**: ${c.reason}.`);
   if (head.length) out.push("", ...head);
 

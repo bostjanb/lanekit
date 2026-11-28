@@ -36,6 +36,11 @@ and command behaviour may change between minor versions.
   tasks without a plan, by priority and then by how many open tasks they unblock. A stop at
   the turn limit is resumed once when the tree holds changes. `run.reconcile` runs
   `lk reconcile --apply` in each tick. See SPEC 8.3, 8.4 and `docs/queue.md`.
+- `branches.deleteMerged` (default `false`, only with `branches.base` set under that name) lets
+  `lk reconcile --apply` delete the remote `review/<id>` branch of a landed task once the base
+  branch holds it, and `branches.archiveTags` pushes a tag `archive/<id>` first. The dashboard
+  line shows how far the work branch is ahead of the base as tasks in bundles, with the age of
+  the oldest. See SPEC 1.3, 7.2 and 9.
 - `lk worker install|uninstall|start|stop|status|logs` runs the worker as a systemd user
   service with lingering (or prints the one command that turns it on) on Linux, or as a
   launchd agent on macOS, restarted on failure. `stop` lets the running tasks finish, `stop
