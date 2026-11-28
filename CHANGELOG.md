@@ -6,6 +6,8 @@ and command behaviour may change between minor versions.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-11-28
+
 ### Added
 
 - Documentation under `docs/`, one page per question: getting started, working through an
@@ -138,6 +140,21 @@ and command behaviour may change between minor versions.
 - `lk check` warns about a configured branch that origin lacks, branch names that cannot
   both exist, a `lanekit.json` that is no longer read and store settings changed by hand.
   The dashboard hints for a day after the gate or the precheck changed.
+- Plan states `draft`, `proposed`, `active`, `paused`, `done` and `dropped`; `waiting` is
+  now `paused` (the old value still loads and reads as `paused`). `lk plan
+  pause|resume|drop|reopen|done|rework <key> [--note <text>]` moves a plan, and a task of a
+  draft, paused, done or dropped plan is not eligible, so the workers and `lk claim` skip
+  it. `lk plan new --draft <title> [--body <text> | --edit]` makes a draft plan, which the
+  dashboard and the status page list as needing planning. `lk plan apply` keeps a plan's
+  `## Log`. See SPEC 2.3, 3 and 5.
+- Up to three hints on the dashboard, from fixed rules: review work that git shows as
+  merged, questions that wait on the owner, a configured branch missing on origin, and
+  eligible work that only a stronger session than the last one may take. `lk claim` and
+  `lk start` remember the `--tier` of the session for the last one. See SPEC 9.4.
+- `lk status --brief`: the status in a few lines for an agent, under 2 KB; with `--lane`
+  it prints nothing outside a lane.
+- `lk agent-guide --hook` prints a Claude Code `SessionStart` hook for the user's settings
+  that runs `lk status --brief --lane`. See SPEC 13.3.
 
 ### Changed
 
@@ -166,23 +183,10 @@ and command behaviour may change between minor versions.
   JSON `working` holds the claimed tasks only; `review`, `landed`, `hints`, `machine` and
   `syncAgeMs` are new.
 
-### Added
+### Fixed
 
-- Plan states `draft`, `proposed`, `active`, `paused`, `done` and `dropped`; `waiting` is
-  now `paused` (the old value still loads and reads as `paused`). `lk plan
-  pause|resume|drop|reopen|done|rework <key> [--note <text>]` moves a plan, and a task of a
-  draft, paused, done or dropped plan is not eligible, so the workers and `lk claim` skip
-  it. `lk plan new --draft <title> [--body <text> | --edit]` makes a draft plan, which the
-  dashboard and the status page list as needing planning. `lk plan apply` keeps a plan's
-  `## Log`. See SPEC 2.3, 3 and 5.
-- Up to three hints on the dashboard, from fixed rules: review work that git shows as
-  merged, questions that wait on the owner, a configured branch missing on origin, and
-  eligible work that only a stronger session than the last one may take. `lk claim` and
-  `lk start` remember the `--tier` of the session for the last one. See SPEC 9.4.
-- `lk status --brief`: the status in a few lines for an agent, under 2 KB; with `--lane`
-  it prints nothing outside a lane.
-- `lk agent-guide --hook` prints a Claude Code `SessionStart` hook for the user's settings
-  that runs `lk status --brief --lane`. See SPEC 13.3.
+- `lk demo` gives the machine a profile of two tasks at once in the demo store, so `lk start`
+  in lane `b` takes a task on a machine that `lk init` sized for one. See SPEC 10.5.
 
 ## [0.9.0] - 2026-11-28
 
