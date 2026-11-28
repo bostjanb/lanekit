@@ -28,6 +28,13 @@ and command behaviour may change between minor versions.
   tasks without a plan, by priority and then by how many open tasks they unblock. A stop at
   the turn limit is resumed once when the tree holds changes. `run.reconcile` runs
   `lk reconcile --apply` in each tick. See SPEC 8.3, 8.4 and `docs/queue.md`.
+- `lk run` for a bounded run: `--project <name>` and `--plan <id>` (repeatable) narrow what it
+  takes, `--tasks <n>`, `--for <duration>` and `--until <time>` end it, Ctrl-C once lets the
+  running tasks end and takes no more, and Ctrl-C twice parks them with their work and a patch.
+  `lk lane add <name> --own --worker` lets the worker use the project's own checkout, which
+  it refuses otherwise, and then only when it holds no claim, no change and nothing unpushed.
+  `--project` of `lk run` takes a project name, not a directory. See SPEC 8.3 and 8.9 and
+  `docs/queue.md`.
 - Project setting `serialPaths`: paths where two branches cannot both add a file, such as a
   migration chain. A task on one is not eligible while another task on it is claimed or in
   review, a stacked claim does not skip this, and `lk plan check` reports two unchained tasks

@@ -4,10 +4,10 @@ import { expandHome, loadMachine, real, samePath, saveLanes } from "../config.mj
 import { UsageError } from "../errors.mjs";
 
 export const meta = {
-  usage: "lk lane add <name> [--path <dir>] [--kind dev|server] [--own]",
-  summary: "Register an existing checkout as a lane; --own for the project's own checkout",
+  usage: "lk lane add <name> [--path <dir>] [--kind dev|server] [--own [--worker]]",
+  summary: "Register an existing checkout as a lane; --own for the project's own checkout, --worker to let lk run work in it",
   mode: "none",
-  options: { path: { type: "string" }, kind: { type: "string" }, own: { type: "boolean" } },
+  options: { path: { type: "string" }, kind: { type: "string" }, own: { type: "boolean" }, worker: { type: "boolean" } },
 };
 
 export function checkLane(ctx, name, dir, kind) {
@@ -36,21 +36,23 @@ export function refuseNested(ctx, dir) {
   }
 }
 
-export function register(ctx, name, dir, kind, own = false) {
-  const entry = { project: ctx.project.project, name, path: dir, kind, ...(own ? { own: true } : {}) };
+export function register(ctx, name, dir, kind, own = false, worker = false) {
+  const entry = { project: ctx.project.project, name, path: dir, kind, ...(own ? { own: true } : {}), ...(worker ? { worker: true } : {}) };
   saveLanes([...loadMachine().lanes, entry]);
   return entry;
 }
 
 export function run(ctx) {
   const [name, ...extra] = ctx.positionals;
-  if (!name || extra.length) throw new UsageError("usage: lk lane add <name> [--path <dir>] [--kind dev|server] [--own]");
+  if (!name || extra.length) throw new UsageError("usage: lk lane add <name> [--path <dir>] [--kind dev|server] [--own [--worker]]");
   const dir = path.resolve(ctx.values.path ?? ctx.project.root);
   const kind = ctx.values.kind ?? "dev";
   checkLane(ctx, name, dir, kind);
   if (!fs.existsSync(dir)) throw new UsageError(`${dir} does not exist`);
   const own = Boolean(ctx.values.own);
   if (own && !samePath(dir, ctx.project.root)) throw new UsageError(`--own is for the project's own checkout, ${ctx.project.root}`);
-  const entry = register(ctx, name, dir, kind, own);
+  const worker = Boolean(ctx.values.worker);
+  if (worker && !own) throw new UsageError("--worker is for the project's own checkout, with --own; other lanes are the worker's already");
+  const entry = register(ctx, name, dir, kind, own, worker);
   return { text: `added lane ${name} at ${dir}`, json: entry };
 }

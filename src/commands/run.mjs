@@ -4,16 +4,26 @@ import { pausedNow, readControl } from "../control.mjs";
 import { UsageError } from "../errors.mjs";
 import { Stopped, installSignals, live, sleep } from "../exec.mjs";
 import { runFiles } from "../journal.mjs";
-import { claimedTasks, laneStates, machineClaims, ownCheckout, requireKey } from "../lanes.mjs";
+import { claimedTasks, laneBusy, machineClaims, requireKey, workerLane } from "../lanes.mjs";
 import { useProfile } from "../profile.mjs";
 import { laneKind, tick, workerTasks } from "../runner.mjs";
+import { checkPlans, checkProjects, makeScope, plansOf } from "../run-scope.mjs";
 import { createStore } from "../store.mjs";
 
 export const meta = {
-  usage: "lk run [--once] [--until-empty] [--lane <name>]",
-  summary: "The worker of this machine: for every project registered here it fills the free lanes by priority and takes each task through implement, review, gate and publish for review; --lane or a lane's folder narrows it to one lane",
+  usage: "lk run [--once] [--until-empty] [--lane <name>] [--project <name>]... [--plan <id>]... [--tasks <n>] [--for <duration>] [--until <time>]",
+  summary: "The worker of this machine: for every project registered here it fills the free lanes by priority and takes each task through implement, review, gate and publish for review; --lane or a lane's folder narrows it to one lane, --project and --plan to some projects or plans, --tasks, --for and --until bound the run",
   mode: "none",
-  options: { once: { type: "boolean" }, lane: { type: "string" }, "until-empty": { type: "boolean" } },
+  options: {
+    once: { type: "boolean" },
+    lane: { type: "string" },
+    "until-empty": { type: "boolean" },
+    project: { type: "string", multiple: true },
+    plan: { type: "string", multiple: true },
+    tasks: { type: "string" },
+    for: { type: "string" },
+    until: { type: "string" },
+  },
 };
 
 // A tick that ends like this did no work: the lane rests until the next poll.
@@ -25,7 +35,7 @@ function pickLane(ctx) {
     ? ctx.machine.lanes.find((l) => l.project === ctx.project.project && l.name === name)
     : ctx.lane;
   if (!found) throw new UsageError(`no lane ${name} for ${ctx.project.project}`);
-  if (ownCheckout(found)) throw new UsageError(`lane ${found.name} is the project's own checkout; the worker does not work in it`);
+  if (!workerLane(found)) throw new UsageError(`lane ${found.name} is the project's own checkout; the worker does not work in it`);
   return { ...found, path: expandHome(found.path) };
 }
 
@@ -45,21 +55,28 @@ function delay(machine, r) {
   return RESTS.includes(r.status) ? idleSleepSec : 0;
 }
 
-const STOPPED = { text: "stopped; the journal is kept", json: { status: "stopped-by-signal" } };
+const stopped = () => ({ text: live.parking ? "stopped; the running tasks are parked" : "stopped; the journal is kept", json: { status: "stopped-by-signal" } });
+const ended = (scope) => ({ text: `stopped: ${scope.why()}`, json: { status: "limit", why: scope.why() } });
 
 async function oneLane(ctx) {
+  const { scope } = ctx;
   const lane = pickLane(ctx);
+  checkProjects(scope, [ctx.project.project]);
+  if (scope.plans) {
+    ctx.store.sync();
+    checkPlans(scope, plansOf(ctx.store.load({ strict: false })));
+  }
   const rctx = { ...ctx, lane, actor: laneActor(ctx.machine, lane) };
   if (ctx.values.once) {
     try {
       const r = await tick(rctx);
       return { text: line(r), json: r };
     } catch (e) {
-      if (e instanceof Stopped) return STOPPED;
+      if (e instanceof Stopped) return stopped();
       throw e;
     }
   }
-  while (!live.stopping) {
+  while (!live.stopping && !scope.ending()) {
     let r;
     try {
       r = await tick(rctx);
@@ -68,18 +85,22 @@ async function oneLane(ctx) {
       r = { status: "error", note: e.message.split("\n")[0] };
     }
     if (r.status !== "idle") console.log(line(r));
+    if (r.status === "finished") scope.taken += 1;
     if (ctx.values["until-empty"] && RESTS.includes(r.status)) return { text: `stopped: ${r.note ?? "nothing is left"}`, json: { status: "empty", last: r } };
-    await sleep(delay(ctx.machine, r));
+    await sleep(scope.wait(delay(ctx.machine, r)));
   }
-  return STOPPED;
+  return live.stopping ? stopped() : ended(scope);
 }
 
 // The projects the worker serves, first first: the ones the machine file registers, by
 // priority and name; when it does not register the project lk runs in, that project alone.
 function projectsOf(ctx) {
   const entries = [...ctx.machine.projects].sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name));
-  if (!entries.some((e) => e.name === ctx.project.project)) return [{ name: ctx.project.project, here: true }];
-  return entries.map((e) => (e.name === ctx.project.project ? { ...e, here: true } : e));
+  const all = entries.some((e) => e.name === ctx.project.project)
+    ? entries.map((e) => (e.name === ctx.project.project ? { ...e, here: true } : e))
+    : [{ name: ctx.project.project, here: true }];
+  checkProjects(ctx.scope, all.map((e) => e.name));
+  return ctx.scope.projects ? all.filter((e) => ctx.scope.projects.includes(e.name)) : all;
 }
 
 // The context of one project, its store synced. Another project gets its own machine
@@ -106,6 +127,7 @@ function contextOf(ctx, entry) {
 // free lanes while the project has a task the worker may take and the machine has a slot.
 // A started tick runs to its claim before this returns, so the next lane sees it.
 function pass(ctx, running, rested, start) {
+  const { scope } = ctx;
   const seen = { projects: 0, paused: 0, pollSec: null, notes: [] };
   let active = null;
   const contexts = [];
@@ -117,6 +139,10 @@ function pass(ctx, running, rested, start) {
       seen.notes.push(`${entry.name}: ${e.message.split("\n")[0]}`);
     }
   }
+  if (scope.plans && !scope.checked) {
+    checkPlans(scope, [...new Set(contexts.flatMap((c) => plansOf(c.store.load({ strict: false }))))]);
+    scope.checked = true;
+  }
   const claims = () => contexts.reduce((n, c) => n + machineClaims(c.store.load({ strict: false }), c.machine).length, 0);
   for (const pctx of contexts) {
     const { project, store, machine, home } = pctx;
@@ -126,7 +152,8 @@ function pass(ctx, running, rested, start) {
       seen.paused += 1;
       continue;
     }
-    const lanes = machine.lanes.filter((l) => l.project === project.project && !ownCheckout(l)).map((l) => ({ ...l, path: expandHome(l.path) }));
+    if (scope.closed()) continue;
+    const lanes = machine.lanes.filter((l) => l.project === project.project && workerLane(l)).map((l) => ({ ...l, path: expandHome(l.path) }));
     for (const lane of lanes) {
       const key = `${project.project}:${lane.name}`;
       if (running.has(key) || rested.has(key) || !fs.existsSync(lane.path)) continue;
@@ -137,7 +164,8 @@ function pass(ctx, running, rested, start) {
       const resumes = fs.existsSync(runFiles(home, project.project, lane.name).journal) || (held && laneKind(lane) === "server");
       if (!resumes) {
         if (held || workerTasks(lctx, state, laneKind(lane)).length === 0) continue;
-        if (laneKind(lane) === "dev" && laneStates({ ...lctx, state }).find((l) => l.name === lane.name)?.busy) continue;
+        if (scope.full()) continue;
+        if (laneKind(lane) === "dev" && laneBusy({ ...lctx, state }, lane)) continue;
         active ??= claims();
         if (machine.maxActiveLanes !== null && active >= machine.maxActiveLanes) {
           seen.notes.push(`${project.project}: ${active} task(s) claimed on this machine, the profile allows ${machine.maxActiveLanes}`);
@@ -145,7 +173,7 @@ function pass(ctx, running, rested, start) {
         }
         active += 1;
       }
-      start(key, lctx);
+      start(key, lctx, !resumes);
     }
   }
   return seen;
@@ -157,7 +185,13 @@ async function everyProject(ctx) {
   const running = new Map();
   const rested = new Set();
   const results = [];
-  const start = (key, lctx) => {
+  const { scope } = ctx;
+  const fresh = new Set();
+  const start = (key, lctx, take) => {
+    if (take) {
+      scope.taken += 1;
+      fresh.add(key);
+    }
     running.set(
       key,
       tick(lctx).then(
@@ -168,28 +202,35 @@ async function everyProject(ctx) {
   };
   const settle = ({ key, r }) => {
     running.delete(key);
+    if (fresh.delete(key) && !r.id) scope.taken -= 1;
     results.push({ lane: key, ...r });
     if (RESTS.includes(r.status)) rested.add(key);
     if (r.status !== "stopped-by-signal" && !once) console.log(line(r, key));
   };
   let why = null;
-  while (!live.stopping) {
+  let status = "empty";
+  while (!live.stopping && !live.finishing) {
     const seen = pass(ctx, running, rested, start);
     if (seen.projects === 0) throw new UsageError(`lk run needs a project with a "run" block and a land branch${seen.notes.length ? `: ${seen.notes.join("; ")}` : ""}`);
     if (once) break;
     if (running.size === 0) {
+      if (scope.ending()) {
+        why = scope.why();
+        status = "limit";
+        break;
+      }
       if (untilEmpty) {
         const held = results.filter((r) => rested.has(r.lane) && r.note).map((r) => `${r.lane}: ${r.note}`);
         why = seen.paused === seen.projects ? "paused" : [...seen.notes, ...new Set(held)].join("; ") || "nothing is left";
         break;
       }
       rested.clear();
-      await sleep(seen.pollSec);
+      await sleep(scope.wait(seen.pollSec));
       continue;
     }
     let wake;
     const poll = new Promise((resolve) => {
-      const timer = setTimeout(resolve, seen.pollSec * 1000, null);
+      const timer = setTimeout(resolve, scope.wait(seen.pollSec) * 1000, null);
       wake = () => {
         clearTimeout(timer);
         resolve(null);
@@ -204,15 +245,17 @@ async function everyProject(ctx) {
   }
   for (const ended of await Promise.all(running.values())) settle(ended);
   if (once) return { text: results.map((r) => line(r, r.lane)).join("\n") || "tick: idle", json: { status: "once", ticks: results } };
-  if (why !== null) return { text: `stopped: ${why}`, json: { status: "empty", why, ticks: results } };
-  return STOPPED;
+  if (why !== null) return { text: `stopped: ${why}`, json: { status, why, ticks: results } };
+  if (live.stopping) return stopped();
+  return { text: `stopped: ${scope.why()}`, json: { status: "limit", why: scope.why(), ticks: results } };
 }
 
 export async function run(ctx) {
   if (ctx.positionals.length) throw new UsageError(`usage: ${meta.usage}`);
+  ctx.scope = makeScope(ctx.values);
   const off = installSignals();
   try {
-    if (ctx.values.lane || (ctx.lane && !ownCheckout(ctx.lane))) {
+    if (ctx.values.lane || (ctx.lane && workerLane(ctx.lane))) {
       requireKey(ctx.project.run, "run");
       requireKey(ctx.project.landBranch, "landBranch");
       return await oneLane(ctx);

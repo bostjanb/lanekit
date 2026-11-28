@@ -362,7 +362,7 @@ The `team` report adds item ids, actors, blockers and stale claims, for example 
 
 ## Command reference
 
-Every command accepts `--json` for machine-readable output and `--project <dir>` to start the search for `lanekit.json` in another directory. Read commands also accept `--offline`, which skips the sync. Exit codes: 0 ok, 1 usage or validation error, 2 operation refused (for example a lost claim race). `lk <command> --help` prints the usage of one command. `lk --version` prints the version of the lk you run.
+Every command accepts `--json` for machine-readable output and `--project <dir>` to start the search for `lanekit.json` in another directory (`lk init` and `lk run` read `--project` as a project name). Read commands also accept `--offline`, which skips the sync. Exit codes: 0 ok, 1 usage or validation error, 2 operation refused (for example a lost claim race). `lk <command> --help` prints the usage of one command. `lk --version` prints the version of the lk you run.
 
 This table is generated from the `meta` block of each command.
 
@@ -435,7 +435,7 @@ This table is generated from the `meta` block of each command.
 | --- | --- |
 | `lk demo [<dir>] [--remove]` | Make a throwaway workspace with a local store, a sample plan of a dozen tasks in every state and two lanes of a sample repository; --remove deletes it |
 | `lk init [--yes] [--machine] [--repo <remote>] [--workspace <dir>] [--project <name>] [--prefix <PFX>] [--store branch\|<remote or path>] [--base <branch>] [--priority <n>] [--group <label>]` | Set a project up: detect its settings and ask for each, make the workspace, the store and its settings, register this machine and create the first lane; --machine joins a store that exists |
-| `lk lane add <name> [--path <dir>] [--kind dev\|server] [--own]` | Register an existing checkout as a lane; --own for the project's own checkout |
+| `lk lane add <name> [--path <dir>] [--kind dev\|server] [--own [--worker]]` | Register an existing checkout as a lane; --own for the project's own checkout, --worker to let lk run work in it |
 | `lk lane create <name> [--kind dev\|server] [--path <dir>]` | Clone the project, run lane setup, register the lane |
 | `lk lane list` | List the lanes of this project |
 | `lk lane free` | Print the first free lane: no claim, a clean tree, no unpushed commits |
@@ -465,7 +465,7 @@ This table is generated from the `meta` block of each command.
 
 | Command | What it does |
 | --- | --- |
-| `lk run [--once] [--until-empty] [--lane <name>]` | The worker of this machine: for every project registered here it fills the free lanes by priority and takes each task through implement, review, gate and publish for review; --lane or a lane's folder narrows it to one lane |
+| `lk run [--once] [--until-empty] [--lane <name>] [--project <name>]... [--plan <id>]... [--tasks <n>] [--for <duration>] [--until <time>]` | The worker of this machine: for every project registered here it fills the free lanes by priority and takes each task through implement, review, gate and publish for review; --lane or a lane's folder narrows it to one lane, --project and --plan to some projects or plans, --tasks, --for and --until bound the run |
 | `lk pause [--machine <name>] [--until <ISO time>] [--reason <text>]` | Pause the runner of a machine (default: this one) until resumed or the given time |
 | `lk resume [--machine <name>]` | Resume the runner of a machine (default: this one) |
 | `lk accept <id> [--force]` | Inside a dev lane: land the work the runner published for review |
@@ -828,7 +828,9 @@ Run these inside a lane:
 
 ## Unattended runner
 
-`lk run` is the worker of a machine. Started at a workspace root it serves every project the machine file lists under `projects`, first priority first, and fills the free lanes up to the profile's `maxActiveLanes`: every `server` lane, and a `dev` lane only when no session is in it (no claim, a clean tree, nothing unpushed). It takes tasks of `active` plans and tasks without a plan, by priority, and within a priority the task that unblocks the most others. `lk run --until-empty` stops when nothing is left, `lk run --lane <name>` works one lane. A task whose agent stops at the turn limit is resumed once; a task that keeps failing becomes `needs-input`, its work is parked, and the worker goes on. See [docs/queue.md](docs/queue.md).
+`lk run` is the worker of a machine. Started at a workspace root it serves every project the machine file lists under `projects`, first priority first, and fills the free lanes up to the profile's `maxActiveLanes`: every `server` lane, and a `dev` lane only when no session is in it (no claim, a clean tree, nothing unpushed). It takes tasks of `active` plans and tasks without a plan, by priority, and within a priority the task that unblocks the most others. `lk run --until-empty` stops when nothing is left, `lk run --lane <name>` works one lane. A task whose agent stops at the turn limit is resumed once; a task that keeps failing becomes `needs-input`, its work is parked, and the worker goes on.
+
+A run can be bounded: `--project <name>` and `--plan <id>` (each may repeat) take only those projects and plans, `--tasks <n>` stops after that many tasks, `--for 2h` and `--until 18:30` stop starting tasks at that time, and Ctrl-C once lets the running tasks end and takes no more, twice parks them with their work. `lk run --plan launch --tasks 3` is a few queued tasks on the dev machine. The worker never works in a lane that is the project's own checkout, because it resets and cleans the lane it works in, unless that lane was registered with `lk lane add <name> --own --worker`; even then it takes the lane only with no claim, a clean tree and nothing unpushed. See [docs/queue.md](docs/queue.md).
 
 One tick takes the next eligible task, runs the agent command to implement it, optionally runs a review agent, runs the `gate`, and publishes the commits to `refs/heads/review/<id>` with the item in state `review`. It never pushes to `landBranch` or `integrationBranch`. A person lands the work with `lk accept <id>` in a dev lane, or sends it back with `lk reject <id> --note ...`. A rejected review branch is kept under `refs/wip/rejected/<id>`.
 

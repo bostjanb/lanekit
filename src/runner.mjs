@@ -10,11 +10,12 @@ import { startLane } from "./commands/start.mjs";
 import { pausedNow, readControl, writeControl } from "./control.mjs";
 import { eligibleTasks } from "./eligibility.mjs";
 import { Refused } from "./errors.mjs";
-import { checkpoint, exec } from "./exec.mjs";
+import { Stopped, checkpoint, exec, live } from "./exec.mjs";
 import { git, gitTry } from "./git.mjs";
-import { claimedTasks, laneStates, machineClaims, ownCheckout } from "./lanes.mjs";
+import { claimedTasks, laneBusy, machineClaims, ownCheckout, workerLane } from "./lanes.mjs";
 import { asList } from "./items.mjs";
 import { run as reconcile } from "./commands/reconcile.mjs";
+import { run as parkTask } from "./commands/park.mjs";
 import { appendLog, readJournal, readLaneState, runFiles, writeJournal } from "./journal.mjs";
 import { takeLock } from "./lock.mjs";
 import { readActive } from "./machine-state.mjs";
@@ -68,6 +69,7 @@ export function workerTasks(ctx, state, kind, log = () => {}) {
   const count = (r) => freed.get(r.stem) ?? freed.set(r.stem, unblocks(state, r.stem)).get(r.stem);
   return eligibleTasks(state, kind)
     .filter((r) => {
+      if (ctx.scope?.plans && !ctx.scope.plans.has(r.fm.plan)) return false;
       const plan = state.byId.get(r.fm.plan);
       if (plan?.fm.kind === "plan" && plan.fm.state !== "active") return false;
       const { model, why } = resolveModel(project, r);
@@ -78,7 +80,8 @@ export function workerTasks(ctx, state, kind, log = () => {}) {
     .sort((a, b) => Number(a.fm.priority ?? 50) - Number(b.fm.priority ?? 50) || count(b) - count(a));
 }
 
-export const laneKind = (lane) => lane.kind ?? "dev";
+// A lane that is the project's own checkout is shared with its owner, so it is a dev lane.
+export const laneKind = (lane) => (ownCheckout(lane) ? "dev" : (lane.kind ?? "dev"));
 
 function fill(template, vars) {
   return template.replace(/\{(id|item|lane|target|outcome|result|findings)\}/g, (_, k) => vars[k]);
@@ -105,7 +108,7 @@ function dropJournal(t) {
 }
 
 function resetLane(t) {
-  const branch = `lane/${t.ctx.lane.name}`;
+  const branch = ownCheckout(t.ctx.lane) ? t.target : `lane/${t.ctx.lane.name}`;
   lanGit(t, ["checkout", "--quiet", "-B", branch, `origin/${t.target}`]);
   lanGit(t, ["reset", "--quiet", "--hard"]);
   lanGit(t, ["clean", "-fdq"]);
@@ -123,12 +126,15 @@ function hasWork(t) {
   return Number(lanGit(t, ["rev-list", "--count", `origin/${t.target}..HEAD`]).trim()) > 0;
 }
 
+function commitWip(t, j) {
+  if (lanGit(t, ["status", "--porcelain"]).trim() === "") return;
+  lanGit(t, ["add", "-A"]);
+  lanGit(t, ["commit", "--quiet", "--no-verify", "-m", `wip(${j.id}): parked by the runner`]);
+}
+
 function park(t, j) {
   if (hasWork(t)) {
-    if (lanGit(t, ["status", "--porcelain"]).trim() !== "") {
-      lanGit(t, ["add", "-A"]);
-      lanGit(t, ["commit", "--quiet", "--no-verify", "-m", `wip(${j.id}): parked by the runner`]);
-    }
+    commitWip(t, j);
     const ref = wipRef(t, j.id);
     const pushed = lanTry(t, ["push", "--force", "origin", `HEAD:${ref}`]);
     if (pushed.code !== 0) throw new Refused(`could not push ${ref}, lane left as it is: ${pushed.stderr.trim()}`);
@@ -458,6 +464,31 @@ async function publish(t, j) {
   return ended(t, j, "review");
 }
 
+// The second Ctrl-C: the agent is gone, the work goes to its wip ref and, as a patch file,
+// into the note of the task that is given back. When the work cannot be pushed the lane and
+// the journal stay, as for any park.
+function parkOnStop(t) {
+  const j = readJournal(t.files.journal);
+  if (!j) return { status: "stopped-by-signal" };
+  try {
+    let note = "Stopped by the owner before any work was kept.";
+    let patch;
+    if (hasWork(t)) {
+      commitWip(t, j);
+      patch = path.join(t.files.dir, `${t.ctx.lane.name}.${j.id}.patch`);
+      fs.writeFileSync(patch, lanGit(t, ["diff", "--binary", `origin/${t.target}..HEAD`]));
+      note = `Stopped by the owner; the work is at ${wipRef(t, j.id)}.`;
+    }
+    park(t, j);
+    parkTask({ ...t.ctx, values: { note, patch }, positionals: [j.id] });
+    t.activity("idle");
+    return { status: "parked", id: j.id, note: patch ? `work at ${wipRef(t, j.id)}` : "no work yet" };
+  } catch (e) {
+    t.log(`could not park ${j.id}: ${e.message.split("\n")[0]}`);
+    return { status: "stopped-by-signal", id: j.id, note: "not parked; the journal is kept" };
+  }
+}
+
 const PHASES = { implement, review, gate, publish };
 const DOING = { implement: (id) => `building ${id}`, review: (id) => `review of ${id}`, gate: (id) => `gate ${id}` };
 
@@ -553,8 +584,8 @@ async function locked(t) {
     t.activity(`waiting for resources: ${short}`);
     return { status: "resources", note: short };
   }
-  if (ownCheckout(lane)) return { status: "busy", note: `lane ${lane.name} is the project's own checkout; the worker does not work in it` };
-  healLane(t);
+  if (!workerLane(lane)) return { status: "busy", note: `lane ${lane.name} is the project's own checkout; the worker does not work in it` };
+  if (!ownCheckout(lane) || fs.existsSync(files.journal)) healLane(t);
   lanGit(t, ["fetch", "--quiet", "origin"]);
   if (t.run.reconcile) {
     try {
@@ -591,13 +622,13 @@ async function locked(t) {
     const mine = claimedTasks(state, (by) => by === actor);
     // Only a server lane is the worker's alone: elsewhere a claim without a journal is a
     // session's, and so is a tree with changes or commits that no remote holds.
-    const busy = kind === "server" ? null : mine.length ? `${mine[0].stem} is claimed there without a journal of the worker` : (laneStates({ ...ctx, state }).find((l) => l.name === lane.name)?.busy ?? null);
+    const busy = kind === "server" ? null : mine.length ? `${mine[0].stem} is claimed there without a journal of the worker` : laneBusy({ ...ctx, state }, lane);
     if (busy) return { status: "busy", note: busy };
     if (mine.length) {
       journal = newJournal(t, mine[0]);
     } else {
       let next = workerTasks(ctx, state, kind, t.log)[0];
-      const fallback = next || kind !== "server" ? false : idleWork(t, state);
+      const fallback = next || kind !== "server" || ctx.scope?.plans ? false : idleWork(t, state);
       if (!next && !fallback) {
         if (project.services.down.length && readActive(home) === project.project && machineClaims(state, machine).length === 0) {
           down(ctx);
@@ -704,6 +735,9 @@ export async function tick(ctx) {
     const r = await locked(t);
     if (r.status !== "offline") record(() => writeStatusPage({ ...ctx, state: ctx.store.load() }), "status page");
     return r;
+  } catch (e) {
+    if (e instanceof Stopped && live.parking) return parkOnStop(t);
+    throw e;
   } finally {
     clearInterval(beat);
     release();

@@ -16,6 +16,11 @@ function busyReason(ctx, lane, dir) {
   return ahead > 0 ? `${ahead} commit(s) are not pushed` : null;
 }
 
+// Why the lane is not free for the worker, or null (see busyReason).
+export function laneBusy(ctx, lane) {
+  return busyReason(ctx, lane, expandHome(lane.path));
+}
+
 // The dev lanes of this project in the order of the machine file, each with `busy`: why it
 // is not free, or null.
 export function laneStates(ctx) {
@@ -70,6 +75,12 @@ export function refuseIfDirty(gitFn, cwd) {
 // itself, with no lane/<name> branch.
 export function ownCheckout(lane) {
   return lane.own === true;
+}
+
+// The worker resets and cleans the lane it works in, so it leaves the project's own
+// checkout alone unless the lane is registered with `worker: true`.
+export function workerLane(lane) {
+  return !ownCheckout(lane) || lane.worker === true;
 }
 
 export function currentBranch(cwd) {

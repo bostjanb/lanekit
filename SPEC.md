@@ -482,7 +482,7 @@ creates, so the same retry rule makes ids unique across machines.
 ### 4.3 Exit codes and output
 
 `lk --version` (or `-v`, as the only argument) prints the version of the running lk and
-exits 0, outside a project too. All commands accept `--json` for machine output and `--project <dir>`. Exit codes: 0 ok, 1
+exits 0, outside a project too. All commands accept `--json` for machine output and `--project <dir>` (`lk init` and `lk run` read `--project` as a project name). Exit codes: 0 ok, 1
 usage or validation error, 2 operation refused (lost race, not eligible, wrong state), 3
 nothing to take (`lk next --take`, 3).
 
@@ -566,7 +566,7 @@ recommended }`.
 
 | Command | Does |
 | --- | --- |
-| `lk lane add <name> [--path <dir>] [--kind dev\|server] [--own]` | Registers an existing checkout (default: the project directory) as a lane. Refuses a duplicate name or path. `--own` marks the lane as the project's own checkout (6.4) and is a usage error for any other directory; the machine file entry then holds `"own": true` |
+| `lk lane add <name> [--path <dir>] [--kind dev\|server] [--own [--worker]]` | Registers an existing checkout (default: the project directory) as a lane. Refuses a duplicate name or path. `--own` marks the lane as the project's own checkout (6.4) and is a usage error for any other directory; the machine file entry then holds `"own": true`. `--worker` (only with `--own`) adds `"worker": true`, which lets `lk run` work in the lane (8.3) |
 | `lk lane create <name> [--kind ...] [--path <dir>]` | Clones the project's `origin` URL to the path of `lane.pathTemplate` (or `--path`; `<workspace>/lanes/<name>` when a workspace file found the project and the setting is absent), copies each `lane.copy` file from the project directory if it exists there, runs `lane.setup` in the clone, registers the lane. A failed setup leaves the clone unregistered and says so. Refuses a path inside or around the directory of any registered lane, and clones nothing then |
 | `lk lane list` | Lanes of this project: name, kind, path, branch, claimed item |
 | `lk lane free` | Prints the path of the first free lane (6.4). Exit 2 `no free lane: <lane>: <why>; ...` when there is none, exit 1 when no dev lane is registered. JSON `{ name, kind, path }` |
@@ -636,7 +636,7 @@ tree holds a change, tracked or untracked, outside the `paths` of the task (a ta
 the same checks for the branch and the paths, then rebases onto `origin/<landBranch>` and
 pushes as for any lane, so a repository that keeps a linear history and signs its commits
 (`commit.gpgsign`) gets rebased commits signed again by git; lanekit sets no signing option.
-`lk accept` refuses in such a lane, and `lk brief` names `landBranch` as its branch.
+`lk accept` refuses in such a lane, and `lk brief` names `landBranch` as its branch. `lk run` works in it only when the entry holds `"worker": true` (8.3).
 
 ## 7. Landing
 
@@ -841,16 +841,16 @@ exit 0, nothing done. Steps, in order:
 The worker's order: `priority`, then the number of open tasks that depend on the task,
 directly or through other open tasks (more first), then the order of section 3. With
 `run.reconcile`, a tick runs `lk reconcile --apply` after the fetch of step 4. A tick never
-runs in a lane that is the project's own checkout (`own`): it reports `busy`.
+runs in a lane that is the project's own checkout (`own`) unless the lane entry holds `"worker": true`: it reports `busy`. A worker lane that is `own` counts as a `dev` lane whatever its kind, so it is taken only with no claim, a clean tree and no commit that no remote holds; the lane is reset to `landBranch` itself, not to a `lane/<name>` branch, and a rebase in progress there is aborted only when the worker has a journal in it.
 
 A tick that stops on a usage limit reports `stopped (limit)`; later ticks report `paused`.
 At the end of every tick that could sync, the runner writes the status page (9.7).
 
-**The worker.** `lk run [--once] [--until-empty] [--lane <name>]`, started outside a lane and
+**The worker.** `lk run [--once] [--until-empty] [--lane <name>] [--project <name>]... [--plan <id>]... [--tasks <n>] [--for <duration>] [--until <time>]`, started outside a lane and
 without `--lane`, serves every project in the machine file's `projects`, by `priority` then
 name; when the list does not name the project it runs in, that project alone. One pass,
 per project in that order: sync the store; skip a project without `run` or a land branch,
-and a paused one; in each lane that is not `own`, start a tick when the
+and a paused one; in each lane that is not `own` (or is `own` with `worker`), start a tick when the
 lane has a journal (or, for a `server` lane, a claim); else start one when the lane is free,
 the project has a task the worker may take, and the tasks claimed by this machine over all
 those projects are fewer than `maxActiveLanes`. A tick runs up to its claim before the next
@@ -868,10 +868,20 @@ before the next poll. Each ended tick prints `<project>:<lane> tick: <status> [<
 its ticks and prints their lines. No project with a `run` block and a land branch: usage
 error.
 
-With `--lane <name>`, or inside a lane's folder (not the `own` checkout), `lk run` repeats
+**Scope.** The options bound one run and never widen what the worker may take.
+`--project <name>` (repeatable, or comma-separated) serves only those projects of the list above; `lk run` takes
+the name here, not the directory that the global `--project <dir>` takes. `--plan <id>` (repeatable) takes only tasks of those plans, and the fallback task of `whenIdle` is not made. A name that no
+served project or store knows is a usage error. `--tasks <n>` stops the worker from taking more than `n` tasks in this run: a
+task that the worker continues from a journal does not count, and a tick that takes none gives its slot back. `--for <duration>`
+(`90s`, `45m`, `2h`, `1h30m`, `1d`) and `--until <time>` (`HH:MM`, the next one on the local clock, or `YYYY-MM-DDTHH:MM`; a past
+time is a usage error) set a deadline, and the two exclude each other. At the deadline, at the `--tasks` count and after one
+SIGINT the worker starts nothing, lets the running ticks end and exits 0 printing `stopped: time is up`, `stopped: <n> task(s)
+taken (--tasks <n>)` or `stopped: interrupted; the running tasks ended`; JSON `status` is `limit`. A second SIGINT is 8.9.
+
+With `--lane <name>`, or inside a lane's folder (not an `own` checkout without `worker`), `lk run` repeats
 ticks in that one lane, sleeping `idleSleepSec` after a tick that did nothing and
 `limitSleepSec`-bounded sleeps while paused; `--until-empty` exits after the first tick that
-did nothing. An `own` lane is refused.
+did nothing. An `own` lane without `worker` is refused. The scope options of this section apply; `--tasks` counts tasks that ended.
 
 ### 8.4 Phases
 
@@ -968,8 +978,15 @@ as an attempt.
 
 ### 8.9 Signals and idempotence
 
-On SIGTERM or SIGINT the runner forwards the signal to the child, waits for it, leaves the
-journal as it is and exits 0. The next tick resumes the same session. After SIGKILL of the
+On SIGTERM the runner forwards the signal to the child, waits for it, leaves the
+journal as it is and exits 0.
+
+The first SIGINT (Ctrl-C) only stops the worker from starting anything (8.3): the running ticks go on to their end. A second
+SIGINT stops them like SIGTERM and then parks each task that has a journal: the wip commit and
+ref of 8.5, a patch of the work in `$LANEKIT_HOME/runs/<project>/<lane>.<id>.patch`, and `lk park` of the task with a note and that
+patch, so the task is `open` again; the tick reports `parked <id>`. When the push of the wip ref fails the lane and journal stay as after SIGTERM.
+
+After SIGTERM the next tick resumes the same session. After SIGKILL of the
 runner the agent child keeps running; run the runner under a supervisor that kills the whole
 process tree when it stops, such as a systemd service.
 

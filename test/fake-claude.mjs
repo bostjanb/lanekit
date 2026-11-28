@@ -28,6 +28,7 @@ for (const c of step.commit ?? []) {
 if (step.dirty) fs.writeFileSync(path.join(process.cwd(), step.dirty), "scratch\n");
 if (step.result !== undefined && resultPath) fs.writeFileSync(resultPath, step.result);
 if (step.outcome) fs.writeFileSync(outcomePath, JSON.stringify(step.outcome));
+if (step.delayMs) await new Promise((r) => setTimeout(r, step.delayMs));
 if (step.hang) {
   fs.writeFileSync(`${file}.pid`, String(process.pid));
   process.on("SIGTERM", () => {

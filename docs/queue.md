@@ -12,7 +12,10 @@ The worker works in `server` and `dev` lanes. A `server` lane is the worker's al
 lane is shared with sessions, so the worker uses it only when nothing shows a session there:
 no task claimed by the lane, a clean working tree and no commit that no remote holds. It
 never works in a lane that is the project's own checkout (`own`), because it resets and
-cleans the lane it works in.
+cleans the lane it works in, unless the lane was registered with `lk lane add <name> --own
+--worker`. Such a lane is a `dev` lane: the worker takes it only when it is free as above,
+works on the land branch itself and resets it to `origin/<landBranch>` when the task is
+published or parked.
 
 A lane where the worker left a journal is continued first, whatever else waits.
 
@@ -55,6 +58,22 @@ the lanes it started.
 
 With `run.reconcile` set to `true`, each tick first lands the tasks in `review` whose work
 git shows as merged (`lk reconcile --apply`, never with `--accept`).
+
+## A bounded run
+
+On the dev machine the worker can work off a few queued tasks and stop:
+
+- `--project <name>` and `--plan <id>`, each repeatable, take only those projects (the names
+  of the machine file) and only tasks of those plans. A name nobody knows is an error.
+- `--tasks <n>` takes at most `n` tasks. A task the worker continues from its journal is not
+  counted.
+- `--for 2h` and `--until 18:30` (or `2026-11-30T06:00`) set a deadline.
+- At the deadline, at `--tasks`, and at the first Ctrl-C the worker starts nothing more and
+  lets the running tasks end. A second Ctrl-C stops them at once and parks them: the work
+  goes to `refs/wip/<machine>/<lane>/<id>`, a patch file is written next to the run's log,
+  and the task is `open` again with a note that names both.
+
+`--until-empty` ends the run too. `lk run --plan launch --tasks 3` is the usual form.
 
 ## One lane
 

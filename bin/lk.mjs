@@ -47,7 +47,7 @@ async function main(argv) {
     throw new UsageError(e.message);
   }
   const { values, positionals } = parsed;
-  const project = mod.meta.noProject ? null : loadProject(values.project, process.cwd());
+  const project = mod.meta.noProject ? null : loadProject(mod.meta.options?.project ? undefined : values.project, process.cwd());
   const machine = loadMachine();
   const home = lanekitHome();
   const store = project ? createStore(project, home) : null;

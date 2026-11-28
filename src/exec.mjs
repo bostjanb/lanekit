@@ -2,10 +2,19 @@ import { spawn } from "node:child_process";
 
 export class Stopped extends Error {}
 
-export const live = { children: new Set(), stopping: false, wake: null };
+export const live = { children: new Set(), stopping: false, finishing: false, parking: false, wake: null };
 
+// SIGTERM stops at once and keeps the journal. SIGINT once lets the running tasks end and
+// takes no new one; SIGINT again stops at once and parks them (SPEC 8.9).
 export function installSignals() {
   const handler = (signal) => {
+    if (signal === "SIGINT" && !live.finishing && !live.stopping) {
+      live.finishing = true;
+      console.error("lk run: finishing the running task(s); Ctrl-C again parks them");
+      live.wake?.();
+      return;
+    }
+    if (signal === "SIGINT") live.parking = true;
     live.stopping = true;
     for (const child of live.children) child.kill(signal);
     live.wake?.();
