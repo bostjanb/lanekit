@@ -1,4 +1,5 @@
 import { FrontmatterError, formatLine, parse, parseLine, serialise } from "./frontmatter.mjs";
+import { NEED } from "./capabilities.mjs";
 import { sharedSerialPath } from "./eligibility.mjs";
 import { normaliseOption } from "./options.mjs";
 import { agentOf } from "./tiers.mjs";
@@ -8,12 +9,12 @@ const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const HEADER = /^([a-z0-9]+(?:-[a-z0-9]+)*)(?: = (\S+))?$/;
 const DOC_KEYS = ["key", "title", "summary", "priority", "phases", "exit", "internal"];
 const FIELDS = {
-  task: ["title", "phase", "depends", "waits_on", "lane", "stamp", "role", "tier", "effort", "paths", "closes", "exit", "estimate", "summary", "internal", "priority"],
+  task: ["title", "phase", "depends", "waits_on", "lane", "stamp", "role", "tier", "effort", "paths", "needs", "closes", "exit", "estimate", "summary", "internal", "priority"],
   question: ["title", "phase", "depends", "waits_on", "options", "recommended", "summary", "internal"],
 };
 const ALL_FIELDS = new Set([...FIELDS.task, ...FIELDS.question]);
-const LIST_FIELDS = new Set(["depends", "paths", "closes", "options"]);
-const TASK_OWNED = ["title", "plan", "phase", "depends_on", "waits_on", "lane", "stamp", "role", "tier", "effort", "paths", "closes", "exit", "estimate", "priority", "summary", "internal"];
+const LIST_FIELDS = new Set(["depends", "paths", "needs", "closes", "options"]);
+const TASK_OWNED = ["title", "plan", "phase", "depends_on", "waits_on", "lane", "stamp", "role", "tier", "effort", "paths", "needs", "closes", "exit", "estimate", "priority", "summary", "internal"];
 const OWNED = { task: TASK_OWNED, question: [...TASK_OWNED, "options", "recommended"] };
 const SKIP = Symbol("skip");
 
@@ -133,7 +134,7 @@ function relink(state, key, entries) {
   });
 }
 
-export function planDoc(state, doc, { dropDependencies = [] } = {}) {
+export function planDoc(state, doc, { dropDependencies = [], provided = null } = {}) {
   const issues = [];
   const warnings = [];
   const err = (line, msg) => issues.push(`${doc.file}:${line}: ${msg}`);
@@ -182,6 +183,10 @@ export function planDoc(state, doc, { dropDependencies = [] } = {}) {
       else warn(e.line, `task ${e.handle} has no exit`);
     }
     if (e.kind === "task" && !f("tier") && agentOf(state.config).configured) warn(e.line, `task ${e.handle} has no tier`);
+    for (const n of f("needs") ?? []) {
+      if (!NEED.test(n)) err(at("needs"), `need ${n} is not a lowercase word`);
+      else if (provided !== null && !provided.has(n)) warn(at("needs"), `${e.handle} needs ${n}, which no machine profile provides`);
+    }
     if (f("phase") !== undefined && phases.length && !phases.includes(f("phase"))) err(at("phase"), `phase ${f("phase")} is not in phases of plan ${key}`);
     const listed = (f("depends") ?? []).map((t) => {
       if (idOf.has(t)) return idOf.get(t);
@@ -219,6 +224,7 @@ export function planDoc(state, doc, { dropDependencies = [] } = {}) {
       tier: f("tier"),
       effort: f("effort"),
       paths: nonEmpty(f("paths") ?? []),
+      needs: nonEmpty(f("needs") ?? []),
       closes: nonEmpty(f("closes") ?? []),
       exit: f("exit"),
       estimate: f("estimate"),
@@ -320,7 +326,7 @@ export function planDoc(state, doc, { dropDependencies = [] } = {}) {
   return result;
 }
 
-const FIELD_ORDER = ["title", "phase", "depends", "waits_on", "options", "recommended", "lane", "stamp", "role", "tier", "effort", "paths", "closes", "exit", "estimate", "priority", "summary", "internal"];
+const FIELD_ORDER = ["title", "phase", "depends", "waits_on", "options", "recommended", "lane", "stamp", "role", "tier", "effort", "paths", "needs", "closes", "exit", "estimate", "priority", "summary", "internal"];
 
 export function exportDoc(state, key) {
   const plan = getRecord(state, key, "plan");

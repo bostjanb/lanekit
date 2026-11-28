@@ -34,7 +34,7 @@ export function startLane(ctx, id, { stacked = false, tier = undefined } = {}) {
   refuseUnintegrated(cwd, branch, target);
   if (stacked && id === null) throw new Refused("--stacked needs an item id");
   if (stacked && own) throw new Refused(`lane ${lane.name} is the project's own checkout, which has no lane branch to stack on`);
-  const rec = pickTask(ctx.state, id, lane.kind ?? "dev", stacked, tier);
+  const rec = pickTask(ctx.state, id, lane.kind ?? "dev", stacked, tier, ctx.machine?.profile ?? null);
   const bases = stacked ? stackBases(ctx.state, rec) : [];
   if (bases.length > 1) throw new Refused(`${rec.stem} would stack on ${bases.length} items; start it from the integration branch once they land`);
   const from = bases.length ? `origin/review/${bases[0]}` : `origin/${target}`;
@@ -43,7 +43,7 @@ export function startLane(ctx, id, { stacked = false, tier = undefined } = {}) {
   if (ctx.project.services.up.length) up(ctx);
   if (!own) git(["checkout", "--quiet", "-B", branch, from], { cwd });
   else if (gitTry(["merge", "--ff-only", "--quiet", from], { cwd }).code !== 0) throw new Refused(`${target} cannot move to ${from} with the changes in the working tree`);
-  return claimTask(ctx.store, rec.stem, ctx.actor, lane.kind ?? "dev", stacked, tier);
+  return claimTask(ctx.store, rec.stem, ctx.actor, lane.kind ?? "dev", stacked, tier, ctx.machine?.profile ?? null);
 }
 
 export function refuseUnintegrated(cwd, branch, target) {

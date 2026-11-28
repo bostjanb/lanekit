@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { UsageError } from "../errors.mjs";
+import { providedByStore } from "../profile.mjs";
 import { parseDoc, planDoc } from "../plandoc.mjs";
 import { itemWaves, wavesLines } from "../waves.mjs";
 
@@ -24,7 +25,7 @@ export function run(ctx) {
   const [file, ...extra] = ctx.positionals;
   if (!file || extra.length) throw new UsageError("usage: lk plan check <file>");
   const { issues, doc } = readDoc(file);
-  const plan = doc && issues.length === 0 ? planDoc(ctx.state, doc) : { issues: [], warnings: [], changes: [] };
+  const plan = doc && issues.length === 0 ? planDoc(ctx.state, doc, { provided: providedByStore(ctx.store.dir, ctx.project) }) : { issues: [], warnings: [], changes: [] };
   const errors = [...issues, ...plan.issues];
   const lines = [...errors, ...plan.warnings.map((w) => `warning: ${w}`)];
   lines.push(errors.length ? `${errors.length} error(s), ${plan.warnings.length} warning(s)` : `ok: ${doc.entries.length} entries, ${plan.warnings.length} warning(s)`);

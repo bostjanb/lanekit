@@ -325,7 +325,7 @@ This table is generated from the `meta` block of each command.
 | `lk config set [--machine <name>] <key> <value> \| lk config set [--machine <name>] <key> --unset` | Change one project setting in the store by dotted key, or with --machine one key of that machine's profile; the value is JSON, or a plain string |
 | `lk config migrate [--workspace <dir>]` | Move the settings of lanekit.json into the store; write the workspace file that finds the store |
 | `lk workspace sync [--force]` | Write the workspace AGENTS.md from the store's guide, and a CLAUDE.md that imports it |
-| `lk new <task\|question\|plan> --title <text> [--id <slug>] [--plan <key>] [--phase <p>] [--phases a,b] [--depends a,b] [--waits-on <who>] [--lane dev\|server\|any] [--stamp <s>] [--role <word>] [--tier <t>] [--effort <e>] [--paths a,b] [--closes a,b] [--exit <s>] [--priority <n>] [--estimate <points>] [--summary <text>] [--internal] [--body <text>]`<br>`lk new --batch <file.json>` | Create an item, or many with --batch |
+| `lk new <task\|question\|plan> --title <text> [--id <slug>] [--plan <key>] [--phase <p>] [--phases a,b] [--depends a,b] [--waits-on <who>] [--lane dev\|server\|any] [--stamp <s>] [--role <word>] [--tier <t>] [--effort <e>] [--paths a,b] [--needs a,b] [--closes a,b] [--exit <s>] [--priority <n>] [--estimate <points>] [--summary <text>] [--internal] [--body <text>]`<br>`lk new --batch <file.json>` | Create an item, or many with --batch |
 | `lk id <PREFIX> [-n N]` | Allocate N ids for a prefix |
 | `lk show <id>` | Print an item file |
 | `lk set <id> <key>=<value>...` | Edit frontmatter keys; an empty value removes the key |
@@ -451,7 +451,7 @@ created: 2026-01-15
 Free text.
 ```
 
-Keys: `id`, `kind`, `title`, `handle`, `state`, `plan`, `phase`, `phases` (plans), `depends_on`, `waits_on`, `lane` (`dev`, `server`, `any`), `stamp`, `role`, `tier`, `effort`, `paths`, `closes`, `exit`, `priority` (lower runs first, default 50; on a plan it orders plans in views), `estimate` (a positive number), `summary` (one plain sentence for reports, no ids), `internal` (`true` hides the item or plan from client reports), `options` and `recommended` (questions and tasks: a list of `<key>=<text>` and one of its keys) and `created`. lanekit sets `claimed_by`, `claimed_at`, `review_at`, `landed_at`, `answered_at`, `answer_option`, `stacked_on`, `result_red`, `precheck` and the `agent_*` usage keys. An unknown key is an error in `lk check`. SPEC.md has the full rules.
+Keys: `id`, `kind`, `title`, `handle`, `state`, `plan`, `phase`, `phases` (plans), `depends_on`, `waits_on`, `lane` (`dev`, `server`, `any`), `stamp`, `role`, `tier`, `effort`, `paths`, `needs` (what the host must provide, such as `docker`; a machine takes the task only when its profile `provides` it), `closes`, `exit`, `priority` (lower runs first, default 50; on a plan it orders plans in views), `estimate` (a positive number), `summary` (one plain sentence for reports, no ids), `internal` (`true` hides the item or plan from client reports), `options` and `recommended` (questions and tasks: a list of `<key>=<text>` and one of its keys) and `created`. lanekit sets `claimed_by`, `claimed_at`, `review_at`, `landed_at`, `answered_at`, `answer_option`, `stacked_on`, `result_red`, `precheck` and the `agent_*` usage keys. An unknown key is an error in `lk check`. SPEC.md has the full rules.
 
 An id is resolved when its task is `landed`, its question `answered`, its plan `done`, or its gap closed. `dropped` is not resolved.
 
@@ -720,6 +720,7 @@ lk config get --machine server
 | --- | --- |
 | `tiers` | The tiers that `lk next --take` and the runner take on this machine. Default: all. A task without a tier counts as the strongest. |
 | `roles` | The roles they take. A task without a role is always taken. Default: all. |
+| `provides` | What the machine offers, as words such as `docker` or `macos`. A task with `needs: [docker]` is taken only by a machine that provides `docker`. Default: nothing. |
 | `lanes` | The most tasks the machine holds claimed at once. Replaces `maxActiveLanes` of the machine file. |
 | `heavy` | Command prefixes that are heavy. Replaces `runner.heavy` of the machine file. |
 | `heavySlots` | How many heavy commands run at once. Default 1. |
@@ -727,7 +728,7 @@ lk config get --machine server
 | `env` | Environment variables for every command that `lk` runs on this machine. |
 | `set` | `full` (the default) or the name of a set under `sets` in the project settings. |
 
-A set gives a lighter `gate`, a lighter `precheck` or both, for a machine that cannot run the full ones. A machine on a lighter set does not land: `lk land` refuses there, and its work goes to review with `lk done`, to be gated in full on a machine that runs the `full` set. With a profile, the machine file needs only the machine's name, its lanes and its projects. Claiming a task by id with `lk claim` or `lk start` is not narrowed by the profile.
+A set gives a lighter `gate`, a lighter `precheck` or both, for a machine that cannot run the full ones. A machine on a lighter set does not land: `lk land` refuses there, and its work goes to review with `lk done`, to be gated in full on a machine that runs the `full` set. With a profile, the machine file needs only the machine's name, its lanes and its projects. Claiming a task by id with `lk claim` or `lk start` is not narrowed by `tiers` and `roles`, but a task whose `needs` the machine does not provide is refused there too; `lk plan check` warns about a need that no profile of the store provides.
 
 ### `machine.json`
 

@@ -2,12 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { int, number, onlyKeys, plainObject, readObject, stringList } from "./config.mjs";
 import { Refused, UsageError } from "./errors.mjs";
+import { NEED, needsRefusal } from "./capabilities.mjs";
 import { asList } from "./items.mjs";
 import { agentOf } from "./tiers.mjs";
 
 export const PROFILE_DIR = "config/machines";
 export const FULL_SET = "full";
-const KEYS = ["tiers", "roles", "lanes", "heavy", "heavySlots", "minFreeMemMb", "env", "set"];
+const KEYS = ["tiers", "roles", "provides", "lanes", "heavy", "heavySlots", "minFreeMemMb", "env", "set"];
 
 export const profilePath = (machine) => `${PROFILE_DIR}/${machine}.json`;
 
@@ -26,6 +27,8 @@ export function parseProfile(file, json, project) {
   for (const t of tiers ?? []) {
     if (!known.includes(t)) throw new UsageError(`${file}: "tiers" names ${t}, which is not one of ${known.join(", ")}`);
   }
+  const provides = stringList(file, "provides", p.provides);
+  for (const w of provides) if (!NEED.test(w)) throw new UsageError(`${file}: "provides" names ${JSON.stringify(w)}, which is not a lowercase word`);
   const env = plainObject(file, "env", p.env);
   for (const [k, v] of Object.entries(env)) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || typeof v !== "string") throw new UsageError(`${file}: "env.${k}" must be a variable name with a string value`);
@@ -37,6 +40,7 @@ export function parseProfile(file, json, project) {
   return {
     tiers,
     roles: p.roles === undefined ? null : stringList(file, "roles", p.roles),
+    provides,
     lanes: int(file, "lanes", p.lanes, null, 1),
     heavy: p.heavy === undefined ? null : stringList(file, "heavy", p.heavy),
     heavySlots: int(file, "heavySlots", p.heavySlots, 1, 1),
@@ -77,6 +81,8 @@ const roleOf = (rec) => rec.fm.role ?? /^[^A-Za-z0-9_-]*([A-Za-z0-9_-]+)\s*@/.ex
 // Why this machine does not take the task by itself, null when it does. A task without a
 // tier is of unknown strength: only a machine that takes the strongest tier takes it.
 export function profileRefusal(config, profile, rec) {
+  const needs = needsRefusal(profile, rec);
+  if (needs !== null) return needs;
   if (!profile) return null;
   if (profile.tiers !== null) {
     const tier = rec.fm.tier ?? agentOf(config).tiers.at(-1);
@@ -85,6 +91,19 @@ export function profileRefusal(config, profile, rec) {
   const role = roleOf(rec);
   if (profile.roles !== null && role !== undefined && !profile.roles.includes(role)) return `this machine's profile takes roles ${profile.roles.join(", ") || "(none)"}, not ${role}`;
   return null;
+}
+
+// Every word that some profile of the store provides. A profile that cannot be read adds nothing.
+export function providedByStore(storeDir, project) {
+  const dir = path.join(storeDir, PROFILE_DIR);
+  const out = new Set();
+  if (!fs.existsSync(dir)) return out;
+  for (const name of fs.readdirSync(dir).filter((n) => n.endsWith(".json"))) {
+    try {
+      for (const w of parseProfile(name, readObject(path.join(dir, name)), project).provides) out.add(w);
+    } catch {}
+  }
+  return out;
 }
 
 // Every profile of the store that cannot be read, as messages.

@@ -8,6 +8,10 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- Tasks take `needs: [<word>...]` and machine profiles take `provides: [<word>...]`. `lk next
+  --take` and the worker skip a task whose needs the host does not provide, `lk claim` and
+  `lk start` refuse it, and `lk plan check` warns about a need no profile provides. `lk new`
+  takes `--needs a,b`. See SPEC 1.4 and 2.2.
 - Project setting `serialPaths`: paths where two branches cannot both add a file, such as a
   migration chain. A task on one is not eligible while another task on it is claimed or in
   review, a stacked claim does not skip this, and `lk plan check` reports two unchained tasks

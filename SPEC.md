@@ -180,6 +180,7 @@ any machine. All keys are optional; an unknown key is a usage error.
 | --- | --- |
 | `tiers` | the tiers of `agent.tiers` this machine takes by itself. Absent: all |
 | `roles` | the roles it takes by itself; a task without a role is taken. Absent: all |
+| `provides` | list of lowercase words (`[a-z0-9][a-z0-9_-]*`) for what the host offers, such as `docker` or `macos`; see `needs` in 2.2. Absent: nothing |
 | `lanes` | positive integer; replaces `maxActiveLanes` of the machine file |
 | `heavy` | command prefixes; replaces `runner.heavy` of the machine file (13.5) |
 | `heavySlots` | positive integer, default 1: how many heavy commands run at once (13.5) |
@@ -196,7 +197,11 @@ less than the full gate), and the runner records `gate=pass(<set>)`.
 "Takes by itself" is `lk next --take` and the runner: a task whose tier is not in `tiers`
 (a task without a tier counts as the strongest tier), or whose `role` (or the role of a
 legacy stamp) is not in `roles`, is skipped; the runner logs why. `lk claim` and
-`lk start` with an id are a person's choice and are not narrowed.
+`lk start` with an id are a person's choice and are not narrowed by `tiers` and `roles`.
+
+A task whose `needs` (2.2) are not all in `provides` is never taken: `lk next --take` and the
+runner skip it, and `lk claim` and `lk start` refuse it with exit 2, `<id> needs <words>,
+which this machine's profile does not provide`. A machine with no profile provides nothing.
 
 `lk config get --machine <name> [<key>]` prints a profile (exit 1 when the store has none),
 and `lk config set --machine <name> <key> <value>` or `--unset` changes one key of it,
@@ -252,6 +257,7 @@ byte for byte. A malformed line is an error with file and line number.
 | `tier` | task | optional; one of `agent.tiers` (1.3), the weakest session allowed to claim the task and the key of `agent.models` (8.1) |
 | `effort` | task | optional; one of `agent.efforts` (1.3) |
 | `paths` | task | list of repo paths the task owns; a directory ends in `/` |
+| `needs` | task | list of lowercase words (`[a-z0-9][a-z0-9_-]*`) for what the host must provide, such as `docker`; a host takes the task only when its machine profile `provides` every one (1.4); `lk check` reports a word that does not match |
 | `closes` | task | list of gap ids; `lk check` warns about unknown or still-open ones (2.5) and landing prints reminders (7) |
 | `exit` | task, plan | optional string |
 | `priority` | task, plan | integer. Tasks: default 50, lower runs first. Plans: lower is more important; plans without it sort after those with it, then by key |
@@ -485,7 +491,7 @@ is always released on exit, including on failure.
 | `lk inbox [--who <name>] [--format md] [--ids]` | Open questions and `needs-input` tasks, filtered by `waits_on` when `--who` is given, each with the count of items that transitively depend on it, most-blocking first. A row with options ends with them inline: `A) <text>  B) <text>  recommended: A`. JSON rows gain `options` (`[{ key, text }]`) and `recommended`. `--format md` prints the digest of 5.1 |
 | `lk graph [--plan <key>]` | Mermaid `flowchart LR` of items and dependency edges, one class per state, to stdout |
 | `lk show <id>` | Prints the file; an item with options is followed by a blank line, `Options:`, one line per option `  <key>) <text>` (`  (recommended)` after the recommended one) and `answered: <key>` when one was selected. JSON: `{ id, frontmatter, body, result, usage, options, recommended, answerOption }` |
-| `lk new <task\|question\|plan> --title ...` | Creates the item, prints its id. Flags: `--id <slug>` (plans), `--plan`, `--phase`, `--phases`, `--depends a,b`, `--waits-on`, `--lane`, `--stamp`, `--paths a,b`, `--closes a,b`, `--exit`, `--priority`, `--estimate`, `--summary`, `--internal`, `--body` |
+| `lk new <task\|question\|plan> --title ...` | Creates the item, prints its id. Flags: `--id <slug>` (plans), `--plan`, `--phase`, `--phases`, `--depends a,b`, `--waits-on`, `--lane`, `--stamp`, `--paths a,b`, `--needs a,b`, `--closes a,b`, `--exit`, `--priority`, `--estimate`, `--summary`, `--internal`, `--body` |
 | `lk new --batch <file.json>` | Creates many items in one commit. Entries are objects with the same keys plus an optional `ref` and an optional `state` (for imports); `depends_on` and `plan` may name another entry's `ref`, replaced by its allocated id. Prints a ref to id map. Gap ids come from file names |
 | `lk id <PREFIX> [-n N]` | Allocates N ids (default 1) for a prefix and prints them |
 | `lk claim <id> [--as <actor>] [--stacked] [--tier <t>]` | Requires eligibility; sets `claimed`, `claimed_by`, `claimed_at`. With `--tier` (the tier of the claiming session) a task whose `tier` is stronger is refused with exit 2: `DEMO-0001 needs tier deep; this session is tier standard`. A tier outside `agent.tiers` is refused too. Without `--tier` there is no check |
@@ -1340,9 +1346,9 @@ blank lines are ignored. A stanza is:
 - Each further line is `field: value`, parsed by the item frontmatter grammar (2.1): a
   bare scalar, a quoted string or an inline list. A field appears at most once.
 - Fields of a `task`: `title`, `phase`, `depends`, `waits_on`, `lane`, `stamp`, `paths`,
-  `closes`, `exit`, `estimate`, `priority`, `summary`, `internal`. Fields of a `question`:
+  `needs`, `closes`, `exit`, `estimate`, `priority`, `summary`, `internal`. Fields of a `question`:
   `title`, `phase`, `depends`, `waits_on`, `options`, `recommended`, `summary`, `internal`.
-  `depends`, `paths`, `closes` and `options` are lists (a bare scalar is a list of one);
+  `depends`, `paths`, `needs`, `closes` and `options` are lists (a bare scalar is a list of one);
   every other field is a single value. `options` and `recommended` follow 2.6; a defect in
   them is reported on their line.
   `depends` becomes `depends_on` and names handles of this document or existing item or gap
@@ -1380,7 +1386,9 @@ both on the serial path <path> and have no dependency between them`.
 
 Warnings, which keep exit code 0: two tasks whose `paths` overlap and that are not connected
 by a chain of `depends` in either direction (`they cannot run in parallel`); an existing task
-without `exit` (item 3).
+without `exit` (item 3); a `needs` word that no machine profile of the store provides
+(`<handle> needs <word>, which no machine profile provides`). A `needs` word that is not a
+lowercase word is an error.
 
 Exit code 1 when there is an error, else 0. Without an error, the output then has the waves
 of the document (11.6), labelled by handle. The JSON is `{ ok, errors, warnings, waves }`,
@@ -1412,7 +1420,7 @@ of the document (11.6), labelled by handle. The JSON is `{ ok, errors, warnings,
   keys (state, `depends_on`, ...) are untouched.
 - **Items.** A new item has state `open`, `plan` set to the key and `created` today. For an
   existing item the document owns `title`, `plan`, `phase`, `depends_on`, `waits_on`, `lane`,
-  `stamp`, `paths`, `closes`, `exit`, `estimate`, `priority`, `summary` and `internal`, and
+  `stamp`, `paths`, `needs`, `closes`, `exit`, `estimate`, `priority`, `summary` and `internal`, and
   for a question also `options` and `recommended`: a field the entry omits is removed. The
   options `lk block` sets on a task are not the document's, and `answer_option` is the
   workflow's. The workflow owns `id`, `kind`, `state`, `claimed_by`,

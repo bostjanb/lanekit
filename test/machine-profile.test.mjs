@@ -18,7 +18,7 @@ const t = (n, fm) => rec(`DEMO-000${n}`, { kind: "task", title: `t${n}`, state: 
 const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "lk-profile-")));
 
 test("a profile is checked against the project's tiers and sets, and refuses unknown keys", () => {
-  assert.deepEqual(profile({}), { tiers: null, roles: null, lanes: null, heavy: null, heavySlots: 1, minFreeMemMb: null, env: {}, set: "full" });
+  assert.deepEqual(profile({}), { tiers: null, roles: null, provides: [], lanes: null, heavy: null, heavySlots: 1, minFreeMemMb: null, env: {}, set: "full" });
   assert.throws(() => profile({ tiers: ["huge"] }), /"tiers" names huge, which is not one of fast, standard, deep/);
   assert.throws(() => profile({ set: "quick" }), /"set" is "quick", which is not full or one of the project's sets \(light, none\)/);
   assert.throws(() => profile({ lanes: 0 }), /"lanes" must be an integer >= 1/);

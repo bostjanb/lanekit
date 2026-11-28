@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { UsageError } from "../errors.mjs";
+import { providedByStore } from "../profile.mjs";
 import { planDoc, rewriteIds } from "../plandoc.mjs";
 import { readDoc } from "./plan-check.mjs";
 
@@ -33,12 +34,12 @@ export function run(ctx) {
   const tmp = `${file}.lanekit-tmp`;
   let result;
   if (dry) {
-    result = planDoc(ctx.store.load(), doc, { dropDependencies });
+    result = planDoc(ctx.store.load(), doc, { dropDependencies, provided: providedByStore(ctx.store.dir, ctx.project) });
     if (result.issues.length) refuse(result.issues);
   } else {
     try {
       result = ctx.store.write((state) => {
-        const r = planDoc(state, doc, { dropDependencies });
+        const r = planDoc(state, doc, { dropDependencies, provided: providedByStore(ctx.store.dir, ctx.project) });
         if (r.issues.length) refuse(r.issues);
         const links = [...r.assigned, ...r.relinked];
         if (links.length) {

@@ -33,7 +33,7 @@ function take(ctx, lane) {
     return rec.stem;
   };
   try {
-    claimTask(ctx.store, pick, actor, lane, false, maxTier);
+    claimTask(ctx.store, pick, actor, lane, false, maxTier, ctx.machine?.profile ?? null);
   } catch (e) {
     if (!(e instanceof NothingToTake)) throw e;
     return { text: `nothing to take for tier ${maxTier}`, json: null, exit: 3 };

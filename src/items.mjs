@@ -27,6 +27,7 @@ const KEYS = {
     "tier",
     "effort",
     "paths",
+    "needs",
     "closes",
     "exit",
     "priority",
@@ -69,6 +70,7 @@ export const ORDER = [
   "tier",
   "effort",
   "paths",
+  "needs",
   "closes",
   "exit",
   "priority",
@@ -78,8 +80,9 @@ export const ORDER = [
   "created",
 ];
 const ALL_KEYS = new Set([...ORDER, "claimed_by", "claimed_at", "review_at", "landed_at", "answered_at", "answer_option", "stacked_on", "result_red", "precheck", "agent_runs", "agent_turns", "agent_cost", "agent_cost_unit", "agent_tier"]);
-export const LIST_KEYS = ["phases", "depends_on", "paths", "closes", "stacked_on", "options"];
+export const LIST_KEYS = ["phases", "depends_on", "paths", "needs", "closes", "stacked_on", "options"];
 const REQUIRED = ["id", "kind", "title", "state", "created"];
+export const NEED = /^[a-z0-9][a-z0-9_-]*$/;
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 export function asList(v) {
@@ -292,6 +295,7 @@ export function findDefects(state) {
     if (fm.internal !== undefined && !["true", "false"].includes(fm.internal)) at(`internal ${fm.internal} is not true or false`);
     const agent = agentOf(state.config);
     if (fm.role !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(String(fm.role))) at(`role ${fm.role} is not a single word`);
+    for (const n of asList(fm.needs)) if (!NEED.test(String(n))) at(`needs ${n} is not a lowercase word`);
     if (fm.tier !== undefined && !agent.tiers.includes(fm.tier)) at(`tier ${fm.tier} is not one of ${agent.tiers.join(", ")}`);
     if (fm.effort !== undefined && !agent.efforts.includes(fm.effort)) at(`effort ${fm.effort} is not one of ${agent.efforts.join(", ")}`);
     if (fm.precheck !== undefined && !PRECHECK_VALUE.test(String(fm.precheck))) at(`precheck ${fm.precheck} is not "passed <ISO time> <commit>"`);
@@ -426,6 +430,7 @@ const ENTRY_FIELDS = new Set([
   "tier",
   "effort",
   "paths",
+  "needs",
   "closes",
   "exit",
   "priority",
@@ -491,6 +496,7 @@ export function buildEntries(state, entries) {
       tier: e.tier,
       effort: e.effort,
       paths: nonEmpty(asList(e.paths)),
+      needs: nonEmpty(asList(e.needs)),
       closes: nonEmpty(asList(e.closes)),
       exit: e.exit,
       priority: e.priority === undefined ? undefined : String(e.priority),
