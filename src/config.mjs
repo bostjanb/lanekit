@@ -477,7 +477,16 @@ export function loadMachine() {
     runner: parseRunner(machineFile(), json.runner),
     lanes: Array.isArray(json.lanes) ? json.lanes : [],
     projects: parseProjects(machineFile(), json.projects),
+    portfolio: parsePortfolioRef(machineFile(), json.portfolio),
   };
+}
+
+function parsePortfolioRef(file, v) {
+  if (v === undefined) return null;
+  const p = plainObject(file, "portfolio", v);
+  onlyKeys(file, "portfolio", p, ["remote", "branch", "root"]);
+  if (!nonEmptyString(p.remote)) throw new UsageError(`${file}: "portfolio.remote" must be a non-empty string`);
+  return { remote: p.remote, branch: optionalString(file, "portfolio.branch", p.branch, "main"), root: optionalString(file, "portfolio.root", p.root, "~/lanekit") };
 }
 
 export function saveLanes(lanes) {

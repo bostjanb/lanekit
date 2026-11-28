@@ -428,6 +428,7 @@ This table is generated from the `meta` block of each command.
 | `lk report [--audience team\|client] [--format md\|html] [--out <file>] [--since <YYYY-MM-DD>] [--plan <key>]` | Progress report for colleagues or a client, as Markdown or one HTML file |
 | `lk status-page [--out <path in store>]` | Write the dashboard, results and inbox digest as a Markdown page into the store |
 | `lk portfolio [--group <g>]` | Every registered project on this machine by priority: progress, what waits on you, what is next |
+| `lk machine sync [--portfolio <remote>] [--branch <branch>] [--root <dir>] [--name <machine>]` | Set this machine up from the portfolio: a workspace and lanes for each project it assigns here, and the machine file written from it |
 
 **Setup, lanes and services**
 
@@ -467,8 +468,8 @@ This table is generated from the `meta` block of each command.
 | --- | --- |
 | `lk run [--once] [--until-empty] [--lane <name>] [--project <name>]... [--plan <id>]... [--tasks <n>] [--for <duration>] [--until <time>]` | The worker of this machine: for every project registered here it fills the free lanes by priority and takes each task through implement, review, gate and publish for review; --lane or a lane's folder narrows it to one lane, --project and --plan to some projects or plans, --tasks, --for and --until bound the run |
 | `lk worker install\|uninstall\|start\|stop\|status\|logs [--now] [--dry-run] [--lines <n>] [--no-follow]` | Run the worker as a service of this account, a systemd user service or a launchd agent: install, uninstall, start, status, logs; stop lets the running tasks finish, stop --now parks them with their work |
-| `lk pause [--machine <name>] [--until <ISO time>] [--reason <text>]` | Pause the runner of a machine (default: this one) until resumed or the given time |
-| `lk resume [--machine <name>]` | Resume the runner of a machine (default: this one) |
+| `lk pause [--machine <name>] [--until <ISO time>] [--reason <text>]` | Pause the worker of a machine (default: this one) until resumed or the given time: for all its projects through the portfolio, without one in this project |
+| `lk resume [--machine <name>]` | Resume the worker of a machine (default: this one) |
 | `lk bundle [--plan <key>] [--dry-run]` | Inside a free dev lane: merge every ready task in review into the work branch as one gated bundle commit |
 | `lk accept <id> [--force]` | Inside a dev lane: land the work the runner published for review |
 | `lk reject <id> --note <text>` | Send a task in review back to open with a note |
@@ -807,10 +808,42 @@ The machine file is `~/.config/lanekit/machine.json`. Set `LANEKIT_MACHINE` to u
 | `user` | The name whose inbox the bare `lk` shows as "Needs you". Default `user`. |
 | `maxActiveLanes` | The most tasks that `<machine>:*` may hold claimed at once. No limit if absent. |
 | `projects` | The projects on this machine: `name`, `path`, optional `priority` (an integer, lower is more important, default 100) and optional `group` (a free label). Names must be unique. `lk up`, `lk portfolio` and the runner use the list. |
+| `portfolio` | The portfolio repository of this machine: `remote`, `branch` (default `main`) and `root`, the folder where `lk machine sync` makes workspaces (default `~/lanekit`). `lk machine sync` writes it. See "A portfolio for several hosts". |
 | `runner` | Settings of the unattended runner. See below. |
 | `lanes` | The registered lanes: `project`, `name`, `path`, `kind` (`dev` or `server`). A lane name matches `^[a-z0-9]+$`. |
 
 The current lane is the registered lane of the project whose path equals or contains the working directory. Inside a lane, the actor is `<machine>:<lane>` and replaces the default for `--as`.
+
+### A portfolio for several hosts
+
+With more than one host, keep the list of projects and who works what in one place: a private git repository with a single file, `portfolio.json`. It names repositories, stores and hosts and holds no item text, so the stores stay separate.
+
+```json
+{
+  "projects": [
+    { "name": "demo", "repository": "git@example.com:team/demo.git", "priority": 10, "group": "web" },
+    { "name": "docs", "repository": "git@example.com:team/docs.git", "store": { "remote": "git@example.com:team/docs-planning.git" }, "priority": 20 }
+  ],
+  "hosts": {
+    "laptop": { "projects": { "demo": { "lanes": 2 }, "docs": { "lanes": 1 } } },
+    "server": { "projects": { "demo": { "lanes": 3, "kind": "server", "priority": 5 } } }
+  }
+}
+```
+
+A project's `store` defaults to the `lanekit/store` branch of its repository. For a host, `lanes` is how many lanes it keeps for the project and the most tasks its worker holds there at once, `kind` is the kind of a new lane (`dev` by default), and `priority` is the host's own priority for the project, which replaces the portfolio's on that host.
+
+On a new host, one command sets everything up:
+
+```
+lk machine sync --portfolio git@example.com:team/portfolio.git --root ~/work --name server
+```
+
+It clones each assigned project into `<root>/<name>` as a workspace, creates the lanes and writes `machine.json`; a project the machine already registers keeps its place. Later runs need no flags and change only what the portfolio changed.
+
+A host works a project only when both sides agree: the portfolio assigns it there, and the project's store has a profile for the host (`lk config set --machine server lanes 3`, run in that project). `lk machine sync` says which project waits for a profile. The worker reads the portfolio at every check, so a project taken off a host, a new priority or a lower `lanes` applies without logging in to the host.
+
+With a portfolio, `lk pause --machine server` pauses that host for all its projects in one commit to the portfolio, from any machine that uses the same portfolio and from any folder; `lk resume --machine server` lifts it. `lk pause --project <dir>` still pauses one project only, through its store.
 
 ### Environment
 

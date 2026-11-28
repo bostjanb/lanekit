@@ -8,6 +8,17 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- A portfolio repository: one private git repository per owner or organisation with a
+  `portfolio.json` that lists the projects (name, repository, store, priority, group) and the
+  hosts (the projects each works, lanes per project, an own priority, paused or not).
+  `lk machine sync --portfolio <remote>` sets a host up from it: a workspace and lanes for
+  each assigned project and the machine file, which then names the portfolio. On such a
+  machine `lk pause --machine <m>` and `lk resume --machine <m>` need no project and pause
+  the host for all its projects in one commit to the portfolio; `--project <dir>` keeps a
+  pause to one project. The worker reads the portfolio at every check: it works a project
+  only when the portfolio assigns the host there and the project's store has the host's
+  profile, orders projects by the host's priority and holds at most `lanes` tasks in a
+  project. A machine without a portfolio works as before.
 - `lk bundle [--plan <key>] [--dry-run]` lands the ready tasks in review as one gated
   bundle: the base branch merged in first, each task merged `--no-ff` by plan and phase in
   dependency order, one gate run, one `bundle: <ids>` commit on the work branch. A task

@@ -7,7 +7,7 @@ import { blockTask } from "./commands/block.mjs";
 import { down } from "./commands/down.mjs";
 import { markDone, readResultFile } from "./commands/done.mjs";
 import { startLane } from "./commands/start.mjs";
-import { pausedNow, readControl, writeControl } from "./control.mjs";
+import { pausedNow, writeControl } from "./control.mjs";
 import { eligibleTasks } from "./eligibility.mjs";
 import { Refused } from "./errors.mjs";
 import { Stopped, checkpoint, exec, live } from "./exec.mjs";
@@ -19,7 +19,7 @@ import { run as parkTask } from "./commands/park.mjs";
 import { appendLog, readJournal, readLaneState, runFiles, writeJournal } from "./journal.mjs";
 import { takeLock } from "./lock.mjs";
 import { readActive } from "./machine-state.mjs";
-import { startDecision } from "./portfolio.mjs";
+import { hostView, notWorked, pauseOf, startDecision } from "./portfolio.mjs";
 import { createIdleTask, idleGapCandidates, openIdleTask } from "./idle-work.mjs";
 import { writeStatusPage } from "./status-page.mjs";
 import { resolveModel } from "./tiers.mjs";
@@ -572,12 +572,18 @@ async function locked(t) {
     t.log(`sync failed: ${e.message.split("\n")[0]}`);
     return { status: "offline", note: e.message.split("\n")[0] };
   }
-  const control = readControl(store.dir, machine.machine);
+  const view = hostView(machine, home, { sync: true });
+  const control = pauseOf(machine, home, store.dir, view);
   if (pausedNow(control)) {
     const until = control.pausedUntil;
     t.log(`paused ${until ? `until ${until}` : "until resumed"}: ${control.reason}`);
     t.activity(`paused: ${control.reason}`);
     return { status: "paused", until, note: control.reason };
+  }
+  const unassigned = notWorked(view, machine, project.project);
+  if (unassigned) {
+    t.log(unassigned);
+    return { status: "idle", note: unassigned };
   }
   const short = shortOf(machine.runner, lane.path);
   if (short) {

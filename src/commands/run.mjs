@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { defaultBranches, expandHome, laneActor, loadMachine, loadProject, useStoreConfig } from "../config.mjs";
-import { pausedNow, readControl } from "../control.mjs";
+import { pausedNow } from "../control.mjs";
+import { hostView, notWorked, pauseOf } from "../portfolio.mjs";
 import { UsageError } from "../errors.mjs";
 import { Stopped, installSignals, live, sleep } from "../exec.mjs";
 import { runFiles } from "../journal.mjs";
@@ -94,8 +95,8 @@ async function oneLane(ctx) {
 
 // The projects the worker serves, first first: the ones the machine file registers, by
 // priority and name; when it does not register the project lk runs in, that project alone.
-function projectsOf(ctx) {
-  const entries = [...ctx.machine.projects].sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name));
+function projectsOf(ctx, view) {
+  const entries = ctx.machine.projects.map((e) => ({ ...e, priority: view?.projects[e.name]?.priority ?? e.priority })).sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name));
   const all = entries.some((e) => e.name === ctx.project.project)
     ? entries.map((e) => (e.name === ctx.project.project ? { ...e, here: true } : e))
     : [{ name: ctx.project.project, here: true }];
@@ -109,6 +110,7 @@ function contextOf(ctx, entry) {
   if (entry.here) {
     ctx.store.sync();
     useStoreConfig(ctx.project, ctx.store.dir);
+    useProfile(ctx.machine, ctx.project, ctx.store.dir);
     return ctx;
   }
   const dir = expandHome(entry.path);
@@ -131,7 +133,8 @@ function pass(ctx, running, rested, start) {
   const seen = { projects: 0, paused: 0, pollSec: null, notes: [] };
   let active = null;
   const contexts = [];
-  for (const entry of projectsOf(ctx)) {
+  const view = hostView(ctx.machine, ctx.home, { sync: true });
+  for (const entry of projectsOf(ctx, view)) {
     try {
       const pctx = contextOf(ctx, entry);
       if (pctx.project.run && pctx.project.landBranch) contexts.push(pctx);
@@ -148,10 +151,16 @@ function pass(ctx, running, rested, start) {
     const { project, store, machine, home } = pctx;
     seen.projects += 1;
     seen.pollSec = Math.min(seen.pollSec ?? Infinity, project.run.pollSec);
-    if (pausedNow(readControl(store.dir, machine.machine))) {
+    if (pausedNow(pauseOf(machine, home, store.dir, view))) {
       seen.paused += 1;
       continue;
     }
+    const unassigned = notWorked(view, machine, project.project);
+    if (unassigned) {
+      seen.notes.push(`${project.project}: ${unassigned}`);
+      continue;
+    }
+    const cap = view?.projects[project.project].lanes ?? Infinity;
     if (scope.closed()) continue;
     const lanes = machine.lanes.filter((l) => l.project === project.project && workerLane(l)).map((l) => ({ ...l, path: expandHome(l.path) }));
     for (const lane of lanes) {
@@ -166,6 +175,7 @@ function pass(ctx, running, rested, start) {
         if (held || workerTasks(lctx, state, laneKind(lane)).length === 0) continue;
         if (scope.full()) continue;
         if (laneKind(lane) === "dev" && laneBusy({ ...lctx, state }, lane)) continue;
+        if (machineClaims(state, machine).length >= cap) continue;
         active ??= claims();
         if (machine.maxActiveLanes !== null && active >= machine.maxActiveLanes) {
           seen.notes.push(`${project.project}: ${active} task(s) claimed on this machine, the profile allows ${machine.maxActiveLanes}`);

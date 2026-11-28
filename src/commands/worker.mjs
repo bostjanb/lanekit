@@ -1,6 +1,7 @@
 import { liveActivities, heartbeatStale } from "../activity.mjs";
-import { pausedNow, readControl } from "../control.mjs";
+import { pausedNow } from "../control.mjs";
 import { UsageError } from "../errors.mjs";
+import { hostView, pauseOf } from "../portfolio.mjs";
 import { makeIo } from "../service/io.mjs";
 import { serviceConfig, serviceFor } from "../service/index.mjs";
 import { ago } from "../term.mjs";
@@ -38,7 +39,7 @@ function status(ctx, svc, cfg, io) {
   try {
     ctx.store.syncForRead();
   } catch {}
-  const control = readControl(ctx.store.dir, ctx.machine.machine);
+  const control = pauseOf(ctx.machine, ctx.home, ctx.store.dir, hostView(ctx.machine, ctx.home, { sync: true }));
   const paused = pausedNow(control) ? control : null;
   const now = new Date();
   const lanes = lanesOf(ctx, now);

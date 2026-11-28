@@ -1,7 +1,13 @@
-import { expandHome, loadProject, useStoreConfig } from "./config.mjs";
+import fs from "node:fs";
+import path from "node:path";
+import { DEFAULT_PRIORITY, expandHome, int, loadProject, onlyKeys, plainObject, readObject, useStoreConfig } from "./config.mjs";
+import { pausedNow, readControl } from "./control.mjs";
 import { eligibleTasks } from "./eligibility.mjs";
+import { Refused, UsageError } from "./errors.mjs";
+import { git, gitTry } from "./git.mjs";
 import { blockingCount } from "./gaps.mjs";
 import { claimedTasks, machineClaims } from "./lanes.mjs";
+import { hasProfileName } from "./profile.mjs";
 import { isLive, overall, planProgress } from "./progress.mjs";
 import { createStore } from "./store.mjs";
 
@@ -76,4 +82,149 @@ export function startDecision(ctx, state, runnable) {
     others.push({ name: entry.name, priority: entry.priority, eligible, freeLanes: free });
   }
   return decideStart({ self, others, active, cap: machine.maxActiveLanes });
+}
+
+export const PORTFOLIO_FILE = "portfolio.json";
+export const STORE_BRANCH = "lanekit/store";
+const MAX_RETRIES = 3;
+const text = (v) => typeof v === "string" && v !== "";
+
+// portfolio.json of a portfolio repository: the projects of one owner or organisation and
+// the hosts that work them. It names repositories and stores and holds no item text.
+export function parsePortfolio(file, json) {
+  const top = plainObject(file, "portfolio", json);
+  onlyKeys(file, "portfolio", top, ["projects", "hosts"]);
+  if (top.projects !== undefined && !Array.isArray(top.projects)) throw new UsageError(`${file}: "projects" must be a list`);
+  const projects = (top.projects ?? []).map((entry, i) => {
+    const at = `projects[${i}]`;
+    const e = plainObject(file, at, entry);
+    onlyKeys(file, at, e, ["name", "repository", "store", "priority", "group"]);
+    for (const key of ["name", "repository"]) if (!text(e[key])) throw new UsageError(`${file}: "${at}.${key}" must be a non-empty string`);
+    if (!hasProfileName(e.name)) throw new UsageError(`${file}: "${at}.name" is ${JSON.stringify(e.name)}: use letters, digits, ".", "_" and "-"`);
+    if (e.group !== undefined && !text(e.group)) throw new UsageError(`${file}: "${at}.group" must be a non-empty string`);
+    const store = plainObject(file, `${at}.store`, e.store);
+    onlyKeys(file, `${at}.store`, store, ["remote", "branch"]);
+    for (const key of ["remote", "branch"]) if (store[key] !== undefined && !text(store[key])) throw new UsageError(`${file}: "${at}.store.${key}" must be a non-empty string`);
+    return {
+      name: e.name,
+      repository: e.repository,
+      store: store.remote === undefined ? { remote: e.repository, branch: store.branch ?? STORE_BRANCH } : { remote: store.remote, branch: store.branch ?? "main" },
+      priority: int(file, `${at}.priority`, e.priority, DEFAULT_PRIORITY, Number.MIN_SAFE_INTEGER),
+      group: e.group ?? null,
+    };
+  });
+  const byName = new Map();
+  for (const p of projects) {
+    if (byName.has(p.name)) throw new UsageError(`${file}: project ${p.name} is listed twice`);
+    byName.set(p.name, p);
+  }
+  const hosts = {};
+  for (const [name, entry] of Object.entries(plainObject(file, "hosts", top.hosts))) {
+    const at = `hosts.${name}`;
+    if (!hasProfileName(name)) throw new UsageError(`${file}: host ${JSON.stringify(name)} is not a machine name: use letters, digits, ".", "_" and "-"`);
+    const h = plainObject(file, at, entry);
+    onlyKeys(file, at, h, ["projects", "paused"]);
+    const works = {};
+    for (const [project, value] of Object.entries(plainObject(file, `${at}.projects`, h.projects))) {
+      const pat = `${at}.projects.${project}`;
+      if (!byName.has(project)) throw new UsageError(`${file}: "${pat}" names a project that "projects" does not list`);
+      const w = plainObject(file, pat, value);
+      onlyKeys(file, pat, w, ["lanes", "kind", "priority"]);
+      if (w.kind !== undefined && !["dev", "server"].includes(w.kind)) throw new UsageError(`${file}: "${pat}.kind" must be dev or server`);
+      const own = int(file, `${pat}.priority`, w.priority, null, Number.MIN_SAFE_INTEGER);
+      works[project] = { lanes: int(file, `${pat}.lanes`, w.lanes, 1, 1), kind: w.kind ?? "dev", priority: own ?? byName.get(project).priority, ownPriority: own !== null };
+    }
+    let paused = null;
+    if (h.paused !== undefined) {
+      const p = plainObject(file, `${at}.paused`, h.paused);
+      onlyKeys(file, `${at}.paused`, p, ["until", "reason"]);
+      if (p.until !== undefined && p.until !== null && (typeof p.until !== "string" || Number.isNaN(Date.parse(p.until)))) throw new UsageError(`${file}: "${at}.paused.until" must be a time or null`);
+      if (!text(p.reason)) throw new UsageError(`${file}: "${at}.paused.reason" must be a non-empty string`);
+      paused = { pausedUntil: p.until ?? null, reason: p.reason };
+    }
+    hosts[name] = { projects: works, paused };
+  }
+  return { projects, hosts };
+}
+
+// The checkout of the portfolio repository that the machine file names. It is never edited
+// by hand: a sync puts it at the remote branch, a write is one pushed commit.
+export function openPortfolio(spec, home) {
+  const dir = path.join(home, "portfolio");
+  const file = path.join(dir, PORTFOLIO_FILE);
+  const ref = `origin/${spec.branch}`;
+  const run = (args) => git(args, { cwd: dir });
+
+  function sync() {
+    if (!fs.existsSync(path.join(dir, ".git"))) {
+      fs.mkdirSync(path.dirname(dir), { recursive: true });
+      git(["clone", "--quiet", spec.remote, dir]);
+    }
+    run(["remote", "set-url", "origin", spec.remote]);
+    run(["fetch", "--quiet", "--prune", "origin"]);
+    if (gitTry(["rev-parse", "--verify", "-q", ref], { cwd: dir }).code !== 0) {
+      throw new UsageError(`the portfolio at ${spec.remote} has no branch ${spec.branch}: commit a ${PORTFOLIO_FILE} there`);
+    }
+    run(["checkout", "--quiet", "-B", spec.branch, ref]);
+    run(["reset", "--quiet", "--hard", ref]);
+  }
+
+  function read() {
+    if (!fs.existsSync(file)) throw new UsageError(`the portfolio at ${spec.remote} (${spec.branch}) holds no ${PORTFOLIO_FILE}`);
+    return parsePortfolio(file, readObject(file));
+  }
+
+  // `change` edits the JSON of the file in place; false when it changed nothing.
+  function write(change, message) {
+    for (let i = 0; i < MAX_RETRIES; i++) {
+      sync();
+      const json = readObject(file);
+      change(json);
+      parsePortfolio(file, json);
+      fs.writeFileSync(file, `${JSON.stringify(json, null, 2)}\n`);
+      run(["add", PORTFOLIO_FILE]);
+      if (gitTry(["diff", "--cached", "--quiet"], { cwd: dir }).code === 0) return false;
+      run(["commit", "--quiet", "-m", message.replace(/\s*\n\s*/g, " ")]);
+      if (gitTry(["push", "--quiet", "origin", `HEAD:refs/heads/${spec.branch}`], { cwd: dir }).code === 0) return true;
+    }
+    throw new Refused(`the portfolio at ${spec.remote} could not be pushed after ${MAX_RETRIES} tries`);
+  }
+
+  return { dir, file, sync, read, write };
+}
+
+// What the portfolio says about this host: null without a portfolio. A sync that fails
+// leaves the last checkout in charge; a portfolio that cannot be read is an `error`.
+export function hostView(machine, home, { sync = false } = {}) {
+  if (!machine.portfolio) return null;
+  const repo = openPortfolio(machine.portfolio, home);
+  if (sync) {
+    try {
+      repo.sync();
+    } catch {
+      // offline: the checkout as it is
+    }
+  }
+  try {
+    const host = repo.read().hosts[machine.machine];
+    if (!host) return { error: `the portfolio names no host ${machine.machine}`, paused: null, projects: {} };
+    return { error: null, paused: host.paused && pausedNow(host.paused) ? host.paused : null, projects: host.projects };
+  } catch (e) {
+    return { error: e.message.split("\n")[0], paused: null, projects: {} };
+  }
+}
+
+// Why the worker of this host leaves the project alone, null when it works it: the
+// portfolio assigns the host there and the project's store has its profile.
+export function notWorked(view, machine, name) {
+  if (view === null) return null;
+  if (view.error) return view.error;
+  if (!view.projects[name]) return `the portfolio does not assign ${name} to ${machine.machine}`;
+  if (machine.profile === null) return `the store of ${name} has no profile for ${machine.machine}`;
+  return null;
+}
+
+// The pause in force for this host in one project: the portfolio's, else the store's.
+export function pauseOf(machine, home, storeDir, view = hostView(machine, home)) {
+  return view?.paused ?? readControl(storeDir, machine.machine);
 }

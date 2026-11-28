@@ -166,6 +166,7 @@ projects are added or removed, keeping unknown keys and 2-space JSON.
 | `user` | the `--who` used by bare `lk`; default `user` |
 | `maxActiveLanes` | positive integer; the most tasks `<machine>:*` may hold claimed. Absent: no limit |
 | `projects` | list of `{ name, path, priority?, group? }`; see 10.1 |
+| `portfolio` | `{ remote, branch?, root? }`: the portfolio repository of this machine (10.6), `branch` default `main`, `root` (default `~/lanekit`) where `lk machine sync` makes workspaces. Written by `lk machine sync` |
 | `runner` | runner settings (see 8.1) |
 | `lanes` | list of `{ project, name, path, kind }` |
 
@@ -535,6 +536,7 @@ is always released on exit, including on failure.
 | `lk report ...` | See 9.5 |
 | `lk status-page [--out <path>]` | See 9.7 |
 | `lk portfolio [--group <g>]` | See 10.2 |
+| `lk machine sync [--portfolio <remote>] [--branch <branch>] [--root <dir>] [--name <machine>]` | See 10.6 |
 | `lk init ...` | See 10.3 |
 | `lk demo [<dir>] [--remove]` | See 10.5 |
 | `lk lane add\|create\|list\|free\|remove` | See 6.1 |
@@ -1034,6 +1036,14 @@ Any machine may pause any other. `lk resume [--machine <m>]` writes `{ "pausedUn
 "reason": "" }`, which is not paused. A pause takes effect at the next tick; it does not
 interrupt a running agent.
 
+On a machine whose machine file names a portfolio (10.6), `lk pause` and `lk resume` need no
+project and change the portfolio instead: `hosts.<m>.paused` is set to `{ until, reason }` or
+removed, in one commit `pause(<m>): <reason>` or `resume(<m>)`, and the host is paused for
+all its projects (text `<m> paused until resumed for all its projects`, JSON `scope`
+`portfolio`; otherwise `project`). A host the portfolio does not name exits 2. With
+`--project <dir>` the pause is that project's alone and goes to its store as above. The
+worker rests while either pause is in force, and the dashboard shows the portfolio's first.
+
 `lk worker` (8.13) stops and starts the service of a host; a pause is the remote way to stop a host.
 
 ### 8.8 Usage limit
@@ -1516,6 +1526,69 @@ open, and an open question), with times relative to now.
 `README.md` and `docs/*.md` with the output of the sample's command (`overview`: `lk`, `next`:
 `lk next`), with the clock and the sync age normalised. `test/demo.test.mjs` fails when a
 block differs from a fresh run.
+
+### 10.6 Portfolio repository
+
+A portfolio is a git repository of its own, private to one owner or organisation, holding
+one file, `portfolio.json`. It names repositories, stores and hosts and holds no item text
+(10.1). A machine uses the portfolio its machine file names (1.4) and keeps a checkout in
+`<home>/portfolio`, which is never edited by hand: a read puts it at the remote branch, a
+change is one pushed commit, retried three times on a race.
+
+```json
+{
+  "projects": [
+    { "name": "demo", "repository": "<remote>", "store": { "remote": "<remote>", "branch": "main" }, "priority": 10, "group": "web" }
+  ],
+  "hosts": {
+    "laptop": { "projects": { "demo": { "lanes": 2, "kind": "dev", "priority": 5 } }, "paused": { "until": null, "reason": "away" } }
+  }
+}
+```
+
+| Key | Rule |
+| --- | --- |
+| `projects[].name`, `.repository` | required; the name is unique and a plain file name |
+| `projects[].store` | `{ remote?, branch? }`. Without `remote`: the repository, branch `lanekit/store`; with it, branch default `main` |
+| `projects[].priority`, `.group` | as in 10.1; one order for the whole portfolio |
+| `hosts.<name>` | a machine name (1.4); `projects` maps each project the host works to its settings |
+| `hosts.<name>.projects.<p>.lanes` | positive integer, default 1: the lanes `lk machine sync` keeps for the project, and the most tasks the host's worker holds claimed in it at once |
+| `hosts.<name>.projects.<p>.kind` | `dev` (default) or `server`: the kind of a lane that is created |
+| `hosts.<name>.projects.<p>.priority` | the host's own priority for the project; replaces the portfolio's on that host |
+| `hosts.<name>.paused` | `{ until: <ISO> or null, reason }`; absent when not paused (8.7) |
+
+An unknown key, a host project that `projects` does not list and a value of the wrong type
+are usage errors, also when a change is written.
+
+**A host works a project only when both sides agree**: the portfolio assigns the host to it,
+and the project's store has a profile for the host (1.4). On a machine with a portfolio the
+worker (`lk run`) fetches the portfolio at every check and, with no `lk machine sync` in
+between: rests while the host is paused; leaves a project with the note `<project>: the
+portfolio does not assign <project> to <machine>` or `<project>: the store of <project> has
+no profile for <machine>`; orders projects by the priority the portfolio gives this host; and
+takes no new task in a project while the host holds `lanes` claims there. When the fetch
+fails the last checkout applies. A portfolio that cannot be read, or that does not name the
+host, stops every project with that note. A machine without a portfolio works as before.
+
+`lk machine sync [--portfolio <remote>] [--branch <branch>] [--root <dir>] [--name <machine>]`
+needs no project. The first run needs `--portfolio`; the machine file then holds it. `--name`
+names a machine that has no name yet (default the short host name); a machine keeps its name
+(exit 2). A host the portfolio does not name exits 2 and writes nothing. For each project the
+portfolio assigns to the host, in the host's priority order, it
+
+1. uses the workspace the machine file registers already, or makes `<root>/<name>` with a
+   clone of the repository as `code/` and the workspace file naming the store;
+2. syncs the store, and skips the project when the store holds no settings or no profile for
+   this host, saying which command adds it;
+3. writes the project's entry of `projects` (name, path, the host's priority, group);
+4. creates lanes (`a`, `b`, ...) of the given kind until the project has `lanes` of them, as
+   `lk lane create` does. It never removes a lane.
+
+Of the portfolio's projects the machine file then lists the ready ones and no other; a
+project the portfolio does not name stays as it is, and a workspace that is no longer
+assigned stays on disk. It prints one line per project and exits 2 when a project was
+skipped. JSON: `{ machine, portfolio, root, projects: [{ name, path, lanes, created }],
+skipped: [{ name, why }], left }`. Running it again changes nothing.
 
 ## 11. Plan documents
 

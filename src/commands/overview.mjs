@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { liveActivities } from "../activity.mjs";
 import { aheadLine, workAhead } from "../branches.mjs";
-import { pausedNow, readControl } from "../control.mjs";
+import { pausedNow } from "../control.mjs";
+import { pauseOf } from "../portfolio.mjs";
 import { eligibleTasks } from "../eligibility.mjs";
 import { gitTry } from "../git.mjs";
 import { gapSummary } from "../gaps.mjs";
@@ -77,7 +78,7 @@ export function dashboardModel(ctx, now = new Date(), { withHints = true } = {})
   const claimed = lane ? (held.find((h) => h.actor === actor && h.state === "claimed") ?? null) : null;
   const progress = planProgress(state, now);
   const plans = progress.plans.sort((a, b) => comparePlans(a, b, true));
-  const control = readControl(store.dir, machine.machine);
+  const control = pauseOf(machine, home, store.dir);
   const paused = pausedNow(control) ? control : null;
   const runs = machine.lanes
     .filter((l) => l.project === project.project)

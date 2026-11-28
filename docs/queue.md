@@ -38,6 +38,11 @@ task only while the tasks claimed by this machine, over all its projects, are fe
 profile's `maxActiveLanes`. A paused project (`lk pause`) is passed over. Each started lane
 runs its own tick (SPEC 8.3) in the same process; the lanes run side by side.
 
+With a portfolio in the machine file (SPEC 10.6) a paused host rests in every project, a
+project that the portfolio does not assign to this host, or whose store has no profile for
+it, is left alone, the priorities are the portfolio's, and a project's `lanes` there caps the
+tasks held in it.
+
 ## When a task stops
 
 - The agent stops at the turn limit with changes in the tree: the same session is resumed
