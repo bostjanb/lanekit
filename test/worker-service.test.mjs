@@ -1,0 +1,215 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { git, lk, lkIn, lkOk, makeLane, projectRepo, setup, storeDir, writeMachine } from "./helpers.mjs";
+import { unitText } from "../src/service/systemd.mjs";
+import { plistText } from "../src/service/launchd.mjs";
+
+const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-service.mjs");
+const LK = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "lk.mjs");
+const user = os.userInfo().username;
+const uid = process.getuid();
+
+// A project and a temporary HOME; every program the service commands run is the fake one.
+function world(platform = "linux") {
+  const env = setup();
+  projectRepo(env, { run: { models: { default: "m1" } } });
+  writeMachine(env, { runner: { minFreeMemMb: 0, minFreeDiskGb: 0 } });
+  const home = path.join(env.root, "user-home");
+  fs.mkdirSync(home);
+  const log = path.join(env.root, "service.log");
+  const w = { env, home, log, platform };
+  w.lk = (args, rules = []) => lkIn(env, env.proj, ["worker", ...args], "a", { HOME: home, LANEKIT_SERVICE_RUNNER: FAKE, LANEKIT_SERVICE_PLATFORM: platform, FAKE_SERVICE_LOG: log, FAKE_SERVICE_RULES: JSON.stringify(rules) });
+  w.ok = (args, rules) => {
+    const r = w.lk(args, rules);
+    assert.equal(r.status, 0, `${args.join(" ")}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  w.calls = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n") : []);
+  return w;
+}
+
+const unit = (w) => path.join(w.home, ".config", "systemd", "user", "lanekit-worker.service");
+const plist = (w) => path.join(w.home, "Library", "LaunchAgents", "dev.lanekit.worker.plist");
+const active = [{ match: "systemctl --user show", stdout: "LoadState=loaded\nActiveState=active\nSubState=running\nMainPID=4242\n" }];
+
+test("install on Linux writes the user unit, enables it and turns lingering on", () => {
+  const w = world();
+  const out = w.ok(["install"], [{ match: "loginctl show-user", stdout: "no\n" }]);
+  assert.match(out, /^installed .*lanekit-worker\.service and started the worker$/);
+  const text = fs.readFileSync(unit(w), "utf8");
+  assert.match(text, /^WorkingDirectory=/m);
+  assert.ok(text.includes(`WorkingDirectory=${w.env.proj}\n`));
+  assert.ok(text.includes(`ExecStart="${process.execPath}" "${fs.realpathSync(LK)}" run\n`));
+  assert.match(text, /^Restart=on-failure$/m);
+  assert.match(text, /^WantedBy=default\.target$/m);
+  assert.match(text, /^Environment="PATH=/m);
+  assert.deepEqual(w.calls(), [
+    "systemctl --user daemon-reload",
+    "systemctl --user enable --now lanekit-worker.service",
+    `loginctl show-user ${user} --property=Linger --value`,
+    `loginctl enable-linger ${user}`,
+  ]);
+  assert.equal(fs.existsSync(path.join(w.home, "Library")), false);
+});
+
+test("install leaves lingering alone when it is on, and prints the command when it cannot turn it on", () => {
+  const w = world();
+  w.ok(["install"], [{ match: "loginctl show-user", stdout: "yes\n" }]);
+  assert.equal(w.calls().some((c) => c.includes("enable-linger")), false);
+  const denied = world();
+  const out = denied.ok(["install"], [{ match: "loginctl enable-linger", code: 1, stderr: "Access denied" }]);
+  assert.match(out, new RegExp(`run once: sudo loginctl enable-linger ${user}$`));
+});
+
+test("install reports a systemctl that fails and still names what it wrote", () => {
+  const w = world();
+  const out = w.ok(["install"], [{ match: "systemctl --user enable", code: 1, stderr: "Failed to connect to bus" }]);
+  assert.match(out, /systemctl enable failed: Failed to connect to bus/);
+  assert.ok(fs.existsSync(unit(w)));
+});
+
+test("install --dry-run prints the unit and the commands and touches nothing", () => {
+  const w = world();
+  const out = w.ok(["install", "--dry-run"]);
+  assert.match(out, /^would run, in order:\n  write .*lanekit-worker\.service\n  systemctl --user daemon-reload\n  systemctl --user enable --now lanekit-worker\.service\n  loginctl show-user /);
+  assert.match(out, /\[Service\]/);
+  assert.equal(fs.existsSync(unit(w)), false);
+  assert.deepEqual(w.calls(), []);
+});
+
+test("install on macOS writes the launch agent and loads it in the gui domain", () => {
+  const w = world("darwin");
+  w.ok(["install"]);
+  const text = fs.readFileSync(plist(w), "utf8");
+  assert.match(text, /<key>Label<\/key>\s*<string>dev\.lanekit\.worker<\/string>/);
+  assert.ok(text.includes(`<string>${process.execPath}</string>\n    <string>${fs.realpathSync(LK)}</string>\n    <string>run</string>`));
+  assert.match(text, /<key>RunAtLoad<\/key>\s*<true\/>/);
+  assert.match(text, /<key>SuccessfulExit<\/key>\s*<false\/>/);
+  assert.ok(text.includes(path.join(storeHome(w), "logs", "worker.log")));
+  assert.deepEqual(w.calls(), [`launchctl bootout gui/${uid}/dev.lanekit.worker`, `launchctl bootstrap gui/${uid} ${plist(w)}`]);
+  assert.equal(fs.existsSync(path.join(w.home, ".config")), false);
+});
+
+const storeHome = (w) => path.join(w.env.root, "home-a");
+
+test("a unit and a plist escape what a path may hold", () => {
+  const cfg = { workdir: "/work/100% dir", node: "/usr/bin/node", lk: '/opt/lk "x"/lk.mjs', env: { PATH: "/a b:/c&d" }, logFile: "/l<g>", home: "/h" };
+  const text = unitText(cfg);
+  assert.ok(text.includes("WorkingDirectory=/work/100%% dir\n"));
+  assert.ok(text.includes('ExecStart="/usr/bin/node" "/opt/lk \\"x\\"/lk.mjs" run'));
+  assert.ok(text.includes('Environment="PATH=/a b:/c&d"'));
+  const xml = plistText(cfg);
+  assert.ok(xml.includes("<string>/a b:/c&amp;d</string>"));
+  assert.ok(xml.includes("<string>/l&lt;g&gt;</string>"));
+});
+
+test("uninstall stops and removes the unit or the agent", () => {
+  const w = world();
+  w.ok(["install"]);
+  fs.writeFileSync(log(w), "");
+  w.ok(["uninstall"]);
+  assert.equal(fs.existsSync(unit(w)), false);
+  assert.deepEqual(w.calls(), ["systemctl --user disable --now lanekit-worker.service", "systemctl --user daemon-reload"]);
+  const m = world("darwin");
+  m.ok(["install"]);
+  fs.writeFileSync(log(m), "");
+  m.ok(["uninstall"]);
+  assert.equal(fs.existsSync(plist(m)), false);
+  assert.deepEqual(m.calls(), [`launchctl bootout gui/${uid}/dev.lanekit.worker`]);
+});
+
+const log = (w) => w.log;
+
+test("start asks the service manager, and says how to install when it cannot", () => {
+  const w = world();
+  w.ok(["start"]);
+  assert.deepEqual(w.calls(), ["systemctl --user start lanekit-worker.service"]);
+  const missing = w.lk(["start"], [{ match: "systemctl --user start", code: 5, stderr: "Unit lanekit-worker.service not found." }]);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /could not start the worker: Unit lanekit-worker\.service not found\..*lk worker install/);
+  const m = world("darwin");
+  m.ok(["start"]);
+  assert.deepEqual(m.calls(), [`launchctl kickstart gui/${uid}/dev.lanekit.worker`]);
+});
+
+test("stop lets the running tasks finish with one SIGINT, stop --now sends a second one to park them", () => {
+  const w = world();
+  assert.match(w.ok(["stop"], active), /^stopping: the running tasks finish first/);
+  assert.deepEqual(w.calls(), ["systemctl --user show lanekit-worker.service --property=LoadState,ActiveState,SubState,MainPID", "systemctl --user kill --signal=SIGINT --kill-whom=main lanekit-worker.service"]);
+  fs.writeFileSync(w.log, "");
+  assert.match(w.ok(["stop", "--now"], active), /^stopping now: the running tasks are parked/);
+  assert.equal(w.calls().filter((c) => c.includes("kill --signal=SIGINT")).length, 2);
+  fs.writeFileSync(w.log, "");
+  assert.equal(w.ok(["stop"], [{ match: "systemctl --user show", stdout: "LoadState=loaded\nActiveState=inactive\nSubState=dead\nMainPID=0\n" }]), "the worker is stopped");
+  assert.equal(w.calls().some((c) => c.includes("kill")), false);
+  const m = world("darwin");
+  m.ok(["stop", "--now"], [{ match: "launchctl print", stdout: "state = running\n\tpid = 99\n" }]);
+  assert.equal(m.calls().filter((c) => c === `launchctl kill SIGINT gui/${uid}/dev.lanekit.worker`).length, 2);
+});
+
+test("status tells not installed, stopped, idle, working and paused, with the task and the heartbeat", () => {
+  const w = world();
+  makeLane(w.env, "s", ["--kind", "server"]);
+  assert.match(w.ok(["status"], [{ match: "systemctl --user show", code: 1 }]), /^worker: not installed, systemd user service$/);
+  assert.match(w.ok(["status"], [{ match: "systemctl --user show", stdout: "LoadState=loaded\nActiveState=inactive\nSubState=dead\n" }]), /^worker: stopped,/);
+  assert.match(w.ok(["status"], active), /^worker: idle \(pid 4242\), systemd user service$/);
+
+  const record = { activity: "building DEMO-0001", since: new Date().toISOString(), heartbeat: new Date(Date.now() - 120000).toISOString(), heartbeatSec: 600 };
+  const dir = path.join(storeDir(w.env), "activity", "m");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "s.json"), JSON.stringify(record));
+  git(storeDir(w.env), "add", "-A");
+  git(storeDir(w.env), "commit", "-q", "-m", "activity");
+  git(storeDir(w.env), "push", "-q", "origin", "HEAD:main");
+  assert.equal(w.ok(["status"], active), "worker: working (pid 4242), systemd user service\ns: building DEMO-0001, heartbeat 2m ago");
+
+  lkOk(w.env, ["pause", "--reason", "deploy window"]);
+  const paused = w.ok(["status"], active);
+  assert.match(paused, /^worker: paused \(pid 4242\)/);
+  assert.match(paused, /\npaused until resumed: deploy window\n/);
+  const json = JSON.parse(w.ok(["status", "--json"], active));
+  assert.equal(json.worker, "paused");
+  assert.equal(json.lanes[0].activity, "building DEMO-0001");
+
+  const m = world("darwin");
+  assert.match(m.ok(["status"], [{ match: "launchctl print", code: 113 }]), /^worker: not installed, launchd agent$/);
+  m.ok(["install"]);
+  assert.match(m.ok(["status"], [{ match: "launchctl print", code: 113 }]), /^worker: stopped,/);
+  assert.match(m.ok(["status"], [{ match: "launchctl print", stdout: "state = running\n\tpid = 99\n" }]), /^worker: idle \(pid 99\), launchd agent$/);
+});
+
+test("logs follows the journal on Linux and the log file on macOS", () => {
+  const w = world();
+  w.ok(["logs"]);
+  w.ok(["logs", "--lines", "5", "--no-follow"]);
+  assert.deepEqual(w.calls(), ["journalctl --user -u lanekit-worker.service -n 50 -f", "journalctl --user -u lanekit-worker.service -n 5"]);
+  const m = world("darwin");
+  m.ok(["logs"]);
+  const file = path.join(storeHome(m), "logs", "worker.log");
+  assert.deepEqual(m.calls(), [`tail -n 50 -f ${file}`]);
+  assert.ok(fs.existsSync(file));
+});
+
+test("lk worker refuses an unknown action, an option of another action and a platform without a service manager", () => {
+  const w = world();
+  assert.equal(w.lk([]).status, 1);
+  assert.match(w.lk(["restart"]).stderr, /usage: lk worker install\|uninstall/);
+  assert.match(w.lk(["install", "--now"]).stderr, /--now is for lk worker stop/);
+  assert.match(w.lk(["status", "--dry-run"]).stderr, /--dry-run is for lk worker install, uninstall, start, stop/);
+  assert.match(w.lk(["logs", "--lines", "0"]).stderr, /--lines 0/);
+  assert.match(world("win32").lk(["status"]).stderr, /not on win32/);
+  assert.deepEqual(w.calls(), []);
+});
+
+test("lk pause and lk resume of another machine work through the store, whether or not that host is reachable", () => {
+  const w = world();
+  lkOk(w.env, ["pause", "--machine", "server", "--reason", "deploy window"]);
+  const control = path.join(storeDir(w.env), "control", "server.json");
+  assert.deepEqual(JSON.parse(fs.readFileSync(control, "utf8")), { pausedUntil: null, reason: "deploy window" });
+  assert.equal(lk(w.env, ["resume", "--machine", "server"]).status, 0);
+  assert.equal(JSON.parse(fs.readFileSync(control, "utf8")).reason, "");
+});

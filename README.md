@@ -466,6 +466,7 @@ This table is generated from the `meta` block of each command.
 | Command | What it does |
 | --- | --- |
 | `lk run [--once] [--until-empty] [--lane <name>] [--project <name>]... [--plan <id>]... [--tasks <n>] [--for <duration>] [--until <time>]` | The worker of this machine: for every project registered here it fills the free lanes by priority and takes each task through implement, review, gate and publish for review; --lane or a lane's folder narrows it to one lane, --project and --plan to some projects or plans, --tasks, --for and --until bound the run |
+| `lk worker install\|uninstall\|start\|stop\|status\|logs [--now] [--dry-run] [--lines <n>] [--no-follow]` | Run the worker as a service of this account, a systemd user service or a launchd agent: install, uninstall, start, status, logs; stop lets the running tasks finish, stop --now parks them with their work |
 | `lk pause [--machine <name>] [--until <ISO time>] [--reason <text>]` | Pause the runner of a machine (default: this one) until resumed or the given time |
 | `lk resume [--machine <name>]` | Resume the runner of a machine (default: this one) |
 | `lk bundle [--plan <key>] [--dry-run]` | Inside a free dev lane: merge every ready task in review into the work branch as one gated bundle commit |
@@ -880,7 +881,7 @@ Machine file, `runner` block (every key optional):
 
 A lane's row in "Lanes and hosts" comes from its claims in the store: the task it holds and for how long, or `idle since <time>`. The runner, and only the runner, also keeps a heartbeat record in the store, `activity/<machine>/<lane>.json`: its phase (`building DEMO-0042`, `review of DEMO-0042`, `gate DEMO-0042`, `idle`, `paused: limit`), since when, and a heartbeat. It is written when the phase changes and otherwise at most every `heartbeatSec` (default 600, at most 600). The dashboard shows it on every machine, for example `server:s  review of DEMO-0042 for 1h, heartbeat 2m ago`. When the heartbeat is older than 20 minutes the row shows the claim and `no heartbeat since 2026-11-18 09:12` instead: the runner died or lost the network. There is no progress percentage.
 
-Register the lane with `lk lane create s --kind server`. Run the runner under a supervisor, for example a systemd user service, `~/.config/systemd/user/lanekit-runner.service`:
+Register the lane with `lk lane create s --kind server`. Run the worker under a supervisor. `lk worker install` does it for this account: a systemd user service on Linux (with lingering, or the one command that turns it on), a launchd agent on macOS, restarted on failure. See [docs/worker.md](docs/worker.md). By hand, a systemd user service, `~/.config/systemd/user/lanekit-runner.service`:
 
 ```
 [Unit]
@@ -904,7 +905,7 @@ loginctl enable-linger "$USER"
 
 Lingering keeps the user service running after logout and starts it at boot. `Restart=always` restarts it after a crash. When systemd stops the service, the whole process tree is killed. A runner killed by SIGKILL outside a supervisor leaves its agent child running, so always use one.
 
-`lk pause [--until <ISO>] [--reason ...]` stops the runner from starting work on this machine; `--machine <name>` pauses another machine. `lk resume` lifts it. A usage limit pauses the machine by itself until the reset time the error names, or `limitSleepSec` later. A pause does not interrupt the running agent; it takes effect at the next tick.
+`lk pause [--until <ISO>] [--reason ...]` stops the runner from starting work on this machine; `--machine <name>` pauses another machine. `lk resume` lifts it. A usage limit pauses the machine by itself until the reset time the error names, or `limitSleepSec` later. A pause does not interrupt the running agent; it takes effect at the next tick. It is a file in the store, so `lk pause --machine <name>` from any machine reaches a host that is not reachable too: the host stops taking work at its next poll. `lk worker stop` is local to the host: once lets the running tasks finish, `lk worker stop --now` parks them with their work (see [docs/worker.md](docs/worker.md)).
 
 ### Checking progress from a phone
 

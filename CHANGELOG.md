@@ -36,6 +36,13 @@ and command behaviour may change between minor versions.
   tasks without a plan, by priority and then by how many open tasks they unblock. A stop at
   the turn limit is resumed once when the tree holds changes. `run.reconcile` runs
   `lk reconcile --apply` in each tick. See SPEC 8.3, 8.4 and `docs/queue.md`.
+- `lk worker install|uninstall|start|stop|status|logs` runs the worker as a systemd user
+  service with lingering (or prints the one command that turns it on) on Linux, or as a
+  launchd agent on macOS, restarted on failure. `stop` lets the running tasks finish, `stop
+  --now` parks them with their work, `status` shows running, paused, idle or working with the
+  task and heartbeat, and `--dry-run` prints what would be written and run. `lk pause
+  --machine <name>` from any machine stops a host that is not reachable at its next poll. See
+  SPEC 8.13 and `docs/worker.md`.
 - `lk run` for a bounded run: `--project <name>` and `--plan <id>` (repeatable) narrow what it
   takes, `--tasks <n>`, `--for <duration>` and `--until <time>` end it, Ctrl-C once lets the
   running tasks end and takes no more, and Ctrl-C twice parks them with their work and a patch.

@@ -1028,6 +1028,8 @@ Any machine may pause any other. `lk resume [--machine <m>]` writes `{ "pausedUn
 "reason": "" }`, which is not paused. A pause takes effect at the next tick; it does not
 interrupt a running agent.
 
+`lk worker` (8.13) stops and starts the service of a host; a pause is the remote way to stop a host.
+
 ### 8.8 Usage limit
 
 A usage limit is an agent result that the adapter classifies as `limit`; for `claude-code`
@@ -1138,6 +1140,42 @@ selected gaps, `paths` the paths of their surfaces, and a body that states the s
 rule and lists the selected gaps with severity, first sentence and surface. It runs,
 publishes, is accepted or rejected through the same flow as any task. While a real task is
 eligible no such task is made.
+
+### 8.13 The worker as a service
+
+`lk worker <action>` runs in a project's workspace and manages one service per OS account,
+named `lanekit-worker.service` (a systemd user unit, `~/.config/systemd/user/`, on Linux) or
+`dev.lanekit.worker` (a launchd agent, `~/Library/LaunchAgents/`, on macOS); any other
+platform is a usage error. The service runs `<node> <lk> run` of the lk that installed it,
+in the workspace (or project directory), with the `PATH`, `LANEKIT_HOME` and
+`LANEKIT_MACHINE` of the installing shell. It is restarted after a failure exit, not after
+`exit 0`, ten seconds later (`Restart=on-failure`; launchd `KeepAlive` with `SuccessfulExit`
+false, `ThrottleInterval` 10).
+
+- `install` writes the unit or plist, then on Linux runs `systemctl --user daemon-reload`
+  and `enable --now`, and turns lingering on with `loginctl enable-linger <user>` unless
+  `loginctl show-user` reports it; when that fails it prints the command to run with `sudo`.
+  On macOS it runs `launchctl bootout` (ignored) and `bootstrap gui/<uid>`. A running
+  worker keeps its old settings until it is stopped and started. A launchd agent starts at
+  login, not at boot. Standard output of the macOS agent goes to `$LANEKIT_HOME/logs/worker.log`.
+- `uninstall` disables or boots out the service and removes the file.
+- `start` is `systemctl --user start` or `launchctl kickstart`.
+- `stop` sends SIGINT to the worker (8.9): it starts nothing and exits 0 when its running
+  tasks have ended. `stop --now` sends a second SIGINT after one second, and the tasks are
+  parked. Both report `the worker is <state>` and send nothing when the service is not
+  running.
+- `status` prints `worker: <state>` with the pid and the service kind: `not installed`,
+  `stopped`, `restarting`, or, when running, `paused` (the store's control file, with its
+  reason and time), `working` or `idle`, then one line per lane of this machine whose
+  activity record is not stale: the activity and the heartbeat age (SPEC 8.10). JSON:
+  `{ worker, service, pid, paused, lanes }`.
+- `logs` follows `journalctl --user -u lanekit-worker.service` or `tail -f` of the log file;
+  `--lines <n>` (default 50) and `--no-follow` change it.
+- `--dry-run` (install, uninstall, start, stop) runs and writes nothing and prints the
+  steps, and for `install` the file.
+
+Every program is run through `src/service/io.mjs`; a test sets `LANEKIT_SERVICE_RUNNER` to a
+script that is run in its place and `LANEKIT_SERVICE_PLATFORM` to `linux` or `darwin`.
 
 ## 9. Progress and forecast, dashboard, reports
 
