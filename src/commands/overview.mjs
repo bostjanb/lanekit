@@ -162,7 +162,7 @@ export function foldedPlans(m) {
     [m.plans.filter((p) => p.state === "done").length, "done"],
     [m.plans.filter((p) => p.state === "dropped").length, "dropped"],
     [live.filter(isComplete).length, "complete"],
-    [live.filter((p) => p.nothingPlanned).length, "with nothing planned"],
+    [live.filter((p) => p.nothingPlanned && p.state !== "draft").length, "with nothing planned"],
   ].filter(([n]) => n > 0);
   return counts.length ? `plans not listed: ${counts.map(([n, what]) => `${n} ${what}`).join(", ")} (lk plans)` : null;
 }
@@ -193,10 +193,11 @@ export function renderDashboard(m, { width = 100, color = false } = {}) {
   for (const r of m.runs) dimLine(`run ${r.lane}: ${r.phase} ${r.id}`);
 
   const live = m.plans.filter(isLive);
-  const open = live.filter((p) => !isComplete(p) && !p.nothingPlanned);
+  const drafts = live.filter((p) => p.state === "draft");
+  const open = live.filter((p) => p.state !== "draft" && !isComplete(p) && !p.nothingPlanned);
   const rows = [...open.filter((p) => !isStuck(p)), ...open.filter(isStuck)];
   heading("Plans");
-  if (!open.length) dimLine("no plans in progress");
+  if (!open.length && !drafts.length) dimLine("no plans in progress");
   const shown = rows.slice(0, PLANS_SHOWN);
   const keyW = Math.min(16, Math.max(7, ...shown.map((p) => [...p.key].length)));
   const barW = width < 80 ? 10 : 20;
@@ -209,12 +210,14 @@ export function renderDashboard(m, { width = 100, color = false } = {}) {
       p.inFlight.count ? `${p.inFlight.count} in flight` : "",
       isStuck(p) && !p.waiting.length ? `${plural(p.blocked.count, "task")} blocked` : "",
       p.waiting.length ? waitingLine(p) : "",
+      p.state === "paused" || p.state === "waiting" ? "paused" : "",
       p.title && p.title !== p.key ? p.title : "",
     ];
     const line = paintBar(fit(parts.filter((x) => x !== "").join("  "), width), s);
     out.push(isStuck(p) ? s.dim(line) : line);
   }
   if (rows.length > shown.length) dimLine(`and ${plural(rows.length - shown.length, "more plan")}: lk plans`);
+  for (const p of drafts) dimLine(`draft  ${p.key}${p.title && p.title !== p.key ? `  ${p.title}` : ""}  needs planning`);
   if (live.length) {
     const o = m.overall;
     out.push(paintBar(fit(`${pad("overall", keyW)}  ${bar(o.done.weight, o.inFlight.weight, o.total.weight, barW)}  ${String(o.percent).padStart(3)}%  ${landedLine(m)}`, width), s));

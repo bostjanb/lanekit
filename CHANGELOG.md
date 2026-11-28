@@ -21,6 +21,13 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- Plan states `draft`, `proposed`, `active`, `paused`, `done` and `dropped`; `waiting` is
+  now `paused` (the old value still loads and reads as `paused`). `lk plan
+  pause|resume|drop|reopen|done|rework <key> [--note <text>]` moves a plan, and a task of a
+  draft, paused, done or dropped plan is not eligible, so the workers and `lk claim` skip
+  it. `lk plan new --draft <title> [--body <text> | --edit]` makes a draft plan, which the
+  dashboard and the status page list as needing planning. `lk plan apply` keeps a plan's
+  `## Log`. See SPEC 2.3, 3 and 5.
 - Up to three hints on the dashboard, from fixed rules: review work that git shows as
   merged, questions that wait on the owner, a configured branch missing on origin, and
   eligible work that only a stronger session than the last one may take. `lk claim` and

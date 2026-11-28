@@ -76,9 +76,11 @@ export function renderStatusPage(m) {
   );
 
   const live = m.plans.filter(isLive);
-  const plans = live.map((p) => {
+  const drafts = live.filter((p) => p.state === "draft");
+  const plans = live.filter((p) => p.state !== "draft").map((p) => {
     const lines = [`- **${p.key}** \`${bar(p.done.weight, p.inFlight.weight, p.total.weight, 10)}\` ${percentText(p)}${p.nothingPlanned ? "" : ` · ${fmt(p.done.weight)}/${fmt(p.total.weight)}`}${p.inFlight.count ? ` · ${p.inFlight.count} in flight` : ""}`];
     if (p.title && p.title !== p.key) lines.push(`  ${p.title}`);
+    if (p.state === "paused" || p.state === "waiting") lines.push("  Paused");
     if (p.waiting.length) lines.push(`  Waiting on ${p.waiting.map((w) => `${w.who} (${w.count})`).join(", ")}`);
     return lines.join("\n");
   });
@@ -87,6 +89,7 @@ export function renderStatusPage(m) {
     plans.push(`- **overall** \`${bar(o.done.weight, o.inFlight.weight, o.total.weight, 10)}\` ${o.percent}%`);
     if (roughNote(o)) plans.push(`  _${roughNote(o)}_`);
   }
+  for (const p of drafts) plans.push(`- Draft **${p.key}**${p.title && p.title !== p.key ? `: ${p.title}` : ""}, needs planning`);
   const finished = ["done", "dropped"].map((state) => [m.plans.filter((p) => p.state === state).length, state]).filter(([n]) => n > 0);
   if (finished.length) plans.push(`- Plans finished: ${finished.map(([n, state]) => `${n} ${state}`).join(", ")}`);
   plans.push(`- Landed in ${LANDED_DAYS} days: ${m.landed}`);

@@ -145,7 +145,7 @@ The second task is blocked by the open question. Answer it with `lk answer DEMO-
 
 **Items, questions and plans.** An item is a Markdown file with a frontmatter block. There are three kinds. A *task* is work to do. A *question* is something a person must decide; a question can block tasks. A *plan* groups tasks and questions and may split them into ordered *phases*. Ids look like `DEMO-0003` and stay unique across machines. Tasks, questions and plans can depend on each other with `depends_on`. A task is *eligible* when it is `open`, all its dependencies are resolved, it waits on nobody, it fits the lane kind and it does not touch the same `paths` as a task that is claimed or in review.
 
-**Task states.** `open`, `claimed`, `needs-input`, `review`, `landed`, `dropped`. A question is `open`, `answered` or `dropped`. A plan is `proposed`, `active`, `waiting`, `done` or `dropped`.
+**Task states.** `open`, `claimed`, `needs-input`, `review`, `landed`, `dropped`. A question is `open`, `answered` or `dropped`. A plan is `draft`, `proposed`, `active`, `paused`, `done` or `dropped`; the workers take no task of a draft, paused, done or dropped plan.
 
 **Lanes.** A lane is a persistent clone of the project with a name, a kind (`dev` or `server`) and an actor name, `<machine>:<lane>`. A lane works on one task at a time. Machines know their lanes from `machine.json`.
 
@@ -337,6 +337,8 @@ This table is generated from the `meta` block of each command.
 | `lk plan apply <file> [--dry-run] [--drop-dependency <id>]...` | Create or update the plan and its items from a plan document in one commit |
 | `lk plan show <key> [--format md]` | A plan with live state: per phase a bar, percent, forecast and each item, then the waves of what is left |
 | `lk plan export <key> [--out <file>]` | Write a plan document from a plan in the store |
+| `lk plan pause\|resume\|drop\|reopen\|done\|rework <key> [--note <text>]` | Move a plan between draft, proposed, active, paused, done and dropped, or start a draft plan |
+| `lk plan new --draft <title> [--body <text> \| --edit]` | Move a plan between draft, proposed, active, paused, done and dropped, or start a draft plan |
 | `lk gap new --sev <s> --surface a,b --title <text> [--safe <text>] [--closed-by <text>]` | Allocate a gap id in the store and write the gap file in the working tree |
 | `lk gap list [<path>...] [--sev <s>] [--all]` | Open gaps whose surface overlaps the paths, most severe first |
 | `lk gap show <id>` | Print a gap file, open or closed |

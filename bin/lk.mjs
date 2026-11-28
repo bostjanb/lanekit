@@ -6,9 +6,12 @@ import { helpText, isCommand, usageText } from "../src/help.mjs";
 import { createStore } from "../src/store.mjs";
 import { requireMinVersion, version } from "../src/version.mjs";
 
+const PLAN_STATE_VERBS = ["pause", "resume", "drop", "reopen", "done", "rework", "new"];
+
 function resolveCommand(argv) {
   const [first, second] = argv;
   if (first === undefined || first.startsWith("-")) return ["overview", argv];
+  if (first === "plan" && PLAN_STATE_VERBS.includes(second)) return ["plan-state", argv.slice(1)];
   if (["store", "lane", "plan", "gap"].includes(first)) return [`${first}-${second}`, argv.slice(2)];
   return [first, argv.slice(1)];
 }

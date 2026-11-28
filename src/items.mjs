@@ -9,8 +9,10 @@ import { agentOf } from "./tiers.mjs";
 export const STATES = {
   task: ["open", "claimed", "needs-input", "review", "landed", "dropped"],
   question: ["open", "answered", "dropped"],
-  plan: ["proposed", "active", "waiting", "done", "dropped"],
+  plan: ["draft", "proposed", "active", "paused", "waiting", "done", "dropped"],
 };
+// `waiting` is the old name of `paused` and is still read, so an old store keeps loading.
+export const PLAN_HOLDS = ["draft", "paused", "waiting", "done", "dropped"];
 const RESOLVED = { task: "landed", question: "answered", plan: "done" };
 const COMMON = ["id", "kind", "title", "state", "waits_on", "created", "depends_on", "summary", "internal"];
 const KEYS = {
@@ -546,13 +548,24 @@ export function appendLog(body, line) {
   return appendLine(body, "Log", line);
 }
 
-// The text of the last line of ## Log, without its list marker; null when there is none.
-export function lastLogLine(body) {
+// The lines of ## Log, as written.
+export function logLines(body) {
   const m = /^## Log[ \t]*$/m.exec(body ?? "");
-  if (!m) return null;
+  if (!m) return [];
   const rest = body.slice(m.index + m[0].length);
   const next = /^## /m.exec(rest);
-  const lines = (next ? rest.slice(0, next.index) : rest).split("\n").map((l) => l.trim()).filter(Boolean);
+  return (next ? rest.slice(0, next.index) : rest).split("\n").map((l) => l.trim()).filter(Boolean);
+}
+
+// `body` with the ## Log of `old` kept, unless `body` has a log of its own.
+export function keepLog(body, old) {
+  if (/^## Log[ \t]*$/m.test(body)) return body;
+  return logLines(old).reduce((b, line) => appendLog(b, line), body);
+}
+
+// The text of the last line of ## Log, without its list marker; null when there is none.
+export function lastLogLine(body) {
+  const lines = logLines(body);
   return lines.length ? lines[lines.length - 1].replace(/^- /, "") : null;
 }
 

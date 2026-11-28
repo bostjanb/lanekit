@@ -1,7 +1,7 @@
 import { FrontmatterError, formatLine, parse, parseLine, serialise } from "./frontmatter.mjs";
 import { normaliseOption } from "./options.mjs";
 import { agentOf } from "./tiers.mjs";
-import { allocate, asList, findDefects, getRecord, numberOf, orderedFm, pathsOverlap, recordText, today, updated, withRecords } from "./items.mjs";
+import { allocate, asList, findDefects, getRecord, keepLog, numberOf, orderedFm, pathsOverlap, recordText, today, updated, withRecords } from "./items.mjs";
 
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const HEADER = /^([a-z0-9]+(?:-[a-z0-9]+)*)(?: = (\S+))?$/;
@@ -259,10 +259,11 @@ export function planDoc(state, doc, { dropDependencies = [] } = {}) {
         result.changes.push({ id: key, field: k, from: planRec.fm[k], to: v });
       }
     }
-    const bodyChanged = trimEnd(planRec.body) !== trimEnd(doc.body);
+    const body = keepLog(doc.body, planRec.body);
+    const bodyChanged = trimEnd(planRec.body) !== trimEnd(body);
     if (bodyChanged) result.changes.push({ id: key, field: "body" });
     if (Object.keys(change).length || bodyChanged) {
-      records.push(updated(planRec, change, bodyChanged ? doc.body : planRec.body));
+      records.push(updated(planRec, change, bodyChanged ? body : planRec.body));
       owner.set(planRec.file, null);
     }
   }

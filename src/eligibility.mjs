@@ -1,4 +1,4 @@
-import { asList, isResolved, numberOf, pathsOverlap } from "./items.mjs";
+import { PLAN_HOLDS, asList, isResolved, numberOf, pathsOverlap } from "./items.mjs";
 import { agentOf, resolveModel } from "./tiers.mjs";
 
 export function stackableBases(state, task) {
@@ -24,6 +24,8 @@ export function ineligibility(state, task, lane, { stacked = false } = {}) {
   const { fm } = task;
   const reasons = [];
   if (fm.state !== "open") reasons.push(`state is ${fm.state}`);
+  const plan = state.byId.get(fm.plan);
+  if (plan?.fm.kind === "plan" && PLAN_HOLDS.includes(plan.fm.state)) reasons.push(`plan ${plan.stem} is ${plan.fm.state === "waiting" ? "paused" : plan.fm.state}`);
   const bases = stacked ? stackBases(state, task) : [];
   const dependencyBases = stacked ? stackableBases(state, task) : [];
   for (const dep of asList(fm.depends_on)) {
