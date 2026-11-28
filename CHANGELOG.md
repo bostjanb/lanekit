@@ -8,6 +8,11 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- `lk demo [<dir>]` makes a throwaway workspace in a minute: a local store with a sample plan
+  of a dozen tasks in every state, and the lanes `a` and `b` of a tiny sample repository, so
+  `lk`, `lk ui` and `lk plan show greeter` have something to show. `lk demo --remove` deletes
+  it. `npm run docs:samples` writes the sample outputs in the README from a fresh demo, and
+  a test fails when they drift. See SPEC 10.5.
 - Tasks take `needs: [<word>...]` and machine profiles take `provides: [<word>...]`. `lk next
   --take` and the worker skip a task whose needs the host does not provide, `lk claim` and
   `lk start` refuse it, and `lk plan check` warns about a need no profile provides. `lk new`

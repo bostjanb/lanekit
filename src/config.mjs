@@ -482,6 +482,14 @@ export function saveProject(entry) {
   fs.writeFileSync(file, `${JSON.stringify(json, null, 2)}\n`);
 }
 
+export function forgetProject(name) {
+  const json = readMachineJson();
+  json.projects = (Array.isArray(json.projects) ? json.projects : []).filter((p) => p.name !== name);
+  const file = machineFile();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(json, null, 2)}\n`);
+}
+
 export function real(p) {
   try {
     return fs.realpathSync(p);

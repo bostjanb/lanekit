@@ -514,6 +514,7 @@ is always released on exit, including on failure.
 | `lk status-page [--out <path>]` | See 9.7 |
 | `lk portfolio [--group <g>]` | See 10.2 |
 | `lk init ...` | See 10.3 |
+| `lk demo [<dir>] [--remove]` | See 10.5 |
 | `lk lane add\|create\|list\|free\|remove` | See 6.1 |
 | `lk up`, `lk down` | See 6.3 |
 | `lk start [<id>] [--stacked]` | See 6.4; at the workspace root it picks the first free lane |
@@ -1304,6 +1305,29 @@ cap`, the tick yields (status `yielded`, log "yielding to <project>") if a proje
 strictly smaller priority number has an eligible task the runner could take and a free
 server lane; ties go to the name. Otherwise it starts. A project whose store cannot be read
 is neither counted nor yielded to. The decision is a pure function (`decideStart`).
+
+### 10.5 `lk demo`
+
+`lk demo [<dir>] [--remove]` (default `<dir>`: `lanekit-demo` in the current folder) makes a
+workspace to try lanekit on. It refuses (exit 2) when `<dir>` is not empty or when the
+project `demo` is registered on this machine. It runs the logic of `lk init --yes` (10.3) for
+a sample repository, then adds the lane `b`, applies the sample plan `greeter` (11) and puts
+its items in the states of a plan in flight (landed, dropped, review, claimed, needs-input,
+open, and an open question), with times relative to now.
+
+- `<dir>/.demo/sample.git` is the remote of the sample repository, `<dir>/.demo/store.git` the
+  store (branch `main`), `<dir>/code` the checkout and `<dir>/lanes/a` and `<dir>/lanes/b` the
+  lanes. The project is named `demo`, with the id prefix `DEMO`.
+- It registers the project and its lanes in the machine file and writes the store checkout
+  under the lanekit home, like `lk init`; `lk demo --remove [<dir>]` deletes `<dir>` (which
+  must hold `.demo/`; default: the folder of the registered demo), the store checkout, and
+  the lanes and project it registered.
+
+`npm run docs:samples` runs `lk demo` in a temporary folder, with its own machine file named
+`laptop`, and rewrites each block between `<!-- sample:<name> -->` and `<!-- /sample -->` in
+`README.md` and `docs/*.md` with the output of the sample's command (`overview`: `lk`, `next`:
+`lk next`), with the clock and the sync age normalised. `test/demo.test.mjs` fails when a
+block differs from a fresh run.
 
 ## 11. Plan documents
 

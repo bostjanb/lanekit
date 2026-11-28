@@ -36,6 +36,57 @@ ln -s "$PWD/bin/lk.mjs" ~/bin/lk
 
 Check it with `lk help`.
 
+## Try it
+
+`lk demo` makes a throwaway workspace with a sample plan, so `lk`, `lk ui` and `lk plan show greeter` have something real to show in a minute:
+
+```
+lk demo ~/lanekit-demo
+cd ~/lanekit-demo
+lk
+```
+
+<!-- sample:overview -->
+```text
+$ lk
+demo  ·  laptop  ·  2026-01-15 09:30 UTC  ·  synced 0m ago
+hint: 2 questions wait on you: lk ui
+
+Now
+laptop:a  DEMO-0006  Greet in the language of the machine  1h
+laptop:b  1 in review, oldest 8h, 1 needs a look: lk results
+
+Plans
+greeter  █████▓▓▓▓▓▓░░░░░░░░░   27%  3/11  3 in flight  waiting on user (2)  Greeter 1.0
+overall  █████▓▓▓▓▓▓░░░░░░░░░   27%  landed in 7 days: 3
+
+Needs you (2)
+Colour the greeting                                                                        DEMO-0007
+Which licence does the greeter carry?                                                      DEMO-0013
+
+Next up
+Print usage with --help                                                                    DEMO-0008
+Read defaults from a config file                                                           DEMO-0009
+
+Lanes and hosts
+laptop      1 working  7d 3  14d 3  claim to review n/a  claim to landed 6h  share 100%
+  laptop:a  DEMO-0006 1h  no history yet
+  laptop:b  idle since 2026-01-14 21:30  no history yet
+```
+<!-- /sample -->
+
+`lk next` lists what may be started:
+
+<!-- sample:next -->
+```text
+$ lk next
+DEMO-0008  p50  stamp=-  paths=src/help.mjs  Print usage with --help
+DEMO-0009  p50  stamp=-  paths=src/config.mjs  Read defaults from a config file
+```
+<!-- /sample -->
+
+The demo holds a plan of a dozen tasks in every state, a local store and the lanes `a` and `b` of a tiny sample repository, all under the folder you name. It registers the project `demo` and its lanes in your machine file. `lk demo --remove ~/lanekit-demo` deletes the folder and those entries.
+
 ## Quick start
 
 This takes about five minutes. It uses a demo project and a local bare repository as the store, so nothing needs hosting. The outputs below are real; ids and times differ on your machine.
@@ -381,6 +432,7 @@ This table is generated from the `meta` block of each command.
 
 | Command | What it does |
 | --- | --- |
+| `lk demo [<dir>] [--remove]` | Make a throwaway workspace with a local store, a sample plan of a dozen tasks in every state and two lanes of a sample repository; --remove deletes it |
 | `lk init [--yes] [--machine] [--repo <remote>] [--workspace <dir>] [--project <name>] [--prefix <PFX>] [--store branch\|<remote or path>] [--base <branch>] [--priority <n>] [--group <label>]` | Set a project up: detect its settings and ask for each, make the workspace, the store and its settings, register this machine and create the first lane; --machine joins a store that exists |
 | `lk lane add <name> [--path <dir>] [--kind dev\|server] [--own]` | Register an existing checkout as a lane; --own for the project's own checkout |
 | `lk lane create <name> [--kind dev\|server] [--path <dir>]` | Clone the project, run lane setup, register the lane |
