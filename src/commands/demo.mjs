@@ -5,7 +5,7 @@ import { Refused, UsageError } from "../errors.mjs";
 import { git } from "../git.mjs";
 import { appendSection, recordText, updated } from "../items.mjs";
 import { parseDoc, planDoc } from "../plandoc.mjs";
-import { useProfile } from "../profile.mjs";
+import { hasProfileName, profilePath, useProfile } from "../profile.mjs";
 import { createStore } from "../store.mjs";
 import { run as init } from "./init.mjs";
 import { run as laneCreate } from "./lane-create.mjs";
@@ -56,6 +56,8 @@ function putInFlight(store, machine) {
     const writes = {};
     const plan = state.byId.get("greeter");
     writes[plan.file] = recordText(updated(plan, { state: "active" }));
+    // Lane a holds a task, so a machine that init sized for one task could not start one in lane b.
+    if (hasProfileName(machine.machine)) writes[profilePath(machine.machine)] = `${JSON.stringify({ lanes: 2 }, null, 2)}\n`;
     for (const rec of state.records) {
       const { question, ...change } = states[rec.fm.handle] ?? {};
       if (!states[rec.fm.handle]) continue;

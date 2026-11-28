@@ -28,6 +28,7 @@ test("lk demo makes a workspace whose plan has items in every state, and two lan
   assert.match(shown, /DEMO-0013 open {2}Which licence/);
   assert.equal(lkOkIn(env, dir, ["check"]), "ok");
   assert.match(lkOkIn(env, dir, ["next"]), /^DEMO-0008 /);
+  assert.equal(lkOkIn(env, dir, ["config", "get", "--machine", "laptop", "lanes"]), "2");
 
   const lane = path.join(dir, "lanes", "b");
   assert.match(lkOkIn(env, lane, ["start", "--tier", "standard"]), /DEMO-0008/);

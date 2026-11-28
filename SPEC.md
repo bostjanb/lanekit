@@ -1539,6 +1539,8 @@ open, and an open question), with times relative to now.
 - `<dir>/.demo/sample.git` is the remote of the sample repository, `<dir>/.demo/store.git` the
   store (branch `main`), `<dir>/code` the checkout and `<dir>/lanes/a` and `<dir>/lanes/b` the
   lanes. The project is named `demo`, with the id prefix `DEMO`.
+- The profile of the machine in the demo store gets `lanes: 2`, whatever `lk init` chose for
+  the machine: lane `a` holds a task, and `lk start` in lane `b` must still take one.
 - It registers the project and its lanes in the machine file and writes the store checkout
   under the lanekit home, like `lk init`; `lk demo --remove [<dir>]` deletes `<dir>` (which
   must hold `.demo/`; default: the folder of the registered demo), the store checkout, and
