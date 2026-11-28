@@ -28,6 +28,7 @@ src/store.mjs         store checkout, sync, commit-and-push with retry
 src/items.mjs         load, validate, graph helpers
 src/plandoc.mjs       plan documents: parse, check, apply, export (see 11)
 src/gaps.mjs          gap files: parse, validate, query, trend (see 12)
+src/merged.mjs        the merge verdict of a review task, from git (see 7.1)
 src/eligibility.mjs   which items a lane may take
 src/progress.mjs      weights, progress, forecast, bars
 src/report.mjs        team and client reports
@@ -503,6 +504,41 @@ It prints the landed range and the target branch, then the same gap reminders as
 rebase; a gap closed by the landed commits gets no reminder).
 
 `lk accept <id>` lands runner work the same way (see 8.6). Both refuse an item with `result_red` before pushing, unless `--force` (13.1).
+
+### 7.1 Merge evidence
+
+`src/merged.mjs` decides from git whether the work of a task in `review` is in a target
+branch. It reads the local refs and objects of a checkout and never fetches or writes; the
+caller fetches first. Tasks in any other state are not judged.
+
+A target is `origin/<branch>` for a branch that exists in the checkout; a branch that does
+not is reported as missing and nothing is guessed in its place. The review branch of a
+task is `origin/review/<id>` (the prefix `review/` is a parameter). The recorded tips of a
+task are the commits named by `commits=` in its `review` run records (2.4), the end of a
+range `a..b`; only a hexadecimal commit name counts, and one the checkout does not have
+is no evidence.
+
+| Verdict | Rule (evidence) | First that holds |
+| --- | --- | --- |
+| `merged` | `branch`: the review branch exists and is an ancestor of the target | 1 |
+| `merged` | `recorded`: no review branch, and the tip of the last `review` run record is an ancestor of the target | 2 |
+| `partly merged` | `recorded`: the review branch exists and is not an ancestor, but the tip of the last `review` run record is | 2 |
+| `partly merged` | `older`: the tip of an earlier `review` run record is an ancestor of the target, the last one (or the branch) is not | 3 |
+| `candidate` | `renamed`: a branch `origin/review/<id>-*` is an ancestor of the target | 4 |
+| `candidate` | `subject`: a commit of the target has a subject that ends `(<id>)` or names `review/<id>` (`Merge branch 'review/<id>'`, `take review/<id>`) | 5 |
+| `no evidence` | none of the above | 6 |
+
+A name alone, in a subject or of a branch, never gives `merged`: someone has to accept a
+candidate. History that a branch merely shares with the target is no evidence.
+
+With several targets a task takes its strongest verdict (the order of the table), and on
+a tie the first target. Each verdict carries: the target branch; the rule; the evidence
+tip (full commit name); the review branch tip; for work that is not merged, the count of
+commits of the review branch (or, without one, of the last recorded tip) that the target
+lacks; for a candidate, its commits (newest first) and renamed branches; and, for `merged`
+and `candidate`, where it landed: the first commit on the target's first-parent line that
+contains the evidence tip (the tip itself when it sits on that line, otherwise the merge
+that brought it in) and that commit's committer time.
 
 ## 8. Runner and recovery
 

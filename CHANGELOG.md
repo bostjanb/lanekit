@@ -22,6 +22,10 @@ and command behaviour may change between minor versions.
   dashboard (Now) show the last log line, and `lk check` warns about a summary over 300
   characters. See SPEC 5.
 
+- `src/merged.mjs`: the merge verdict of each task in `review` against the target branches
+  (`merged`, `partly merged`, `candidate`, `no evidence`), read from git. A commit subject or
+  a branch name alone is never more than a candidate. No command uses it yet. See SPEC 7.1.
+
 - `lk check` reports an open task whose path covers the whole gaps directory, and a write
   refuses such a path on a new task or when its `paths` change. See SPEC 2.5.
 
