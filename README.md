@@ -387,6 +387,7 @@ This table is generated from the `meta` block of each command.
 | `lk lane add <name> [--path <dir>] [--kind dev\|server]` | Register an existing checkout as a lane |
 | `lk lane create <name> [--kind dev\|server] [--path <dir>]` | Clone the project, run lane setup, register the lane |
 | `lk lane list` | List the lanes of this project |
+| `lk lane free` | Print the first free lane: no claim, a clean tree, no unpushed commits |
 | `lk lane remove <name>` | Unregister a lane (the directory stays) |
 | `lk up` | Run services.up and record the active project |
 | `lk down` | Run services.down and clear the active project |
@@ -395,7 +396,7 @@ This table is generated from the `meta` block of each command.
 
 | Command | What it does |
 | --- | --- |
-| `lk start [<id>] [--stacked] [--tier <t>]` | Inside a lane: claim a task and reset the lane branch |
+| `lk start [<id>] [--stacked] [--tier <t>]` | Claim a task and reset the lane branch; at the workspace root, in the first free lane |
 | `lk land [--no-item] [--to <branch>] [--force]` | Inside a lane: rebase, gate, push, mark the task landed |
 | `lk reconcile [--into <branch>]... [--apply] [--accept <ids>]` | Land the tasks in review whose work git shows as merged; a dry run without --apply |
 
@@ -768,7 +769,7 @@ Add `integrationBranch`, `lane` and `gate` to `lanekit.json` and commit it. Crea
 Run these inside a lane:
 
 1. `lk` shows the lane, the plans and your inbox.
-2. `lk start` claims the next eligible task for the lane kind (or the id you give) and puts `lane/<name>` on the land branch. It refuses when the lane already has a task, when `maxActiveLanes` is reached, when the working tree is dirty, or when the lane branch holds commits that are not in `origin/<landBranch>`. The claim comes last, so a failing `lk up` leaves nothing claimed.
+2. `lk start` claims the next eligible task for the lane kind (or the id you give) and puts `lane/<name>` on the land branch. It refuses when the lane already has a task, when `maxActiveLanes` is reached, when the working tree is dirty, or when the lane branch holds commits that are not in `origin/<landBranch>`. The claim comes last, so a failing `lk up` leaves nothing claimed. Outside any lane, at the workspace root, `lk start [<id>]` does the same in the first free lane (no claim, a clean tree, no commit that origin lacks), and prints that lane's path, so `cd "$(lk start)"` goes there; `lk lane free` prints the lane without claiming. `lk land`, `lk accept` and `lk precheck` at the root name the free lane instead.
 3. Work and commit. When you need a decision, run `lk ask --title ... --who <name> --blocks <id>`.
 4. `lk land` runs under a machine-wide lock. It fetches, rebases onto `origin/<target>` (on a conflict it aborts and names the files), runs each `gate` command and pushes without force. If the target moved, it starts again, at most 3 rounds in all, and the gate runs again each round. Then it marks the task `landed` with the range of commits. When no task of this machine is claimed any more, it runs `lk down`.
 

@@ -117,7 +117,7 @@ test("start outside a lane is a usage error", () => {
   projectRepo(env);
   const r = lk(env, ["start"]);
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /inside a registered lane/);
+  assert.match(r.stderr, /no dev lane is registered/);
 });
 
 test("start refuses when the lane already has a claimed task", () => {

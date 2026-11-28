@@ -14,6 +14,10 @@ and command behaviour may change between minor versions.
   gate and precheck from the new project setting `sets`. `lk config get` and
   `lk config set` take `--machine <name>`; `lk check` reports a profile it cannot read.
   `lk land` refuses on a machine that runs a lighter set.
+- `lk start [<id>]` at the workspace root (outside every lane) picks the first free lane, one
+  with no claim, a clean tree and no commit origin lacks, prepares it, claims and prints its
+  path. `lk lane free` prints that lane. `lk land`, `lk accept` and `lk precheck` outside a
+  lane name the free lane. See SPEC 6.4.
 - The store can hold the project settings: `config/project.json` replaces `lanekit.json`
   once it exists, with the agent rules and prompts in `config/agents/`. A workspace file
   `.lanekit/workspace.json` finds the store from any folder below it. `lk config migrate`

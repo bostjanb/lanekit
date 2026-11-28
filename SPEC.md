@@ -495,9 +495,9 @@ is always released on exit, including on failure.
 | `lk status-page [--out <path>]` | See 9.7 |
 | `lk portfolio [--group <g>]` | See 10.2 |
 | `lk init ...` | See 10.3 |
-| `lk lane add\|create\|list\|remove` | See 6.1 |
+| `lk lane add\|create\|list\|free\|remove` | See 6.1 |
 | `lk up`, `lk down` | See 6.3 |
-| `lk start [<id>] [--stacked]` | See 6.4 |
+| `lk start [<id>] [--stacked]` | See 6.4; at the workspace root it picks the first free lane |
 | `lk land [--no-item] [--to <branch>] [--force]` | See 7 |
 | `lk reconcile [--into <branch>]... [--apply] [--accept <ids>]` | See 7.2 |
 | `lk run`, `lk pause`, `lk resume`, `lk accept <id> [--force]`, `lk reject` | See 8 |
@@ -531,6 +531,7 @@ recommended }`.
 | `lk lane add <name> [--path <dir>] [--kind dev\|server]` | Registers an existing checkout (default: the project directory) as a lane. Refuses a duplicate name or path |
 | `lk lane create <name> [--kind ...] [--path <dir>]` | Clones the project's `origin` URL to the path of `lane.pathTemplate` (or `--path`), copies each `lane.copy` file from the project directory if it exists there, runs `lane.setup` in the clone, registers the lane. A failed setup leaves the clone unregistered and says so. Refuses a path inside or around the directory of any registered lane, and clones nothing then |
 | `lk lane list` | Lanes of this project: name, kind, path, branch, claimed item |
+| `lk lane free` | Prints the path of the first free lane (6.4). Exit 2 `no free lane: <lane>: <why>; ...` when there is none, exit 1 when no dev lane is registered. JSON `{ name, kind, path }` |
 | `lk lane remove <name>` | Unregisters, from any lane of the project or the project directory, the lane removed included. Refuses while the lane has a claimed task. Deletes the lane's activity record (8.10); never deletes the directory |
 
 `lane.pathTemplate` placeholders: `{parent}` (the directory that holds the project
@@ -561,7 +562,7 @@ active for this project still runs the commands, so they must be idempotent.
 
 ### 6.4 `lk start`
 
-Inside a lane only. It refuses (exit 2) when:
+Inside a lane, or at the workspace root (below). It refuses (exit 2) when:
 
 - the lane already has a claimed task;
 - the number of tasks claimed by `<machine>:*` in this store is already `maxActiveLanes`;
@@ -573,6 +574,17 @@ Otherwise: fetch; pick `<id>` or the first task eligible for the lane's kind (no
 checkout -B lane/<name> origin/<landBranch>`; and only then claim the task. It prints the
 item file. The claim comes last so that a failing `up` or checkout never leaves a task
 claimed.
+
+A lane is free when it is a dev lane of this project that is a checkout, holds no claim of
+its actor, has a clean working tree and has no commit, on `HEAD` or on `lane/<name>`, that no
+remote-tracking branch holds. Outside every lane (the workspace root, or any other
+directory), `lk start [<id>] [--stacked] [--tier <t>]` runs the steps above in the first free
+lane in the order of the machine file, and prints the lane's path alone on stdout (JSON
+`{ id, lane, path, branch }`); `claimed <id> in lane <name>` goes to stderr. With no dev lane
+registered it is a usage error (exit 1); with none free it exits 2 and names each lane and
+why it is not free. `lk lane free` prints the same lane and claims nothing. `lk land`, `lk
+accept` and `lk precheck` outside a lane stay usage errors, and the message names the free
+lane, or says that none is free. Read commands work from the workspace root as anywhere.
 
 ## 7. Landing
 

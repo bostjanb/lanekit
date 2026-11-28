@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { Refused, UsageError } from "../errors.mjs";
 import { git, gitTry } from "../git.mjs";
-import { claimedTasks, machineClaims, refuseIfDirty, requireKey, requireLane } from "../lanes.mjs";
+import { laneActor } from "../config.mjs";
+import { claimedTasks, machineClaims, refuseIfDirty, requireFreeLane, requireKey } from "../lanes.mjs";
 import { stackBases } from "../eligibility.mjs";
 import { writeSessionTier } from "../machine-state.mjs";
 import { claimTask, pickTask } from "./claim.mjs";
@@ -10,7 +11,7 @@ import { up } from "./up.mjs";
 
 export const meta = {
   usage: "lk start [<id>] [--stacked] [--tier <t>]",
-  summary: "Inside a lane: claim a task and reset the lane branch",
+  summary: "Claim a task and reset the lane branch; at the workspace root, in the first free lane",
   mode: "read",
   options: { stacked: { type: "boolean" }, tier: { type: "string" } },
 };
@@ -47,10 +48,15 @@ export function refuseUnintegrated(cwd, branch, target) {
 }
 
 export function run(ctx) {
-  const lane = requireLane(ctx, "lk start");
   if (ctx.positionals.length > 1) throw new UsageError("usage: lk start [<id>]");
+  const lane = ctx.lane ?? requireFreeLane(ctx);
+  const at = ctx.lane ? ctx : { ...ctx, lane, actor: laneActor(ctx.machine, lane) };
   if (ctx.values.tier !== undefined) writeSessionTier(ctx.home, ctx.project.project, ctx.values.tier);
-  const id = startLane(ctx, ctx.positionals[0] ?? null, { stacked: Boolean(ctx.values.stacked), tier: ctx.values.tier });
+  const id = startLane(at, ctx.positionals[0] ?? null, { stacked: Boolean(ctx.values.stacked), tier: ctx.values.tier });
+  if (!ctx.lane) {
+    process.stderr.write(`claimed ${id} in lane ${lane.name}\n`);
+    return { text: lane.path, json: { id, lane: lane.name, path: lane.path, branch: `lane/${lane.name}` } };
+  }
   const text = fs.readFileSync(path.join(ctx.store.dir, "items", `${id}.md`), "utf8");
   return { text: text.trimEnd(), json: { id, lane: lane.name, branch: `lane/${lane.name}` } };
 }
