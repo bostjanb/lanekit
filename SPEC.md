@@ -1423,11 +1423,25 @@ The last line lists the keys of the current tab; the line above it holds one mes
 | `enter` | the detail of the marked row: an item as `lk show` prints it, a plan as `lk plan show` prints it, a lane with its path, kind, branch, state and the task it holds. `↑↓` `j` `k` scroll a line, `space` and `b` a page, `g` and `G` go to the top and the end, `q`, `esc` or `enter` close it. Long lines wrap |
 | `1`-`9` (Inbox) | answers the marked item with that option: the same write as `lk answer <id> <key> [--note]`. An item without options is answered with `lk answer` |
 | `n` (Inbox) | a note for the answer; every key goes to the note until `enter` keeps it or `esc` cancels |
+| `u`, `d` (Plans, plan detail) | priority: moves the plan one row up or down. Up sets `priority` to one less than the priority of the row above, or, when that row has none, to one more than the largest priority of any plan (50 when no plan has one). Down sets it to one more than the priority of the row below, or removes it when that row has none; a plan without a priority below which no plan has one does not move. The same write as `lk set <key> priority=<n>` |
+| `p`, `c`, `o` (Plans, plan detail) | `lk plan pause`, `lk plan resume` (continue), `lk plan reopen` for the plan |
+| `x` (Plans, plan detail) | `lk plan drop`, after `y` and `enter` at the prompt |
+| `w` (Plans, plan detail) | `lk plan rework --note <text>`: the prompt takes the note, which may be empty |
+| `a` (Plans, plan detail) | the prompt takes `add <ref>` or `rm <ref>`: `lk plan after <key> add\|rm <ref>` |
+| `n` (Plans) | the prompt takes a title: `lk plan new --draft <title>` |
+| `p`, `t` (item detail) | the prompt takes the item's priority, a whole number, or its tier; an empty value removes the key. The same write as `lk set <id> priority=<n>` and `lk set <id> tier=<t>` |
 | `r` | sync now |
 | `?` | every key |
 | `q`, `ctrl+c` | quit; `q` closes a detail or the key list first |
 
-Only an answer changes the store. The console reads the local checkout again every 5 s and
+A prompt shows on the message line; every key goes to it until `enter` ends it or `esc`
+cancels. An answer and the keys above are the only things that change the store. Each is
+one store commit made by the function the named command uses, with the same commit
+subject, and what the command refuses the console refuses with the same words on the
+message line. After it the console reads the store again; an open detail shows the item or
+plan as it now is. The console offers no key for an item's `paths`, `depends_on` or
+`state`, and its item write refuses those three for a claimed item with `<id> is claimed by
+<actor>; its <keys> cannot change now`. The console reads the local checkout again every 5 s and
 runs `lk sync` in a process of its own every 30 s, so a slow remote never holds a key
 back; a failed sync shows its last line as the message. A redraw keeps the mark on the
 same item, plan or lane. `--tab` names the tab it opens on.

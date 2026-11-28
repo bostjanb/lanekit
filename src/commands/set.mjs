@@ -19,6 +19,11 @@ function listValue(key, value) {
   }
 }
 
+// One store change, for the command and the console alike.
+export function setKeys(state, id, change, label) {
+  return saveOne(state, updated(getRecord(state, id), change), `set(${id}): ${label}`, { id });
+}
+
 export function run(ctx) {
   const [id, ...pairs] = ctx.positionals;
   if (!id || pairs.length === 0) throw new UsageError("usage: lk set <id> <key>=<value>...");
@@ -31,9 +36,6 @@ export function run(ctx) {
     if (key === "id" || key === "kind") throw new UsageError(`${key} cannot be changed`);
     change[key] = value === "" ? undefined : LIST_KEYS.includes(key) ? listValue(key, value) : value;
   }
-  ctx.store.write((state) => {
-    const rec = getRecord(state, id);
-    return saveOne(state, updated(rec, change), `set(${id}): ${pairs.join(" ")}`);
-  });
+  ctx.store.write((state) => setKeys(state, id, change, pairs.join(" ")));
   return { text: `updated ${id}`, json: { id } };
 }

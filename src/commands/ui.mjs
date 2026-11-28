@@ -6,6 +6,7 @@ import { UsageError } from "../errors.mjs";
 import { gitTry } from "../git.mjs";
 import { claimedTasks, laneStates } from "../lanes.mjs";
 import { colourWanted, widthOf } from "../term.mjs";
+import { applyAction } from "../ui/actions.mjs";
 import { createConsole, TABS } from "../ui/console.mjs";
 import { createSession, entryOf, oldestFirst, toKey } from "../ui/inbox.mjs";
 import { answerItem, answerText } from "./answer.mjs";
@@ -74,6 +75,7 @@ export function consoleFor(ctx, { now = null, tab } = {}) {
       return { dash: dashboardModel(c, now ?? new Date()), entries: entries(state, owner), lanes };
     },
     answer: (id, key, note) => answerText(answerItem(ctx.store, id, key, note)),
+    act: (action) => applyAction(ctx.store, ctx.actor, action),
     detail(ref) {
       if (ref.kind === "plan") return { title: `Plan ${ref.id}`, text: planShow({ ...c, positionals: [ref.id] }).text };
       if (ref.kind === "lane") return laneDetail(c, lanes.find((l) => l.name === ref.id));

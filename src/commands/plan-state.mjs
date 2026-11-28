@@ -46,18 +46,19 @@ function editBody() {
   return text;
 }
 
+export function draftPlan(state, title, body) {
+  const built = buildEntries(state, [{ kind: "plan", state: "draft", title, body: body || undefined }]);
+  const [rec] = built.records;
+  return { writes: { [rec.file]: recordText(rec), "counters.json": countersText(built.counters) }, message: `plan(${rec.stem}): new draft`, result: { id: rec.stem } };
+}
+
 function newDraft(ctx) {
   const { positionals, values } = ctx;
   const title = positionals.slice(1).join(" ").trim();
   if (!values.draft || !title) throw new UsageError("usage: lk plan new --draft <title> [--body <text> | --edit]");
   if (values.body !== undefined && values.edit) throw new UsageError("--body and --edit exclude each other");
   const body = values.edit ? editBody() : values.body;
-  const entry = { kind: "plan", state: "draft", title, body: body || undefined };
-  const result = ctx.store.write((state) => {
-    const built = buildEntries(state, [entry]);
-    const [rec] = built.records;
-    return { writes: { [rec.file]: recordText(rec), "counters.json": countersText(built.counters) }, message: `plan(${rec.stem}): new draft`, result: { id: rec.stem } };
-  });
+  const result = ctx.store.write((state) => draftPlan(state, title, body));
   return { text: result.id, json: { id: result.id, state: "draft" } };
 }
 

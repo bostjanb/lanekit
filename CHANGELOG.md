@@ -8,6 +8,13 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- Console actions: on the Plans tab of `lk ui` and in the detail of a plan, `u` and `d` move
+  the plan a row up or down by its priority, `p` pauses, `c` resumes, `x` drops (it asks
+  first), `o` reopens, `w` sends it back to draft with a note, `a` adds or removes an `after`
+  entry and `n` (Plans tab) starts a draft plan; in the detail of an item `p` sets its
+  priority and `t` its tier. Each is one store commit through the function of `lk plan ...`
+  or `lk set`, with the same commit subject. The console never offers an item's paths,
+  dependencies or state, and refuses them for a claimed item.
 - A portfolio repository: one private git repository per owner or organisation with a
   `portfolio.json` that lists the projects (name, repository, store, priority, group) and the
   hosts (the projects each works, lanes per project, an own priority, paused or not).

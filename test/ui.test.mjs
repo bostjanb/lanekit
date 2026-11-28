@@ -6,7 +6,9 @@ import { PassThrough } from "node:stream";
 import { dashboardModel, renderDashboard } from "../src/commands/overview.mjs";
 import { consoleFor, drive, sessionFor } from "../src/commands/ui.mjs";
 import { loadProject } from "../src/config.mjs";
+import { Refused } from "../src/errors.mjs";
 import { createStore } from "../src/store.mjs";
+import { applyAction, planPriority } from "../src/ui/actions.mjs";
 import { clip } from "../src/ui/console.mjs";
 import { entryOf, initialView, oldestFirst, reduce, renderInbox, toKey } from "../src/ui/inbox.mjs";
 import { NOW, fixture } from "./fixtures.mjs";
@@ -230,7 +232,7 @@ test("enter shows the detail of the marked row: the item as lk show prints it, t
   assert.deepEqual(con.state().overlay.lines, shown);
   const small = { width: 80, height: 14 };
   assert.match(con.screen(small).split("\n")[2], new RegExp(`^${task} {2}1-8 of ${shown.length}$`));
-  assert.equal(footerOf(con.screen(small)), "[↑↓ j k] scroll  [space b] page  [g G] top, end  [q esc enter] back");
+  assert.equal(footerOf(con.screen(small)), "[p] priority  [t] tier  [↑↓ j k] scroll  [space b] page  [q esc enter] back");
   con.step(key("j"));
   con.step(key(" ", "space"));
   assert.equal(con.state().overlay.top, 9);
@@ -339,4 +341,175 @@ test("clip cuts a coloured line to a width and closes the colour", () => {
   assert.equal(clip("plain text", 6), "plain…");
   assert.equal(clip("\u001b[1mbold\u001b[0m and more", 8), "\u001b[1mbold\u001b[0m an…\u001b[0m");
   assert.equal(clip("ab\u001b[2mcdef\u001b[0m", 4), "ab\u001b[2mc…\u001b[0m");
+});
+
+const planText = (env, key) => fs.readFileSync(path.join(storeDir(env), "plans", `${key}.md`), "utf8");
+
+function steered() {
+  const env = setup();
+  lkOk(env, ["new", "plan", "--id", "alpha", "--title", "Alpha", "--phases", "build", "--priority", "10"]);
+  lkOk(env, ["new", "plan", "--id", "beta", "--title", "Beta", "--priority", "20"]);
+  lkOk(env, ["new", "plan", "--id", "gamma", "--title", "Gamma"]);
+  lkOk(env, ["new", "plan", "--id", "omega", "--title", "Omega"]);
+  env.task = lkOk(env, ["new", "task", "--title", "Write the parser", "--plan", "alpha", "--phase", "build"]);
+  return env;
+}
+
+function press(con, keys) {
+  for (const k of keys) {
+    if (k === "return") con.step(ENTER);
+    else if (k.length === 1) con.step(k === " " ? key(" ", "space") : key(k));
+    else for (const ch of k) con.step(ch === " " ? key(" ", "space") : key(ch));
+  }
+}
+
+function markOn(con, tab, id) {
+  while (con.state().tab !== tab) con.step(TAB);
+  con.step(key("g"));
+  for (let i = 0; i < 50 && con.state().marked?.id !== id; i++) con.step(key("j"));
+  assert.equal(con.state().marked?.id, id);
+}
+
+const ACTIONS = [
+  ["priority up", "beta", ["u"], ["set", "beta", "priority=9"], "beta priority 9"],
+  ["priority up past the plans without one", "omega", ["u"], ["set", "omega", "priority=21"], "omega priority 21"],
+  ["priority down", "alpha", ["d"], ["set", "alpha", "priority=21"], "alpha priority 21"],
+  ["priority down to none", "beta", ["d"], ["set", "beta", "priority="], "beta has no priority now"],
+  ["pause", "alpha", ["p"], ["plan", "pause", "alpha"], "alpha paused"],
+  ["resume", "alpha", ["c"], ["plan", "resume", "alpha"], "alpha active", ["plan", "pause", "alpha"]],
+  ["drop", "alpha", ["x", "y", "return"], ["plan", "drop", "alpha"], "alpha dropped"],
+  ["reopen", "alpha", ["o"], ["plan", "reopen", "alpha"], "alpha active", ["plan", "drop", "alpha"]],
+  ["rework with a note", "alpha", ["w", "not yet", "return"], ["plan", "rework", "alpha", "--note", "not yet"], "alpha draft"],
+  ["after add", "alpha", ["a", "add beta", "return"], ["plan", "after", "alpha", "add", "beta"], "alpha is after beta"],
+  ["after rm", "alpha", ["a", "rm beta", "return"], ["plan", "after", "alpha", "rm", "beta"], "alpha is after nothing", ["plan", "after", "alpha", "add", "beta"]],
+];
+
+for (const [name, plan, keys, cli, said, before] of ACTIONS) {
+  test(`the Plans tab: ${name} makes the same store change as lk ${cli.slice(0, cli[0] === "plan" ? 2 : 1).join(" ")}`, () => {
+    const viaCli = steered();
+    const viaUi = steered();
+    if (before) for (const env of [viaCli, viaUi]) lkOk(env, before);
+    lkOk(viaCli, cli);
+    const { con } = realConsole(viaUi);
+    markOn(con, "plans", plan);
+    press(con, keys);
+    assert.equal(con.state().message, said);
+    assert.equal(con.state().prompt, null);
+    assert.deepEqual(con.state().marked, { kind: "plan", id: plan });
+    lkOk(viaUi, ["sync"]);
+    assert.equal(planText(viaUi, plan), planText(viaCli, plan));
+    assert.equal(lastSubject(viaUi), lastSubject(viaCli));
+  });
+}
+
+test("the Plans tab: n makes a draft plan as lk plan new --draft does; a prompt takes every key, esc cancels, and no answer to drop keeps the plan", () => {
+  const viaCli = steered();
+  const viaUi = steered();
+  const id = lkOk(viaCli, ["plan", "new", "--draft", "Next", "idea"]);
+  const { con } = realConsole(viaUi);
+  markOn(con, "plans", "alpha");
+  const head = lastSubject(viaUi);
+  press(con, ["n", "q?", "\u007f"]);
+  con.step(key("", "backspace"));
+  assert.deepEqual([con.state().prompt.draft, con.state().tab], ["q", "plans"]);
+  assert.equal(con.screen(BIG).split("\n").at(-2), "new draft, its title: q_");
+  assert.equal(footerOf(con.screen(BIG)), "[enter] done  [esc] cancel");
+  con.step(key("", "escape"));
+  press(con, ["n", "return"]);
+  assert.equal(con.state().message, "no draft: a title is needed");
+  press(con, ["x", "n", "return"]);
+  assert.equal(con.state().message, "alpha not dropped");
+  press(con, ["a", "beta", "return"]);
+  assert.equal(con.state().message, "after: add <ref> or rm <ref>");
+  press(con, ["a", "add nothing", "return"]);
+  assert.match(con.state().message, /^after nothing: /);
+  press(con, ["p", "p"]);
+  assert.match(con.state().message, /^alpha is paused; lk plan pause needs /);
+  lkOk(viaUi, ["plan", "resume", "alpha"]);
+  const paused = lastSubject(viaUi);
+  assert.notEqual(paused, head);
+  markOn(con, "plans", "omega");
+  press(con, ["d"]);
+  assert.equal(con.state().message, "omega cannot move down: no plan with a priority is below it");
+  markOn(con, "plans", "alpha");
+  press(con, ["u"]);
+  assert.equal(con.state().message, "alpha is the first plan");
+  assert.equal(lastSubject(viaUi), paused);
+  press(con, ["n", "Next idea", "return"]);
+  assert.equal(con.state().message, `${id} is a new draft`);
+  lkOk(viaUi, ["sync"]);
+  assert.equal(planText(viaUi, id), planText(viaCli, id));
+  assert.equal(lastSubject(viaUi), lastSubject(viaCli));
+  assert.match(footerOf(con.screen({ width: 300, height: 30 })), /^\[u d\] priority {2}\[p\] pause {2}\[c\] resume {2}\[x\] drop {2}\[o\] reopen {2}\[w\] rework {2}\[a\] after {2}\[n\] draft {2}/);
+});
+
+test("the detail of a plan takes the plan keys and shows the plan again", () => {
+  const viaUi = steered();
+  const { con } = realConsole(viaUi);
+  markOn(con, "plans", "alpha");
+  con.step(ENTER);
+  assert.match(footerOf(con.screen({ width: 300, height: 30 })), /^\[u d\] priority .*\[a\] after {2}\[↑↓\] scroll {2}\[q\] back$/);
+  press(con, ["p"]);
+  assert.equal(con.state().message, "alpha paused");
+  assert.deepEqual(con.state().overlay.lines, lkOk(viaUi, ["plan", "show", "alpha"]).split("\n"));
+  assert.match(con.state().overlay.lines.join("\n"), /paused/);
+});
+
+for (const [name, keys, pair, said] of [
+  ["priority", ["p", "5", "return"], "priority=5", "priority 5"],
+  ["tier", ["t", "deep", "return"], "tier=deep", "tier deep"],
+]) {
+  test(`the detail of an item: ${name} makes the same store change as lk set`, () => {
+    const viaCli = steered();
+    const viaUi = steered();
+    lkOk(viaCli, ["set", viaCli.task, pair]);
+    const { con } = realConsole(viaUi);
+    markOn(con, "overview", viaUi.task);
+    press(con, keys.slice(0, 1));
+    assert.equal(con.state().prompt, null);
+    con.step(ENTER);
+    press(con, keys);
+    assert.equal(con.state().message, `${viaUi.task} ${said}`);
+    assert.deepEqual(con.state().overlay.lines, lkOk(viaUi, ["show", viaUi.task]).split("\n"));
+    assert.equal(itemText(viaUi, viaUi.task), itemText(viaCli, viaCli.task));
+    assert.equal(lastSubject(viaUi), lastSubject(viaCli));
+    press(con, [name[0], "return"]);
+    assert.equal(con.state().message, `${viaUi.task} has no ${name} now`);
+    assert.equal(lastSubject(viaUi), `set(${viaUi.task}): ${name}=`);
+  });
+}
+
+test("a wrong priority or tier is refused with the reason, and a claimed item keeps its paths, dependencies and state", () => {
+  const env = steered();
+  const { con, store } = realConsole(env);
+  markOn(con, "overview", env.task);
+  con.step(ENTER);
+  const head = lastSubject(env);
+  press(con, ["p", "soon", "return"]);
+  assert.equal(con.state().message, "priority soon: use a whole number");
+  press(con, ["t", "huge", "return"]);
+  assert.match(con.state().message, /tier huge is not one of /);
+  assert.equal(lastSubject(env), head);
+  applyAction(store, "tester", { type: "set", id: env.task, change: { paths: ["src/"] } });
+  lkOk(env, ["set", env.task, "state=claimed", "claimed_by=m:a", `claimed_at=${new Date().toISOString()}`]);
+  const claimed = lastSubject(env);
+  for (const change of [{ paths: ["lib/"] }, { depends_on: ["DEMO-0009"] }, { state: "open" }, { priority: "1", state: "open" }]) {
+    assert.throws(() => applyAction(store, "tester", { type: "set", id: env.task, change }), (e) => e instanceof Refused && new RegExp(`^${env.task} is claimed by m:a; its (paths|depends_on|state) cannot change now$`).test(e.message));
+  }
+  assert.equal(lastSubject(env), claimed);
+  con.refresh();
+  press(con, ["p", "3", "return"]);
+  assert.equal(con.state().message, `${env.task} priority 3`);
+});
+
+test("planPriority gives the priority that moves a plan one row", () => {
+  const plans = [{ key: "a", priority: 10 }, { key: "b", priority: 20 }, { key: "c", priority: null }, { key: "d", priority: null }];
+  assert.equal(planPriority(plans, "a", -1), undefined);
+  assert.equal(planPriority(plans, "b", -1), 9);
+  assert.equal(planPriority(plans, "a", 1), 21);
+  assert.equal(planPriority(plans, "b", 1), null);
+  assert.equal(planPriority(plans, "c", 1), undefined);
+  assert.equal(planPriority(plans, "d", -1), 21);
+  assert.equal(planPriority([{ key: "c", priority: null }, { key: "d", priority: null }], "d", -1), 50);
+  assert.equal(planPriority(plans, "zz", 1), undefined);
 });

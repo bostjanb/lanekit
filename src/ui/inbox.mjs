@@ -27,7 +27,7 @@ export function toKey(ch, key = {}) {
   return { name: key.name ?? ch ?? "", ch: ch ?? "", ctrl: Boolean(key.ctrl), shift: Boolean(key.shift) };
 }
 
-const PRINTABLE = /^[^\u0000-\u001f\u007f]$/u;
+export const PRINTABLE = /^[^\u0000-\u001f\u007f]$/u;
 
 // Pure: one key in, the next view and at most one action out. Only an option answer and its
 // note can change the store; everything else moves the cursor or edits the note draft.

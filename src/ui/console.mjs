@@ -2,7 +2,8 @@ import { renderDashboard } from "../commands/overview.mjs";
 import { hostsLines } from "../hosts.mjs";
 import { bar, fmt, isLive } from "../progress.mjs";
 import { ago, fit, pad, paintBar, styler } from "../term.mjs";
-import { initialView, reduce, renderInbox } from "./inbox.mjs";
+import { planPriority } from "./actions.mjs";
+import { PRINTABLE, initialView, reduce, renderInbox } from "./inbox.mjs";
 
 export const TABS = ["overview", "plans", "inbox", "lanes"];
 const TITLE = { overview: "Overview", plans: "Plans", inbox: "Inbox", lanes: "Lanes" };
@@ -11,13 +12,19 @@ const BAR = 10;
 
 const MOVE = "[↑↓ j k] move  [enter] detail";
 const SHELL = "[←→ tab] switch tab  [r] sync  [?] keys  [q] quit";
+const PLAN_KEYS = "[u d] priority  [p] pause  [c] resume  [x] drop  [o] reopen  [w] rework  [a] after";
+const BACK = "[↑↓ j k] scroll  [space b] page  [g G] top, end  [q esc enter] back";
 const FOOTER = {
   overview: `${MOVE}  ${SHELL}`,
   plans: `${MOVE}  ${SHELL}`,
+  plansActs: `${PLAN_KEYS}  [n] draft  ${MOVE}  ${SHELL}`,
   inbox: `[1-9] answer  [n] note  ${MOVE}  ${SHELL}`,
   lanes: `${MOVE}  ${SHELL}`,
   note: "[enter] keep the note  [esc] cancel",
-  detail: "[↑↓ j k] scroll  [space b] page  [g G] top, end  [q esc enter] back",
+  prompt: "[enter] done  [esc] cancel",
+  detail: BACK,
+  plan: `${PLAN_KEYS}  [↑↓] scroll  [q] back`,
+  item: `[p] priority  [t] tier  [↑↓ j k] scroll  [space b] page  [q esc enter] back`,
   help: "[q esc ?] back",
 };
 
@@ -35,6 +42,17 @@ const HELP = [
   "Inbox",
   "  1-9              answer the marked question with that option",
   "  n                write a note that goes with the answer; enter keeps it, esc cancels",
+  "",
+  "Plans, and the detail of a plan",
+  "  u, d             priority: move the plan a row up, down",
+  "  p, c             pause, resume (continue)",
+  "  x, o             drop (asks first), reopen",
+  "  w                rework: back to draft, with a note",
+  "  a                after: add <ref> or rm <ref>, a plan, <plan>:<phase> or an id",
+  "  n                a new draft plan from a title (Plans only)",
+  "",
+  "The detail of an item",
+  "  p, t             set its priority, its tier; an empty value removes it",
   "",
   "In a detail",
   "  ↑ k, ↓ j         scroll a line",
@@ -147,11 +165,12 @@ function windowOf(lines, focus, height, first, last) {
 // model, the inbox entries and the lanes of this machine. answer() writes one answer and
 // returns the line to show; detail(ref) returns { title, text } for a marked row. The TTY
 // driver feeds keys, draws screens, calls refresh() and says with onSync() how to sync.
-export function createConsole({ owner, load, answer, detail, tab = "overview" }) {
+// act(action) makes one store change (see actions.mjs) and returns the line to show.
+export function createConsole({ owner, load, answer, detail, act, tab = "overview" }) {
   let data = load();
   let sync = () => {};
   let size = { width: 100, height: 30, colour: false };
-  const st = { tab: Math.max(0, TABS.indexOf(tab)), cursor: { overview: 0, plans: 0, lanes: 0 }, inbox: initialView(data.entries, owner), overlay: null, message: "" };
+  const st = { tab: Math.max(0, TABS.indexOf(tab)), cursor: { overview: 0, plans: 0, lanes: 0 }, inbox: initialView(data.entries, owner), overlay: null, prompt: null, message: "" };
   const name = () => TABS[st.tab];
   const inner = () => ({ width: Math.max(20, size.width - GUTTER), colour: size.colour });
   const marks = (tab) => tabRows(tab, data, inner()).map((r) => r.ref).filter(Boolean);
@@ -211,16 +230,91 @@ export function createConsole({ owner, load, answer, detail, tab = "overview" })
     if (!ref) return;
     try {
       const d = detail(ref);
-      st.overlay = { kind: "detail", title: d.title, lines: d.text.split("\n"), top: 0 };
+      st.overlay = { kind: "detail", ref, title: d.title, lines: d.text.split("\n"), top: 0 };
     } catch (e) {
       st.message = e.message;
     }
   }
 
+  function perform(action) {
+    let said;
+    try {
+      said = act(action);
+    } catch (e) {
+      said = e.message;
+    }
+    refresh();
+    st.message = said;
+    if (st.overlay?.kind !== "detail") return;
+    try {
+      st.overlay.lines = detail(st.overlay.ref).text.split("\n");
+    } catch {
+      st.overlay = null;
+    }
+  }
+
+  const ask = (label, done) => (st.prompt = { label, draft: "", done });
+
+  function promptKey(key) {
+    const p = st.prompt;
+    if (key.name === "escape") st.prompt = null;
+    else if (key.name === "backspace") p.draft = [...p.draft].slice(0, -1).join("");
+    else if (key.name === "return" || key.name === "enter") {
+      st.prompt = null;
+      const action = p.done(p.draft.trim());
+      if (typeof action === "string") st.message = action;
+      else if (action) perform(action);
+    } else if (!key.ctrl && PRINTABLE.test(key.ch)) p.draft += key.ch;
+  }
+
+  function planKey(ch, id) {
+    const move = { p: "pause", c: "resume", o: "reopen" }[ch];
+    if (move) perform({ type: "move", id, verb: move });
+    else if (ch === "u" || ch === "d") {
+      const value = planPriority(data.dash.plans, id, ch === "u" ? -1 : 1);
+      if (value === undefined) st.message = ch === "u" ? `${id} is the first plan` : `${id} cannot move down: no plan with a priority is below it`;
+      else perform({ type: "priority", id, value });
+    } else if (ch === "x") ask(`drop ${id}? y to drop`, (text) => (text === "y" ? { type: "move", id, verb: "drop" } : `${id} not dropped`));
+    else if (ch === "w") ask(`rework ${id}, a note`, (note) => ({ type: "move", id, verb: "rework", note }));
+    else if (ch === "a") {
+      ask(`${id} after: add <ref> or rm <ref>`, (text) => {
+        const [verb, ref, ...extra] = text.split(/\s+/);
+        return ["add", "rm"].includes(verb) && ref && !extra.length ? { type: "after", id, verb, ref } : "after: add <ref> or rm <ref>";
+      });
+    } else return false;
+    return true;
+  }
+
+  function itemKey(ch, id) {
+    if (ch === "p") ask(`${id} priority`, (value) => ({ type: "priority", id, value: value === "" ? null : value }));
+    else if (ch === "t") ask(`${id} tier`, (value) => ({ type: "tier", id, value }));
+    else return false;
+    return true;
+  }
+
+  // The keys that change the store: a plan on the Plans tab or in its detail, an item in its detail.
+  function actionKey(key) {
+    if (!act || key.ctrl) return false;
+    const ref = st.overlay ? (st.overlay.kind === "detail" ? st.overlay.ref : null) : name() === "plans" ? marked() : null;
+    if (!st.overlay && name() === "plans" && key.ch === "n") {
+      ask("new draft, its title", (title) => (title ? { type: "draft", title } : "no draft: a title is needed"));
+      return true;
+    }
+    if (ref?.kind === "plan") return planKey(key.ch, ref.id);
+    if (ref?.kind === "item" && st.overlay) return itemKey(key.ch, ref.id);
+    return false;
+  }
+
   function step(key) {
     if (key.ctrl && key.name === "c") return false;
     const enter = key.name === "return" || key.name === "enter";
+    if (st.prompt) {
+      promptKey(key);
+      return true;
+    }
     if (st.overlay) {
+      st.message = "";
+      if (actionKey(key)) return true;
       const back = key.name === "q" || key.name === "escape" || (st.overlay.kind === "detail" ? enter : key.ch === "?");
       if (back) st.overlay = null;
       else scroll(key);
@@ -232,6 +326,7 @@ export function createConsole({ owner, load, answer, detail, tab = "overview" })
     }
     st.message = "";
     if (key.name === "q") return false;
+    if (actionKey(key)) return true;
     if (key.ch === "?") st.overlay = { kind: "help", title: "Keys", lines: HELP, top: 0 };
     else if (key.name === "tab" ? !key.shift : key.name === "right" || key.name === "l") st.tab = (st.tab + 1) % TABS.length;
     else if (key.name === "tab" || key.name === "left" || key.name === "h") st.tab = (st.tab + TABS.length - 1) % TABS.length;
@@ -286,18 +381,19 @@ export function createConsole({ owner, load, answer, detail, tab = "overview" })
       o.top = clamp(o.top, Math.max(0, all.length - room()));
       const more = all.length > room() ? `  ${o.top + 1}-${Math.min(all.length, o.top + room())} of ${all.length}` : "";
       lines = [s.bold(fit(`${o.title}${more}`, size.width)), "", ...all.slice(o.top, o.top + room())];
-      keys = FOOTER[o.kind];
+      keys = (act && o.kind === "detail" && FOOTER[o.ref.kind]) || FOOTER[o.kind];
     } else {
       const b = body();
       lines = windowOf(b.lines, b.focus, height, b.first, b.last);
-      keys = name() === "inbox" && st.inbox.mode === "note" ? FOOTER.note : FOOTER[name()];
+      keys = name() === "inbox" && st.inbox.mode === "note" ? FOOTER.note : (act && FOOTER[`${name()}Acts`]) || FOOTER[name()];
     }
+    if (st.prompt) keys = FOOTER.prompt;
     while (lines.length < height) lines.push("");
-    return [tabs, "", ...lines.slice(0, height), st.message, s.dim(keys)].map((l) => clip(l, size.width)).join("\n");
+    return [tabs, "", ...lines.slice(0, height), st.prompt ? `${st.prompt.label}: ${st.prompt.draft}_` : st.message, s.dim(keys)].map((l) => clip(l, size.width)).join("\n");
   }
 
   return {
-    state: () => ({ tab: name(), cursor: { ...st.cursor }, marked: marked(), inbox: st.inbox, overlay: st.overlay, message: st.message }),
+    state: () => ({ tab: name(), cursor: { ...st.cursor }, marked: marked(), inbox: st.inbox, overlay: st.overlay, prompt: st.prompt, message: st.message }),
     screen,
     step,
     refresh,
