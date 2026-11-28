@@ -57,24 +57,20 @@ mkdir -p ~/.config/lanekit
 echo '{ "machine": "laptop", "user": "sam" }' > ~/.config/lanekit/machine.json
 ```
 
-Set the project up. `lk init` writes `lanekit.json`, creates the store (a bare repository, because the path is not a URL) and registers the project in the machine file:
+Set the project up. `lk init` reads the checkout and the machine, and asks for each value with what it found as the default: the workspace folder, the project name, the store, the id prefix, the base branch, the gate (the `test` script), the precheck (the `lint` script), the lane setup (`<package manager> install`) and how many tasks this machine works at once (from its cores and memory). `--yes` takes every default, and a flag answers its question:
 
 ```
-$ lk init --project demo --prefix DEMO --store ~/dev/demo-planning.git --integration main --priority 10
-initialised demo: wrote ~/dev/demo/lanekit.json, store at ~/dev/demo-planning.git, registered in machine.json
+$ lk init --yes
+initialised demo: workspace ~/dev/demo-workspace, store at ~/dev/demo-origin.git (lanekit/store), machine laptop
+lane a at ~/dev/demo-workspace/lanes/a: cd there, then lk new task --title "<what>" and lk start
 ```
 
-Commit `lanekit.json` so that every clone has it:
+It made the workspace `~/dev/demo-workspace` with a clone of the project in `code/` and the first lane in `lanes/a`, the store on the branch `lanekit/store` of the project's remote (a branch with a history of its own; `--store <remote or path>` puts the store in a repository of its own, created as a bare repository when the path is missing), the project settings and this machine's profile in the store, and it registered the project and the lane in the machine file. Nothing is written to the project's branches. On another machine, `lk init --machine` in a checkout of the project (or `lk init --machine --repo <remote>` in an empty folder) joins the store that exists and adds that machine's profile.
+
+Work in the lane:
 
 ```
-git add lanekit.json && git commit -m "add lanekit.json" && git push origin main
-```
-
-Register this checkout as a lane called `a`:
-
-```
-$ lk lane add a
-added lane a at ~/dev/demo
+cd ~/dev/demo-workspace/lanes/a
 ```
 
 Make a plan with two phases, two tasks and a question that blocks the second task:
@@ -383,7 +379,7 @@ This table is generated from the `meta` block of each command.
 
 | Command | What it does |
 | --- | --- |
-| `lk init --project <name> --prefix <PFX> --store <git remote or local path> [--integration <branch>] [--priority <n>] [--group <label>]` | Write lanekit.json in this repo, initialise its store and register it in machine.json |
+| `lk init [--yes] [--machine] [--repo <remote>] [--workspace <dir>] [--project <name>] [--prefix <PFX>] [--store branch\|<remote or path>] [--base <branch>] [--priority <n>] [--group <label>]` | Set a project up: detect its settings and ask for each, make the workspace, the store and its settings, register this machine and create the first lane; --machine joins a store that exists |
 | `lk lane add <name> [--path <dir>] [--kind dev\|server]` | Register an existing checkout as a lane |
 | `lk lane create <name> [--kind dev\|server] [--path <dir>]` | Clone the project, run lane setup, register the lane |
 | `lk lane list` | List the lanes of this project |
@@ -764,7 +760,7 @@ The current lane is the registered lane of the project whose path equals or cont
 
 ## Lane setup and daily flow
 
-Add `integrationBranch`, `lane` and `gate` to `lanekit.json` and commit it. Create a lane with `lk lane create a`: it clones `origin` to `<project dir>-lane-a` (or where `lane.pathTemplate` says), copies the `lane.copy` files, runs `lane.setup` and registers the lane. To use a checkout you already have, run `lk lane add a --path <dir>`. `lk lane list` shows the lanes. `lk lane remove a` unregisters one, from any lane of the project, and leaves the directory.
+Add `integrationBranch`, `lane` and `gate` to `lanekit.json` and commit it. Create a lane with `lk lane create a`: it clones `origin` to `<project dir>-lane-a` (or where `lane.pathTemplate` says; in a workspace without that setting, to `<workspace>/lanes/a`), copies the `lane.copy` files, runs `lane.setup` and registers the lane. To use a checkout you already have, run `lk lane add a --path <dir>`. `lk lane list` shows the lanes. `lk lane remove a` unregisters one, from any lane of the project, and leaves the directory.
 
 Run these inside a lane:
 

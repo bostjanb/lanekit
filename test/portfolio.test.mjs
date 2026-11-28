@@ -92,36 +92,6 @@ test("machine.json project entries are validated", () => {
   assert.equal(lk(env, ["portfolio"]).status, 0);
 });
 
-test("lk init writes lanekit.json, initialises a local bare store and registers the project", () => {
-  const env = setup({ init: false });
-  const repo = path.join(env.root, "fresh");
-  fs.mkdirSync(repo);
-  const store = path.join(env.root, "private-store.git");
-  machineWith(env, {});
-  const out = JSON.parse(lkOkIn(env, repo, ["init", "--project", "fresh", "--prefix", "FRS", "--store", store, "--integration", "main", "--priority", "3", "--group", "acme", "--json"]));
-  assert.equal(out.store, store);
-  const config = JSON.parse(fs.readFileSync(path.join(repo, "lanekit.json"), "utf8"));
-  assert.deepEqual(config, { project: "fresh", idPrefix: "FRS", store: { remote: store, branch: "main" }, integrationBranch: "main" });
-  assert.equal(git(store, "show", "main:counters.json").trim(), '{\n  "FRS": 0\n}');
-  assert.deepEqual(JSON.parse(fs.readFileSync(env.machine, "utf8")).projects, [{ name: "fresh", path: fs.realpathSync(repo), priority: 3, group: "acme" }]);
-  assert.equal(lkOkIn(env, repo, ["new", "task", "--title", "first"]), "FRS-0001");
-  const again = lkIn(env, repo, ["init", "--project", "fresh", "--prefix", "FRS", "--store", store]);
-  assert.equal(again.status, 2);
-  assert.match(again.stderr, /already exists/);
-  assert.equal(lkIn(env, repo, ["init", "--project", "x"]).status, 1);
-});
-
-test("init failure leaves no lanekit.json behind", () => {
-  const env = setup({ init: false });
-  const repo = path.join(env.root, "fresh");
-  fs.mkdirSync(repo);
-  machineWith(env, {});
-  const r = lkIn(env, repo, ["init", "--project", "fresh", "--prefix", "lower", "--store", path.join(env.root, "s.git")]);
-  assert.equal(r.status, 1);
-  assert.ok(!fs.existsSync(path.join(repo, "lanekit.json")));
-  assert.deepEqual(JSON.parse(fs.readFileSync(env.machine, "utf8")), { machine: "m", actor: "tester", user: "user" });
-});
-
 function runnerWorld({ otherClaimed = false, otherLane = true, otherTask = true } = {}) {
   const env = setup();
   const task = lkOk(env, ["new", "task", "--title", "demo work"]);

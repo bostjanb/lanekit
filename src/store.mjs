@@ -33,9 +33,13 @@ export function createStore(project, home) {
   function ensure() {
     if (fs.existsSync(path.join(dir, ".git"))) return;
     fs.mkdirSync(path.dirname(dir), { recursive: true });
-    git(["clone", "--quiet", remote, dir]);
-    if (hasHead()) run(["checkout", "--quiet", branch]);
-    else run(["symbolic-ref", "HEAD", `refs/heads/${branch}`]);
+    // Only the store's branch: the remote may be the project's own repository.
+    if (gitTry(["clone", "--quiet", "--single-branch", "--branch", branch, remote, dir]).code === 0) return;
+    fs.rmSync(dir, { recursive: true, force: true });
+    git(["init", "--quiet", dir]);
+    run(["remote", "add", "origin", remote]);
+    run(["config", "remote.origin.fetch", `+refs/heads/${branch}:${remoteRef}`]);
+    run(["symbolic-ref", "HEAD", `refs/heads/${branch}`]);
   }
 
   function requireCheckout() {

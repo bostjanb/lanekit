@@ -8,6 +8,12 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- `lk init` sets a project up in one step: it detects the remote, the default branch, the
+  package manager, the test and lint scripts, the cores and the memory, asks for each value
+  with the detected one as the default (`--yes` takes them all), and makes the workspace,
+  the store with its settings and the machine's profile, and the first lane.
+  `lk init --machine` adds a machine to a store that exists. The store may be a branch of
+  the project's remote, `lanekit/store`, which is the default.
 - Machine profiles in the store, `config/machines/<machine>.json`: the tiers and roles a
   machine takes with `lk next --take` and the runner, `lanes`, `heavy` and `heavySlots`
   (several heavy commands at once), `minFreeMemMb`, `env`, and `set`, which names a lighter
@@ -34,6 +40,9 @@ and command behaviour may change between minor versions.
 
 ### Changed
 
+- `lk init` no longer writes `lanekit.json` and no longer takes `--integration`: the
+  settings go to the store and the base branch is `--base`. See SPEC 10.3.
+- lk clones and fetches only the store's branch of the store remote.
 - `lk status` is the dashboard of bare `lk`. The tree of every plan, phase and open item
   that it printed is now `lk plans [--plan <key>]`. See SPEC 9.4.
 - The dashboard and the status page: a header with the machine, the time and the age of

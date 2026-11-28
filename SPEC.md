@@ -529,7 +529,7 @@ recommended }`.
 | Command | Does |
 | --- | --- |
 | `lk lane add <name> [--path <dir>] [--kind dev\|server]` | Registers an existing checkout (default: the project directory) as a lane. Refuses a duplicate name or path |
-| `lk lane create <name> [--kind ...] [--path <dir>]` | Clones the project's `origin` URL to the path of `lane.pathTemplate` (or `--path`), copies each `lane.copy` file from the project directory if it exists there, runs `lane.setup` in the clone, registers the lane. A failed setup leaves the clone unregistered and says so. Refuses a path inside or around the directory of any registered lane, and clones nothing then |
+| `lk lane create <name> [--kind ...] [--path <dir>]` | Clones the project's `origin` URL to the path of `lane.pathTemplate` (or `--path`; `<workspace>/lanes/<name>` when a workspace file found the project and the setting is absent), copies each `lane.copy` file from the project directory if it exists there, runs `lane.setup` in the clone, registers the lane. A failed setup leaves the clone unregistered and says so. Refuses a path inside or around the directory of any registered lane, and clones nothing then |
 | `lk lane list` | Lanes of this project: name, kind, path, branch, claimed item |
 | `lk lane free` | Prints the path of the first free lane (6.4). Exit 2 `no free lane: <lane>: <why>; ...` when there is none, exit 1 when no dev lane is registered. JSON `{ name, kind, path }` |
 | `lk lane remove <name>` | Unregisters, from any lane of the project or the project directory, the lane removed included. Refuses while the lane has a claimed task. Deletes the lane's activity record (8.10); never deletes the directory |
@@ -1191,11 +1191,46 @@ otherwise). A store that cannot be read is listed with the reason. It never writ
 
 ### 10.3 `lk init`
 
-`lk init --project <name> --prefix <PFX> --store <remote or path> [--integration <branch>]
-[--priority <n>] [--group <label>]` refuses if `lanekit.json` exists. A store path that is
-not a URL is created as a bare repository when missing. It writes `lanekit.json`, runs the
-`store init` logic (a failure removes the file again) and registers the project in the
-machine file.
+`lk init [--yes] [--machine] [--repo <remote>] [--workspace <dir>] [--project <name>]
+[--prefix <PFX>] [--store branch|<remote or path>] [--base <branch>] [--priority <n>]
+[--group <label>]` sets a project up on this machine. It runs in a checkout of the project
+and takes the URL of `origin` (exit 2 without that remote), or with `--repo` in the folder
+that becomes the workspace (exit 1 with neither).
+
+It asks for each value below with the detected one as the default. A flag answers its
+question, `--yes` takes every default, and when stdin is not a terminal the answers are its
+lines in order, a missing or empty line taking the default.
+
+| Value | Default |
+| --- | --- |
+| workspace folder | `<checkout>-workspace`; the folder above a checkout named `code`; the current folder with `--repo` |
+| project name | the name of the checkout, or of the remote |
+| store | `branch`: the branch `lanekit/store` of the project's remote. Else a remote or a path, created as a bare repository when missing, with the branch `main` |
+| machine name | asked only when the machine file names none; the short host name |
+| id prefix | from the project name: the first four characters, or the initials of its words |
+| base branch | the default branch of the remote |
+| gate | `<pm> test` when `package.json` has a `test` script that is not the npm placeholder; `none` |
+| precheck | `<pm> run lint` when there is a `lint` script; `none` |
+| lane setup | `<pm> install` when there is a `package.json`; `none` |
+| tasks at once | one per 4 cores and per 8 GB of memory, from 1 to 8 |
+
+`<pm>` is `pnpm`, `yarn` or `bun` when its lockfile exists, else `npm`.
+
+It then clones the remote to `<workspace>/code` unless that checkout exists, writes
+`.lanekit/workspace.json`, runs the `store init` logic, writes `config/project.json` and
+`config/machines/<machine>.json` (key `lanes`) in one store commit, sets `machine` in the
+machine file when it names none, registers the project with the path `<workspace>/code`,
+and creates the lane `a` at `<workspace>/lanes/a` unless the project has a lane `a`. It
+refuses (exit 2) when the workspace file exists, when the project name is registered, and
+when the store already exists; a failure before the store commit removes the workspace
+file again.
+
+`--machine` joins a store that exists: it refuses (exit 2) a store without
+`config/project.json`, asks nothing about the project settings, writes the machine's
+profile only when the store holds none for it, and does the rest as above.
+
+A store on a branch shares the remote with the project: lk clones and fetches only the
+store's branch, and a store branch that does not exist yet starts with a history of its own.
 
 ### 10.4 Runner priority
 

@@ -21,6 +21,7 @@ export function projectDir(ctx) {
 }
 
 export function lanePath(ctx, name) {
+  if (ctx.project.workspace && ctx.project.source !== "file" && ctx.project.raw?.lane?.pathTemplate === undefined) return path.join(ctx.project.workspace, "lanes", name);
   const base = projectDir(ctx);
   const vars = { parent: path.dirname(base), dir: path.basename(base), project: ctx.project.project, lane: name };
   return path.resolve(base, expandHome(ctx.project.lane.pathTemplate.replace(/\{(parent|project|dir|lane)\}/g, (_, k) => vars[k])));
