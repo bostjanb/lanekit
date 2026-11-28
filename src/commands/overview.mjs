@@ -136,10 +136,13 @@ function waitingLine(p) {
   return `waiting on ${p.waiting.map((w) => `${w.who} (${w.count})`).join(", ")}`;
 }
 
-function columns(out, rows, width, s) {
+function columns(out, rows, width, s, mark) {
   const right = Math.max(0, ...rows.map(([, r]) => [...r].length)) + 2;
   const left = Math.max(8, width - right);
-  for (const [title, r] of rows) out.push(`${pad(fit(title, left), left)}${s.dim(`  ${r}`)}`);
+  for (const [title, r, id] of rows) {
+    mark("item", id);
+    out.push(`${pad(fit(title, left), left)}${s.dim(`  ${r}`)}`);
+  }
 }
 
 const stamp = (now) => `${now.toISOString().slice(0, 16).replace("T", " ")} UTC`;
@@ -167,9 +170,11 @@ export function foldedPlans(m) {
   return counts.length ? `plans not listed: ${counts.map(([n, what]) => `${n} ${what}`).join(", ")} (lk plans)` : null;
 }
 
-export function renderDashboard(m, { width = 100, color = false } = {}) {
+// `refs`, when given, is a Map that receives what each row is about: line index -> { kind, id }.
+export function renderDashboard(m, { width = 100, color = false, refs = null } = {}) {
   const s = styler(color);
   const out = [];
+  const mark = (kind, id) => refs?.set(out.length, { kind, id });
   const heading = (t) => out.push("", s.bold(t));
   const dimLine = (t) => out.push(s.dim(fit(t, width)));
   out.push(s.bold(fit(headLine(m), width)));
@@ -186,6 +191,7 @@ export function renderDashboard(m, { width = 100, color = false } = {}) {
     const left = `${pad(h.actor, actorW)}  ${h.id}  `;
     const right = `${h.stackedOn.length ? `  stacked on ${h.stackedOn.join(", ")}` : ""}  ${age}${h.stale ? "  stale?" : ""}`;
     const title = fit(h.title, Math.max(8, width - [...left].length - [...right].length));
+    mark("item", h.id);
     out.push(`${left}${title}${right}`.replace("stale?", s.red("stale?")));
     if (h.lastLog) out.push(s.dim(fit(`${" ".repeat(actorW + 2)}${h.lastLog}`, width)));
   }
@@ -214,10 +220,11 @@ export function renderDashboard(m, { width = 100, color = false } = {}) {
       p.title && p.title !== p.key ? p.title : "",
     ];
     const line = paintBar(fit(parts.filter((x) => x !== "").join("  "), width), s);
+    mark("plan", p.key);
     out.push(isStuck(p) ? s.dim(line) : line);
   }
   if (rows.length > shown.length) dimLine(`and ${plural(rows.length - shown.length, "more plan")}: lk plans`);
-  for (const p of drafts) dimLine(`draft  ${p.key}${p.title && p.title !== p.key ? `  ${p.title}` : ""}  needs planning`);
+  for (const p of drafts) mark("plan", p.key), dimLine(`draft  ${p.key}${p.title && p.title !== p.key ? `  ${p.title}` : ""}  needs planning`);
   if (live.length) {
     const o = m.overall;
     out.push(paintBar(fit(`${pad("overall", keyW)}  ${bar(o.done.weight, o.inFlight.weight, o.total.weight, barW)}  ${String(o.percent).padStart(3)}%  ${landedLine(m)}`, width), s));
@@ -229,7 +236,7 @@ export function renderDashboard(m, { width = 100, color = false } = {}) {
 
   heading(`Needs you${m.inbox.total ? ` (${m.inbox.total})` : ""}`);
   if (!m.needsYou.length) dimLine("nothing is waiting for you");
-  columns(out, m.needsYou.map((q) => [q.title, `${q.id}${q.dependents ? `  blocks ${q.dependents}` : ""}`]), width, s);
+  columns(out, m.needsYou.map((q) => [q.title, `${q.id}${q.dependents ? `  blocks ${q.dependents}` : ""}`, q.id]), width, s, mark);
 
   const others = m.waitingOnOthers ?? [];
   if (others.length) dimLine(`waiting on others: ${others.map((o) => `${o.who} ${o.count} (blocks ${o.blocks})`).join(", ")}`);
@@ -252,7 +259,7 @@ export function renderDashboard(m, { width = 100, color = false } = {}) {
   heading("Next up");
   if (!m.nextUp.length) dimLine("no eligible tasks");
   const hosts = hostsLines(m.lanesAndHosts, { ago });
-  columns(out, m.nextUp.map((t) => [t.title, [t.id, t.tier, t.noModel ? `not startable by the runner: ${t.noModel}` : null].filter(Boolean).join("  ")]), width, s);
+  columns(out, m.nextUp.map((t) => [t.title, [t.id, t.tier, t.noModel ? `not startable by the runner: ${t.noModel}` : null].filter(Boolean).join("  "), t.id]), width, s, mark);
   if (hosts.length) {
     heading("Lanes and hosts");
     const w = Math.min(20, Math.max(...hosts.flatMap((h) => [[...h.machine].length, ...h.actors.map((a) => [...a.actor].length + 2)])));

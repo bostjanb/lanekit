@@ -490,7 +490,7 @@ is always released on exit, including on failure.
 | `lk block <id> --question <text> [--who <name>] [--option <key>=<text>]... [--default <key>]` | `claimed` to `needs-input`, sets `waits_on` (default `user`), appends the question to the body, sets `options` and `recommended` (2.6) |
 | `lk ask --title ... --who <name> [--blocks a,b] [--body ...] [--option <key>=<text>]... [--default <key>]` | Creates a question with `waits_on`, `options` and `recommended`, and adds it to `depends_on` of each `--blocks` item, in one commit |
 | `lk answer <id> <key or text> [--note <text>]` | Question to `answered` with the answer appended and `waits_on` cleared; or a `needs-input` task to `open` with the answer appended and `waits_on` cleared. A bare option key selects that option (2.6). `--note` adds `Note: <text>` under the answer in the same `## Answer` section. JSON: `{ id, state, option, answer }` |
-| `lk ui [--who <name>]` | The inbox in the terminal: the open questions and `needs-input` tasks whose `waits_on` is `--who` (default the machine's `user`), oldest `created` first, each with its summary and options, the `recommended` option first and marked. A number key answers the marked item with that option, `n` adds a note to the answer, arrows or `j`/`k` move, `q` quits. The answer is the same write as `lk answer <id> <key> [--note]`; nothing else can be changed. An item without options is shown but answered with `lk answer`. Without a terminal on stdin and stdout, or with `--json`, it prints the inbox (JSON: the entries) and exits 0 |
+| `lk ui [--tab overview\|plans\|inbox\|lanes] [--who <name>]` | The console; see 9.8. Without a terminal on stdin and stdout, or with `--json`, it prints one tab and exits 0: the inbox (JSON: the entries) unless `--tab` names another |
 | `lk set <id> <key>=<value>...` | Edits frontmatter keys, validated like `check`. An empty value removes the key. List keys take `a,b` or `[a, b]`. `id` and `kind` cannot be changed |
 | `lk check` | See 2.5 |
 | `lk plan check\|apply\|show\|export` | See 11 |
@@ -1187,6 +1187,37 @@ stored page apart from the `Generated` line; otherwise nothing is written. The r
 it at the end of every tick that could sync (8.3), with `STATUS.md`; a failed write is
 logged. Runners on several machines write the same page; it differs between them only when
 their machine files name different `user`s.
+
+### 9.8 Console
+
+`lk ui` in a terminal is a console with four tabs. It draws on the alternate screen and
+uses no library.
+
+| Tab | Rows | A row that can be marked |
+| --- | --- | --- |
+| Overview | the dashboard of 9.4, the same lines, 2 columns narrower for the mark | a claimed task, a plan, an item that needs you, a task of "Next up" |
+| Plans | every plan in the dashboard's order: key, state, bar, percent, landed and total weight, tasks in flight, title; done and dropped plans dimmed | each plan |
+| Inbox | the open questions and `needs-input` tasks whose `waits_on` is `--who` (default the machine's `user`), oldest `created` first, each with its summary and options, the `recommended` option first and marked | each item |
+| Lanes | the lanes of the project on this machine: name, kind, `holds <id>`, `free` or why not (6.1; `idle` for a lane that is not a dev lane), path, title of the held task; then the hosts of 9.6 | each lane |
+
+The first line names the tabs, the current one in brackets, and the number of inbox items.
+The last line lists the keys of the current tab; the line above it holds one message.
+
+| Key | Does |
+| --- | --- |
+| `→` `l` `tab`, `←` `h` `shift+tab` | the next tab, the tab before; they wrap |
+| `↑` `k`, `↓` `j`, `g`, `G` | move the mark; the first row, the last row |
+| `enter` | the detail of the marked row: an item as `lk show` prints it, a plan as `lk plan show` prints it, a lane with its path, kind, branch, state and the task it holds. `↑↓` `j` `k` scroll a line, `space` and `b` a page, `g` and `G` go to the top and the end, `q`, `esc` or `enter` close it. Long lines wrap |
+| `1`-`9` (Inbox) | answers the marked item with that option: the same write as `lk answer <id> <key> [--note]`. An item without options is answered with `lk answer` |
+| `n` (Inbox) | a note for the answer; every key goes to the note until `enter` keeps it or `esc` cancels |
+| `r` | sync now |
+| `?` | every key |
+| `q`, `ctrl+c` | quit; `q` closes a detail or the key list first |
+
+Only an answer changes the store. The console reads the local checkout again every 5 s and
+runs `lk sync` in a process of its own every 30 s, so a slow remote never holds a key
+back; a failed sync shows its last line as the message. A redraw keeps the mark on the
+same item, plan or lane. `--tab` names the tab it opens on.
 
 ## 10. Portfolio and priority
 

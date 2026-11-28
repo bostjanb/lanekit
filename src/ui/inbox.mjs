@@ -24,7 +24,7 @@ export function initialView(entries, owner) {
 }
 
 export function toKey(ch, key = {}) {
-  return { name: key.name ?? ch ?? "", ch: ch ?? "", ctrl: Boolean(key.ctrl) };
+  return { name: key.name ?? ch ?? "", ch: ch ?? "", ctrl: Boolean(key.ctrl), shift: Boolean(key.shift) };
 }
 
 const PRINTABLE = /^[^\u0000-\u001f\u007f]$/u;
@@ -76,10 +76,11 @@ function wrap(text, width, indent) {
   return lines.map((l) => indent + l);
 }
 
-export function renderInbox(view, { width = 100, interactive = false, colour = false } = {}) {
+// `keys: false` leaves the key hints and the message to the caller (the console's footer).
+export function renderInbox(view, { width = 100, interactive = false, colour = false, keys = true } = {}) {
   const s = styler(colour);
   const n = view.entries.length;
-  if (!n) return [`No questions wait on ${view.owner}.`, ...(interactive ? ["", "[q] quit", view.message].filter(Boolean) : [])].join("\n");
+  if (!n) return [`No questions wait on ${view.owner}.`, ...(interactive && keys ? ["", "[q] quit", view.message].filter(Boolean) : [])].join("\n");
   const out = [s.bold(`Inbox: ${n} question${n === 1 ? "" : "s"} wait${n === 1 ? "s" : ""} on ${view.owner}, oldest first`), ""];
   view.entries.forEach((e, i) => {
     const marked = interactive && i === view.cursor;
@@ -96,8 +97,9 @@ export function renderInbox(view, { width = 100, interactive = false, colour = f
     return out.join("\n");
   }
   const at = view.entries[view.cursor];
-  if (view.mode === "note") out.push(`Note for ${at.id}: ${view.draft}_`, s.dim("[Enter] keep the note  [Esc] cancel"));
-  else out.push(s.dim("[1-9] answer the marked question  [n] note  [↑↓ or j k] move  [q] quit"));
+  if (view.mode === "note") out.push(`Note for ${at.id}: ${view.draft}_`);
+  if (!keys) return out.join("\n");
+  out.push(s.dim(view.mode === "note" ? "[Enter] keep the note  [Esc] cancel" : "[1-9] answer the marked question  [n] note  [↑↓ or j k] move  [q] quit"));
   if (view.message) out.push(view.message);
   return out.join("\n");
 }

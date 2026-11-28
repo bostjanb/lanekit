@@ -1,0 +1,312 @@
+import { renderDashboard } from "../commands/overview.mjs";
+import { hostsLines } from "../hosts.mjs";
+import { bar, fmt, isLive } from "../progress.mjs";
+import { ago, fit, pad, paintBar, styler } from "../term.mjs";
+import { initialView, reduce, renderInbox } from "./inbox.mjs";
+
+export const TABS = ["overview", "plans", "inbox", "lanes"];
+const TITLE = { overview: "Overview", plans: "Plans", inbox: "Inbox", lanes: "Lanes" };
+const GUTTER = 2;
+const BAR = 10;
+
+const MOVE = "[↑↓ j k] move  [enter] detail";
+const SHELL = "[←→ tab] switch tab  [r] sync  [?] keys  [q] quit";
+const FOOTER = {
+  overview: `${MOVE}  ${SHELL}`,
+  plans: `${MOVE}  ${SHELL}`,
+  inbox: `[1-9] answer  [n] note  ${MOVE}  ${SHELL}`,
+  lanes: `${MOVE}  ${SHELL}`,
+  note: "[enter] keep the note  [esc] cancel",
+  detail: "[↑↓ j k] scroll  [space b] page  [g G] top, end  [q esc enter] back",
+  help: "[q esc ?] back",
+};
+
+const HELP = [
+  "Everywhere",
+  "  → l tab          the next tab",
+  "  ← h shift+tab    the tab before",
+  "  ↑ k, ↓ j         move the mark",
+  "  g, G             the first row, the last row",
+  "  enter            the detail of the marked row: the item, the plan or the lane",
+  "  r                sync with the store's remote now",
+  "  ?                this list",
+  "  q, ctrl+c        quit",
+  "",
+  "Inbox",
+  "  1-9              answer the marked question with that option",
+  "  n                write a note that goes with the answer; enter keeps it, esc cancels",
+  "",
+  "In a detail",
+  "  ↑ k, ↓ j         scroll a line",
+  "  space, b         scroll a page down, up",
+  "  g, G             the top, the end",
+  "  q, esc, enter    back to the tab",
+  "",
+  "The console redraws from the local checkout every 5 s and syncs every 30 s.",
+];
+
+// Cuts a line that may carry colour codes to a width; the codes take no room.
+export function clip(text, width) {
+  let room = width;
+  let out = "";
+  let cut = false;
+  for (const part of text.split(/(\u001b\[[\d;]*m)/)) {
+    if (part.startsWith("\u001b[")) out += cut ? "" : part;
+    else if (!cut) {
+      const chars = [...part];
+      if (chars.length > room) {
+        out += `${chars.slice(0, Math.max(0, room - 1)).join("")}…`;
+        cut = true;
+      } else out += part;
+      room -= chars.length;
+    }
+  }
+  return cut && out.includes("\u001b[") ? `${out}\u001b[0m` : out;
+}
+
+// A long line of a detail continues on the next rows, under its own indent.
+function wrapLine(line, width) {
+  if ([...line].length <= width) return [line];
+  const indent = " ".repeat(Math.min(/^\s*/.exec(line)[0].length + 2, Math.floor(width / 2)));
+  const out = [];
+  let row = "";
+  for (const word of line.split(/(?<=\s)(?=\S)/)) {
+    let rest = word;
+    while ([...row].length + [...rest.trimEnd()].length > width) {
+      if (row.trim()) {
+        out.push(row.trimEnd());
+        row = indent;
+        continue;
+      }
+      const chars = [...rest];
+      out.push(row + chars.slice(0, width - [...row].length).join(""));
+      rest = chars.slice(width - [...row].length).join("");
+      row = indent;
+    }
+    row += rest;
+  }
+  if (row.trim()) out.push(row.trimEnd());
+  return out;
+}
+
+const refKey = (ref) => (ref ? `${ref.kind}:${ref.id}` : null);
+const clamp = (n, max) => Math.max(0, Math.min(n, max));
+
+function planRows(data, { width, colour }) {
+  const s = styler(colour);
+  const plans = data.dash.plans;
+  if (!plans.length) return [{ text: s.dim("no plans"), ref: null }];
+  const keyW = Math.min(24, Math.max(4, ...plans.map((p) => [...p.key].length)));
+  return plans.map((p) => {
+    const progress = p.nothingPlanned ? pad("nothing planned", BAR + 6) : `${bar(p.done.weight, p.inFlight.weight, p.total.weight, BAR)} ${String(p.percent).padStart(3)}%`;
+    const parts = [pad(fit(p.key, keyW), keyW), pad(p.state, 8), progress, p.nothingPlanned ? "" : `${fmt(p.done.weight)}/${fmt(p.total.weight)}`, p.inFlight.count ? `${p.inFlight.count} in flight` : "", p.title && p.title !== p.key ? p.title : ""];
+    const line = paintBar(fit(parts.filter((x) => x !== "").join("  "), width), s);
+    return { text: isLive(p) ? line : s.dim(line), ref: { kind: "plan", id: p.key } };
+  });
+}
+
+function laneRows(data, { width, colour }) {
+  const s = styler(colour);
+  const rows = [];
+  if (!data.lanes.length) rows.push({ text: s.dim("no lane of this project is registered on this machine: lk lane create <name>"), ref: null });
+  const nameW = Math.max(4, ...data.lanes.map((l) => [...l.name].length));
+  for (const l of data.lanes) {
+    const doing = l.item ? `holds ${l.item}` : l.kind === "dev" ? (l.busy ?? "free") : "idle";
+    rows.push({ text: `${pad(l.name, nameW)}  ${pad(l.kind, 6)}  ${doing}  ${s.dim(l.path)}${l.title ? `  ${l.title}` : ""}`, ref: { kind: "lane", id: l.name } });
+  }
+  const hosts = hostsLines(data.dash.lanesAndHosts, { ago });
+  if (hosts.length) rows.push({ text: "", ref: null }, { text: s.bold("Hosts"), ref: null });
+  for (const h of hosts) {
+    rows.push({ text: fit(`${h.machine}  ${h.summary}`, width), ref: null });
+    for (const a of h.actors) rows.push({ text: s.dim(fit(`  ${a.actor}  ${a.now}  ${a.stat}`, width)), ref: null });
+  }
+  return rows;
+}
+
+function overviewRows(data, { width, colour }) {
+  const refs = new Map();
+  return renderDashboard(data.dash, { width, color: colour, refs })
+    .split("\n")
+    .map((text, i) => ({ text, ref: refs.get(i) ?? null }));
+}
+
+const ROWS = { overview: overviewRows, plans: planRows, lanes: laneRows };
+
+// The rows of a list tab at a width: [{ text, ref }], ref null for a row that cannot be marked.
+export function tabRows(tab, data, opts = {}) {
+  return ROWS[tab](data, { width: 100, colour: false, ...opts });
+}
+
+function windowOf(lines, focus, height, first, last) {
+  if (lines.length <= height) return lines;
+  const top = focus < 0 || first ? 0 : last ? lines.length - height : clamp(focus - Math.floor(height / 2), lines.length - height);
+  return lines.slice(top, top + height);
+}
+
+// The console without a terminal. load() returns { dash, entries, lanes }: the dashboard
+// model, the inbox entries and the lanes of this machine. answer() writes one answer and
+// returns the line to show; detail(ref) returns { title, text } for a marked row. The TTY
+// driver feeds keys, draws screens, calls refresh() and says with onSync() how to sync.
+export function createConsole({ owner, load, answer, detail, tab = "overview" }) {
+  let data = load();
+  let sync = () => {};
+  let size = { width: 100, height: 30, colour: false };
+  const st = { tab: Math.max(0, TABS.indexOf(tab)), cursor: { overview: 0, plans: 0, lanes: 0 }, inbox: initialView(data.entries, owner), overlay: null, message: "" };
+  const name = () => TABS[st.tab];
+  const inner = () => ({ width: Math.max(20, size.width - GUTTER), colour: size.colour });
+  const marks = (tab) => tabRows(tab, data, inner()).map((r) => r.ref).filter(Boolean);
+  const marked = () => (name() === "inbox" ? (st.inbox.entries[st.inbox.cursor] ? { kind: "item", id: st.inbox.entries[st.inbox.cursor].id } : null) : (marks(name())[st.cursor[name()]] ?? null));
+  const page = () => Math.max(1, size.height - 4);
+  const room = () => Math.max(1, page() - 2);
+  const wrapped = () => st.overlay.lines.flatMap((l) => wrapLine(l, size.width));
+
+  function reload() {
+    const kept = Object.fromEntries(Object.keys(st.cursor).map((t) => [t, refKey(marks(t)[st.cursor[t]])]));
+    const at = st.inbox.entries[st.inbox.cursor]?.id;
+    data = load();
+    for (const t of Object.keys(st.cursor)) {
+      const now = marks(t);
+      const found = now.findIndex((r) => refKey(r) === kept[t]);
+      st.cursor[t] = found >= 0 ? found : clamp(st.cursor[t], now.length - 1);
+    }
+    const found = data.entries.findIndex((e) => e.id === at);
+    const notes = Object.fromEntries(Object.entries(st.inbox.notes).filter(([id]) => data.entries.some((e) => e.id === id)));
+    st.inbox = { ...st.inbox, entries: data.entries, notes, cursor: found >= 0 ? found : clamp(st.inbox.cursor, data.entries.length - 1) };
+    if (st.inbox.mode === "note" && found < 0) st.inbox = { ...st.inbox, mode: "browse", draft: "" };
+  }
+
+  function refresh() {
+    try {
+      reload();
+    } catch (e) {
+      st.message = `not redrawn: ${e.message}`;
+    }
+  }
+
+  function inboxKey(key) {
+    const { view, action } = reduce(st.inbox, key);
+    st.inbox = { ...view, message: "" };
+    st.message = view.message;
+    if (action?.type !== "answer") return;
+    try {
+      st.message = answer(action.id, action.key, action.note);
+    } catch (e) {
+      st.message = `${action.id}: ${e.message}`;
+    }
+    refresh();
+  }
+
+  function scroll(key) {
+    const o = st.overlay;
+    const max = Math.max(0, wrapped().length - room());
+    const by = { up: -1, k: -1, down: 1, j: 1, space: room(), pagedown: room(), b: -room(), pageup: -room() }[key.name];
+    if (key.name === "g" && !key.shift && key.ch !== "G") o.top = 0;
+    else if (key.name === "home") o.top = 0;
+    else if (key.ch === "G" || key.name === "end") o.top = max;
+    else if (by !== undefined) o.top = clamp(o.top + by, max);
+  }
+
+  function open() {
+    const ref = marked();
+    if (!ref) return;
+    try {
+      const d = detail(ref);
+      st.overlay = { kind: "detail", title: d.title, lines: d.text.split("\n"), top: 0 };
+    } catch (e) {
+      st.message = e.message;
+    }
+  }
+
+  function step(key) {
+    if (key.ctrl && key.name === "c") return false;
+    const enter = key.name === "return" || key.name === "enter";
+    if (st.overlay) {
+      const back = key.name === "q" || key.name === "escape" || (st.overlay.kind === "detail" ? enter : key.ch === "?");
+      if (back) st.overlay = null;
+      else scroll(key);
+      return true;
+    }
+    if (name() === "inbox" && st.inbox.mode === "note") {
+      inboxKey(key);
+      return true;
+    }
+    st.message = "";
+    if (key.name === "q") return false;
+    if (key.ch === "?") st.overlay = { kind: "help", title: "Keys", lines: HELP, top: 0 };
+    else if (key.name === "tab" ? !key.shift : key.name === "right" || key.name === "l") st.tab = (st.tab + 1) % TABS.length;
+    else if (key.name === "tab" || key.name === "left" || key.name === "h") st.tab = (st.tab + TABS.length - 1) % TABS.length;
+    else if (enter) open();
+    else if (key.name === "r") {
+      sync();
+      st.message = "syncing";
+    } else if (name() === "inbox") {
+      if (key.name === "escape") return true;
+      if (key.ch === "G" || key.name === "end") st.inbox = { ...st.inbox, cursor: Math.max(0, st.inbox.entries.length - 1) };
+      else if (key.name === "g" || key.name === "home") st.inbox = { ...st.inbox, cursor: 0 };
+      else inboxKey(key);
+    } else {
+      const last = marks(name()).length - 1;
+      const at = st.cursor[name()];
+      const by = { up: -1, k: -1, down: 1, j: 1 }[key.name];
+      if (key.ch === "G" || key.name === "end") st.cursor[name()] = Math.max(0, last);
+      else if (key.name === "g" || key.name === "home") st.cursor[name()] = 0;
+      else if (by !== undefined) st.cursor[name()] = clamp(at + by, last);
+    }
+    return true;
+  }
+
+  function body() {
+    const tab = name();
+    const s = styler(size.colour);
+    if (tab === "inbox") {
+      const lines = renderInbox(st.inbox, { width: size.width, colour: size.colour, interactive: true, keys: false }).split("\n");
+      const focus = lines.findIndex((l) => l.replace(/\u001b\[\d+m/g, "").startsWith("› "));
+      return { lines, focus, first: st.inbox.cursor === 0, last: false };
+    }
+    const rows = tabRows(tab, data, inner());
+    const refs = rows.map((r) => r.ref).filter(Boolean);
+    const want = refs[st.cursor[tab]] ?? null;
+    const focus = want ? rows.findIndex((r) => r.ref === want) : -1;
+    return { lines: rows.map((r, i) => `${i === focus ? s.cyan("› ") : "  "}${r.text}`), focus, first: st.cursor[tab] === 0, last: st.cursor[tab] === refs.length - 1 };
+  }
+
+  function screen(opts = {}) {
+    size = { ...size, ...opts };
+    const s = styler(size.colour);
+    const height = page();
+    const tabs = TABS.map((t, i) => {
+      const label = t === "inbox" && data.entries.length ? `${TITLE[t]} ${data.entries.length}` : TITLE[t];
+      return i === st.tab ? s.bold(s.cyan(`[${label}]`)) : ` ${label} `;
+    }).join(" ");
+    let lines;
+    let keys;
+    if (st.overlay) {
+      const o = st.overlay;
+      const all = wrapped();
+      o.top = clamp(o.top, Math.max(0, all.length - room()));
+      const more = all.length > room() ? `  ${o.top + 1}-${Math.min(all.length, o.top + room())} of ${all.length}` : "";
+      lines = [s.bold(fit(`${o.title}${more}`, size.width)), "", ...all.slice(o.top, o.top + room())];
+      keys = FOOTER[o.kind];
+    } else {
+      const b = body();
+      lines = windowOf(b.lines, b.focus, height, b.first, b.last);
+      keys = name() === "inbox" && st.inbox.mode === "note" ? FOOTER.note : FOOTER[name()];
+    }
+    while (lines.length < height) lines.push("");
+    return [tabs, "", ...lines.slice(0, height), st.message, s.dim(keys)].map((l) => clip(l, size.width)).join("\n");
+  }
+
+  return {
+    state: () => ({ tab: name(), cursor: { ...st.cursor }, marked: marked(), inbox: st.inbox, overlay: st.overlay, message: st.message }),
+    screen,
+    step,
+    refresh,
+    say: (message) => (st.message = message),
+    onSync: (fn) => (sync = fn),
+    // One tab as plain text, for an output that is not a terminal.
+    print(tab, opts = {}) {
+      if (tab === "inbox") return renderInbox(st.inbox, { ...opts, interactive: false });
+      return tabRows(tab, data, opts).map((r) => r.text).join("\n");
+    },
+  };
+}

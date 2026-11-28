@@ -8,6 +8,11 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- `lk ui` is a console with four tabs: Overview (the dashboard, with rows to mark), Plans,
+  Inbox and Lanes. `enter` shows the item, plan or lane of the marked row, `?` lists every
+  key, and the last line names the keys of the current tab. It redraws from the local
+  checkout every 5 s and syncs in the background every 30 s. `lk ui --tab <name>` opens on
+  a tab, and prints that tab when there is no terminal. See SPEC 9.8.
 - `lk init` sets a project up in one step: it detects the remote, the default branch, the
   package manager, the test and lint scripts, the cores and the memory, asks for each value
   with the detected one as the default (`--yes` takes them all), and makes the workspace,

@@ -2,10 +2,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { sessionFor } from "../src/commands/ui.mjs";
+import { PassThrough } from "node:stream";
+import { dashboardModel, renderDashboard } from "../src/commands/overview.mjs";
+import { consoleFor, drive, sessionFor } from "../src/commands/ui.mjs";
 import { loadProject } from "../src/config.mjs";
 import { createStore } from "../src/store.mjs";
+import { clip } from "../src/ui/console.mjs";
 import { entryOf, initialView, oldestFirst, reduce, renderInbox, toKey } from "../src/ui/inbox.mjs";
+import { NOW, fixture } from "./fixtures.mjs";
 import { git, lk, lkOk, setup, storeDir } from "./helpers.mjs";
 
 const key = (ch, name = ch) => toKey(ch, { name });
@@ -121,4 +125,218 @@ test("lk ui without a terminal prints the owner's inbox, oldest first, and exits
   assert.match(lk(env, ["ui", "--who", "client"]).stdout, /For someone else/);
   assert.equal(JSON.parse(lk(env, ["ui", "--json"]).stdout).length, 2);
   assert.equal(git(env.remote, "rev-list", "--count", "main").trim(), before);
+});
+
+const TAB = toKey("\t", { name: "tab" });
+const BACKTAB = toKey("", { name: "tab", shift: true });
+const BIG = { width: 102, height: 200 };
+const bodyOf = (screen) => screen.split("\n").slice(2, -2);
+const footerOf = (screen) => screen.split("\n").at(-1);
+
+function fixtureConsole(opts = {}) {
+  const ctx = fixture();
+  ctx.store.load = () => ctx.state;
+  ctx.values = {};
+  return consoleFor(ctx, { now: NOW, ...opts });
+}
+
+test("the Overview tab and lk print the same rows for a fixture store", () => {
+  const dashboard = renderDashboard(dashboardModel(fixture(), NOW), { width: 100 }).split("\n");
+  const con = fixtureConsole();
+  const screen = con.screen(BIG);
+  assert.match(screen.split("\n")[0], /^\[Overview\] {2}Plans {2} Inbox 1 {2} Lanes $/);
+  const body = bodyOf(screen);
+  assert.deepEqual(body.slice(0, dashboard.length).map((l) => l.slice(2)), dashboard);
+  assert.deepEqual(body.slice(dashboard.length).filter(Boolean), []);
+  assert.deepEqual(body.filter((l) => !/^(› | {2}|$)/.test(l)), []);
+  assert.equal(con.print("overview", { width: 100 }), dashboard.join("\n"));
+  const marked = body.filter((l) => l.startsWith("› "));
+  assert.equal(marked.length, 1);
+  assert.match(marked[0], /DEMO-0004/);
+  assert.match(footerOf(screen), /^\[↑↓ j k\] move {2}\[enter\] detail {2}\[←→ tab\] switch tab {2}\[r\] sync {2}\[\?\] keys {2}\[q\] quit$/);
+  for (const line of con.screen({ width: 60, height: 12 }).split("\n")) assert.ok([...line].length <= 60, line);
+  assert.equal(con.screen({ width: 60, height: 12 }).split("\n").length, 12);
+});
+
+test("the console moves through the rows and the tabs; ? lists every key; q quits", () => {
+  const con = fixtureConsole();
+  const at = () => con.state().marked;
+  assert.deepEqual(at(), { kind: "item", id: "DEMO-0004" });
+  con.step(key("k"));
+  assert.deepEqual(at(), { kind: "item", id: "DEMO-0004" });
+  con.step(key("j"));
+  assert.deepEqual(at(), { kind: "item", id: "DEMO-0005" });
+  con.step(key("", "down"));
+  assert.deepEqual(at(), { kind: "plan", id: "alpha" });
+  con.step(toKey("G", { name: "g", shift: true }));
+  const last = at();
+  con.step(key("j"));
+  assert.deepEqual(at(), last);
+  assert.equal(last.kind, "item");
+  assert.ok(bodyOf(con.screen({ width: 100, height: 12 })).some((l) => l.startsWith("› ") && l.includes(last.id)));
+  con.step(key("g"));
+  assert.deepEqual(at(), { kind: "item", id: "DEMO-0004" });
+
+  const tabs = [];
+  for (const k of [TAB, key("l"), key("", "right"), TAB, BACKTAB, key("h"), key("", "left")]) {
+    con.step(k);
+    tabs.push(con.state().tab);
+  }
+  assert.deepEqual(tabs, ["plans", "inbox", "lanes", "overview", "lanes", "inbox", "plans"]);
+  assert.deepEqual(at(), { kind: "plan", id: "alpha" });
+  const plans = bodyOf(con.screen(BIG)).filter(Boolean);
+  assert.equal(plans.length, 4);
+  assert.match(plans[0], /^› alpha +active +[█▓░]{10} +\d+% /);
+  assert.match(plans.at(-1), /^ {2}delta +done /);
+  con.step(key("j"));
+  assert.deepEqual(con.state().cursor, { overview: 0, plans: 1, lanes: 0 });
+
+  con.step(key("?"));
+  assert.equal(con.state().overlay.kind, "help");
+  const help = con.screen(BIG);
+  for (const k of ["tab", "enter", "1-9", "ctrl+c", "space", "every 5 s and syncs every 30 s"]) assert.ok(help.includes(k), k);
+  assert.equal(footerOf(help), "[q esc ?] back");
+  assert.equal(con.step(key("q")), true);
+  assert.equal(con.state().overlay, null);
+  assert.equal(con.step(key("q")), false);
+  assert.equal(fixtureConsole().step(toKey("\u0003", { name: "c", ctrl: true })), false);
+  assert.equal(fixtureConsole({ tab: "lanes" }).state().tab, "lanes");
+});
+
+function realConsole(env, extra = {}) {
+  const project = loadProject(undefined, env.proj);
+  const home = path.join(env.root, "home-ui");
+  const store = createStore(project, home);
+  store.sync();
+  const ctx = { project, store, home, lane: null, actor: "tester", machine: { machine: "m", user: "user", actor: "tester", lanes: [], ...extra }, values: {} };
+  return { con: consoleFor(ctx), store };
+}
+
+test("enter shows the detail of the marked row: the item as lk show prints it, the plan as lk plan show does", () => {
+  const env = setup();
+  lkOk(env, ["new", "plan", "--id", "launch", "--title", "Launch", "--phases", "build"]);
+  const task = lkOk(env, ["new", "task", "--title", "Write the parser", "--plan", "launch", "--phase", "build", "--body", Array.from({ length: 60 }, (_, i) => `line ${i}`).join("\n")]);
+  const question = ask(env, "Which way?");
+  const { con } = realConsole(env);
+  assert.deepEqual(con.state().marked, { kind: "plan", id: "launch" });
+  con.step(ENTER);
+  assert.equal(con.state().overlay.title, "Plan launch");
+  assert.deepEqual(con.state().overlay.lines, lkOk(env, ["plan", "show", "launch"]).split("\n"));
+  con.step(key("", "escape"));
+  con.step(toKey("G", { name: "g", shift: true }));
+  assert.deepEqual(con.state().marked, { kind: "item", id: task });
+  con.step(ENTER);
+  const shown = lkOk(env, ["show", task]).split("\n");
+  assert.deepEqual(con.state().overlay.lines, shown);
+  const small = { width: 80, height: 14 };
+  assert.match(con.screen(small).split("\n")[2], new RegExp(`^${task} {2}1-8 of ${shown.length}$`));
+  assert.equal(footerOf(con.screen(small)), "[↑↓ j k] scroll  [space b] page  [g G] top, end  [q esc enter] back");
+  con.step(key("j"));
+  con.step(key(" ", "space"));
+  assert.equal(con.state().overlay.top, 9);
+  con.step(toKey("G", { name: "g", shift: true }));
+  assert.equal(con.screen(small).split("\n").at(-3), shown.at(-1));
+  con.step(key("g"));
+  assert.equal(con.state().overlay.top, 0);
+  const narrow = con.screen({ width: 24, height: 14 }).split("\n").slice(4, 12);
+  assert.deepEqual(narrow.slice(0, 6), ["---", `id: ${task}`, "kind: task", "title: Write the parser", "state: open", "plan: launch"]);
+  con.state().overlay.lines.unshift("  a line longer than the screen with-one-very-long-word-in-the-middle");
+  assert.deepEqual(con.screen({ width: 24, height: 14 }).split("\n").slice(4, 9), ["  a line longer than the", "    screen", "    with-one-very-long-w", "    ord-in-the-middle", "---"]);
+  con.state().overlay.lines.shift();
+  con.step(ENTER);
+  assert.equal(con.state().overlay, null);
+
+  con.step(TAB);
+  con.step(TAB);
+  assert.equal(con.state().tab, "inbox");
+  assert.match(footerOf(con.screen(BIG)), /^\[1-9\] answer {2}\[n\] note /);
+  con.step(ENTER);
+  assert.deepEqual(con.state().overlay.lines, lkOk(env, ["show", question]).split("\n"));
+});
+
+test("the Inbox tab answers as lk answer does, and a note takes every key until enter", () => {
+  const viaCli = setup();
+  const viaUi = setup();
+  const id = ask(viaCli, "Which way?");
+  assert.equal(ask(viaUi, "Which way?"), id);
+  lkOk(viaCli, ["answer", id, "A", "--note", "ql"]);
+  const { con } = realConsole(viaUi);
+  for (const k of [TAB, TAB, key("n"), key("q"), key("l"), ENTER]) assert.equal(con.step(k), true);
+  assert.equal(con.state().tab, "inbox");
+  assert.match(con.screen(BIG), /^ {5}Note: ql$/m);
+  con.step(key("2"));
+  assert.match(con.state().message, new RegExp(`^${id} -> answered: A\\) `));
+  assert.match(con.screen(BIG), /^No questions wait on user\.$/m);
+  lkOk(viaUi, ["sync"]);
+  assert.equal(itemText(viaUi, id), itemText(viaCli, id));
+  assert.equal(lastSubject(viaUi), lastSubject(viaCli));
+});
+
+test("a redraw reads the local checkout and keeps the mark; the Lanes tab lists this machine's lanes", () => {
+  const env = setup();
+  const first = lkOk(env, ["new", "task", "--title", "First"]);
+  const second = lkOk(env, ["new", "task", "--title", "Second"]);
+  const lanes = [{ project: "demo", name: "a", path: env.proj }, { project: "demo", name: "rev", path: path.join(env.root, "gone"), kind: "review" }, { project: "other", name: "x", path: env.root }];
+  const { con, store } = realConsole(env, { lanes });
+  con.step(key("j"));
+  assert.deepEqual(con.state().marked, { kind: "item", id: second });
+  lkOk(env, ["claim", first, "--as", "m:a"]);
+  con.refresh();
+  assert.match(con.screen(BIG), /nobody holds a task/);
+  store.sync();
+  con.refresh();
+  assert.match(con.screen(BIG), new RegExp(`^ {2}m:a {2}${first} `, "m"));
+  assert.deepEqual(con.state().marked, { kind: "item", id: second });
+
+  con.step(BACKTAB);
+  const rows = bodyOf(con.screen({ width: 300, height: 200 })).filter(Boolean);
+  assert.equal(rows[0], `› a     dev     holds ${first}  ${env.proj}  First`);
+  assert.match(rows[1], /^ {2}rev {3}review {2}idle {2}/);
+  assert.ok(!rows.some((r) => /^ {2}x /.test(r)));
+  con.step(ENTER);
+  assert.equal(con.state().overlay.title, "Lane a");
+  assert.ok(con.state().overlay.lines.includes(`state   holds ${first}`));
+  assert.ok(con.state().overlay.lines.includes("title: First"));
+});
+
+test("lk ui --tab prints one tab without a terminal", () => {
+  const env = setup();
+  lkOk(env, ["new", "plan", "--id", "launch", "--title", "Launch"]);
+  assert.match(lkOk(env, ["ui", "--tab", "plans"]), /^launch +proposed +nothing planned +Launch$/);
+  assert.equal(lkOk(env, ["ui", "--tab", "overview"]).split("\n").slice(1).join("\n"), lkOk(env, []).split("\n").slice(1).join("\n"));
+  assert.match(lkOk(env, ["ui", "--tab", "inbox"]), /^No questions wait on user\.$/);
+  const bad = lk(env, ["ui", "--tab", "nope"]);
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /--tab must be one of overview, plans, inbox, lanes/);
+});
+
+test("the terminal driver draws on the alternate screen, redraws and syncs on its timers, and restores the terminal on q", async () => {
+  const input = Object.assign(new PassThrough(), { setRawMode() {} });
+  const output = Object.assign(new PassThrough(), { columns: 80, rows: 20, isTTY: false });
+  let text = "";
+  output.on("data", (d) => (text += d));
+  const con = fixtureConsole();
+  let refreshes = 0;
+  let syncs = 0;
+  const refresh = con.refresh;
+  con.refresh = () => (refreshes += 1, refresh());
+  const done = drive(con, input, output, { redrawMs: 10, syncMs: 25, startSync: (cb) => (syncs += 1, setTimeout(() => cb(syncs === 1 ? "no route" : null), 1)) });
+  await new Promise((r) => setTimeout(r, 120));
+  input.write("r");
+  input.write("q");
+  await done;
+  assert.ok(refreshes >= 3 && syncs >= 2, `${refreshes} redraws, ${syncs} syncs`);
+  assert.ok(text.startsWith("\u001b[?1049h\u001b[?25l\u001b[H[Overview]"));
+  assert.match(text, /sync failed: no route/);
+  assert.ok(text.endsWith("\u001b[?25h\u001b[?1049l"));
+  const drawn = refreshes;
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(refreshes, drawn);
+});
+
+test("clip cuts a coloured line to a width and closes the colour", () => {
+  assert.equal(clip("plain text", 20), "plain text");
+  assert.equal(clip("plain text", 6), "plain…");
+  assert.equal(clip("\u001b[1mbold\u001b[0m and more", 8), "\u001b[1mbold\u001b[0m an…\u001b[0m");
+  assert.equal(clip("ab\u001b[2mcdef\u001b[0m", 4), "ab\u001b[2mc…\u001b[0m");
 });

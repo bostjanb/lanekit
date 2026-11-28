@@ -223,6 +223,8 @@ no eligible tasks
 
 `█` is landed work, `▓` is work in flight and `░` is the rest. The header names the machine, the time and how long ago the store was synced. "Now" has one row per claimed task, with how long it has been held and a `stale?` mark after 24 hours, and one line per lane for its tasks in review: how many, how old the oldest is and how many need a look. Landed work is never listed. "Plans" has one line per plan with work left, the first six; finished, dropped, complete and empty plans fold into one line (`lk plans` has every plan). There is no forecast here: `lk plan show` and `lk report` have it. Up to three `hint:` lines name a command worth running: review work that is already merged (`lk reconcile --apply`), questions that wait on you (`lk ui`), a configured branch that origin does not have, and work that only a stronger session may take. "Waiting on others" groups open questions and needs-input tasks that wait on someone other than you, with the number of items they block. "Gaps" appears when the project has a gap register.
 
+`lk ui` is the same dashboard as a console you move through: four tabs (Overview, Plans, Inbox, Lanes), arrows or `j`/`k` to mark a row, `enter` for the item, plan or lane behind it, a number key to answer a question in the Inbox, `?` for every key and `q` to quit. It redraws from the local checkout every 5 seconds and syncs in the background every 30.
+
 `lk plans`:
 
 ```
@@ -361,7 +363,7 @@ This table is generated from the `meta` block of each command.
 | `lk ask --title <text> --who <name> [--blocks a,b] [--body <text>] [--option <key>=<text>]... [--default <key>]` | Create a question and make the listed items depend on it |
 | `lk answer <id> <key or text> [--note <text>]` | Answer a question or a needs-input task; an option key selects that option |
 | `lk inbox [--who <name>] [--format md] [--ids]` | Open questions and needs-input tasks, most-blocking first; --format md is a digest to send to a person |
-| `lk ui [--who <name>]` | Answer the questions that wait on you in the terminal; without a terminal, print them |
+| `lk ui [--tab overview\|plans\|inbox\|lanes] [--who <name>]` | The console: the dashboard, the plans, your inbox and the lanes in tabs, with the detail of each row; without a terminal, print one tab (the inbox unless --tab names another) |
 
 **Seeing progress**
 
