@@ -127,7 +127,7 @@ landed ccadc1e191d4cb99ad35cebac5ba790e9ed97a4c..79fab2fce18251aa1529eb13562af8a
 Look at the plan:
 
 ```
-$ lk status
+$ lk plans
 plan launch [proposed] Launch the demo  ████████░░ 75%
   build: landed 1  ██████████ 100%
   ship: open 1  ░░░░░░░░░░ 0%
@@ -195,31 +195,26 @@ The digest has no ids (add `--ids` for them) and no actor or machine names, so i
 
 All samples come from a demo project with invented data. Colour is used only on a terminal; these are plain.
 
-`lk`, the dashboard. Lane `laptop:a` holds a task, `laptop:b` has one in review and a second stacked on it:
+`lk` (the same as `lk status`), the dashboard. Lane `laptop:a` holds a task, `laptop:b` has one in review and a second stacked on it:
 
 ```
-demo
+demo  ·  laptop  ·  2026-11-18 09:30 UTC  ·  synced 0m ago
+hint: 1 question waits on you: lk ui
 
 Now
 laptop:a  DEMO-0004  Add the summary table  0m
-laptop:b  DEMO-0007  Invite the first testers  review 0m
 laptop:b  DEMO-0008  Collect feedback  stacked on DEMO-0007  0m
+laptop:b  1 in review, oldest 0m
 
 Plans
-alpha    ████████████▓▓▓░░░░░   61%  8/13 pts  1 in flight  ETA 2026-11-24 to 2026-11-30
-         Alpha release
-         waiting on client (1); 3 of the remaining 5 wait on answers
-beta     ▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░    0%  0/3  2 in flight  ETA 2026-11-22 to 2026-11-25
-         Beta programme
-         waiting on sam (1); 1 of the remaining 3 wait on answers
-overall  ██████████▓▓▓▓▓░░░░░   50%  ETA 2026-11-28 to 2026-12-08
-         4 of the remaining 8 wait on answers
+alpha    ████████████▓▓▓░░░░░   61%  8/13 pts  1 in flight  waiting on client (1)  Alpha release
+beta     ▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░    0%  0/3  2 in flight  waiting on sam (1)  Beta programme
+overall  ██████████▓▓▓▓▓░░░░░   50%  landed in 7 days: 3
+plans not listed: 1 done (lk plans)
 
 Needs you (1)
 Which vendor do we pick for the audit?                                           DEMO-0011  blocks 1
-
-Waiting on others
-  client  1 item, blocks 2
+waiting on others: client 1 (blocks 2)
 
 Gaps
 4 open: 1 blocking, 2 deferred, 1 watch  ·  1 not re-verified
@@ -230,9 +225,9 @@ Next up
 no eligible tasks
 ```
 
-`█` is landed work, `▓` is work in flight and `░` is the rest. Times in "Now" show how long the task has been held; a `stale?` mark appears after 24 hours. "Waiting on others" groups open questions and needs-input tasks that wait on someone other than you, with the number of items they block. "Gaps" appears when the project has a gap register.
+`█` is landed work, `▓` is work in flight and `░` is the rest. The header names the machine, the time and how long ago the store was synced. "Now" has one row per claimed task, with how long it has been held and a `stale?` mark after 24 hours, and one line per lane for its tasks in review: how many, how old the oldest is and how many need a look. Landed work is never listed. "Plans" has one line per plan with work left, the first six; finished, dropped, complete and empty plans fold into one line (`lk plans` has every plan). There is no forecast here: `lk plan show` and `lk report` have it. Up to three `hint:` lines name a command worth running: review work that is already merged (`lk reconcile --apply`), questions that wait on you (`lk ui`), a configured branch that origin does not have, and work that only a stronger session may take. "Waiting on others" groups open questions and needs-input tasks that wait on someone other than you, with the number of items they block. "Gaps" appears when the project has a gap register.
 
-`lk status`:
+`lk plans`:
 
 ```
 plan alpha [proposed] Alpha release  ██████▓▓░░ 61%
@@ -371,7 +366,8 @@ This table is generated from the `meta` block of each command.
 | Command | What it does |
 | --- | --- |
 | `lk` | Dashboard: who is working on what, plan progress, what needs you, what is next |
-| `lk status [--plan <key>]` | Per plan and phase: counts by state and every open item |
+| `lk status [--brief [--lane]]` | The dashboard of bare lk; --brief is a few lines for an agent, and with --lane nothing outside a lane |
+| `lk plans [--plan <key>]` | Per plan and phase: counts by state and every open item |
 | `lk graph [--plan <key>]` | Mermaid flowchart of items and dependencies |
 | `lk report [--audience team\|client] [--format md\|html] [--out <file>] [--since <YYYY-MM-DD>] [--plan <key>]` | Progress report for colleagues or a client, as Markdown or one HTML file |
 | `lk status-page [--out <path in store>]` | Write the dashboard, results and inbox digest as a Markdown page into the store |
@@ -402,7 +398,7 @@ This table is generated from the `meta` block of each command.
 | Command | What it does |
 | --- | --- |
 | `lk brief <id> [--budget <chars>] [--format md\|json]` | One document with everything needed to do one task, or to review it |
-| `lk agent-guide [--format md]` | Print the guide for an agent working in a lane |
+| `lk agent-guide [--format md] [--hook]` | Print the guide for an agent working in a lane; --hook prints the session hook that shows an agent the status |
 | `lk precheck` | Inside a lane: run the project's precheck commands and record the pass on the claimed task |
 | `lk exclusive [--name <lock>] [--wait <seconds>] -- <command...>` | Run a command while holding a machine-wide lock; wait for the other lane's turn |
 | `lk results [--since <date\|duration>] [--all]` | Tasks that reached review or landed since you last looked, those needing attention in full |
@@ -612,6 +608,8 @@ The dashboard shows a Gaps section: open gaps by severity, the blocking ones by 
 ## Agents
 
 The commands below let a coding agent, or a person, pick up one task with one command, work at the model strength the task needs, and hand back a result that a lead reads in ten lines. Everything is computed from files, with no network beyond the store sync and no model calls.
+
+**The status comes to the agent.** `lk agent-guide --hook` prints a Claude Code `SessionStart` hook. Merge it into your user settings (`~/.claude/settings.json`), not the project's: a session that starts inside a lane then begins with `lk status --brief` (the header, the lane's claimed task, the counts, the next tasks and the hints, under 2 KB), and a session anywhere else gets nothing.
 
 **One task, one document.** `lk brief <id>` prints the task, its exit criterion, where to start, the plan context (only the task's phase, and only the plan text whose heading names the task), what its dependencies delivered, who waits on it, open questions with their answers, the open gaps that touch its paths and the project's standing rules. It stays within `--budget` characters (default 8000) by dropping whole sections in a fixed order and says what it dropped. For a task in `review` it is the review brief: the commit range and the builder's result, attack list first. `lk agent-guide` prints a short guide for the agent: the loop, the result file, how to ask instead of guess, what never to do. A project refers to it instead of copying it. The text is [docs/agent-guide.md](docs/agent-guide.md).
 

@@ -1,6 +1,7 @@
 import { eligibleTasks, ineligibility, stackBases } from "../eligibility.mjs";
 import { Refused } from "../errors.mjs";
 import { getRecord, oneId, saveOne, updated } from "../items.mjs";
+import { writeSessionTier } from "../machine-state.mjs";
 import { refuseTier, tierRank } from "../tiers.mjs";
 
 export const meta = {
@@ -36,6 +37,7 @@ export function claimTask(store, id, actor, laneKind, stacked = false, tier = un
 export function run(ctx) {
   const id = oneId(ctx, "lk claim <id> [--as <actor>] [--stacked]");
   const actor = ctx.values.as ?? ctx.actor;
+  if (ctx.values.tier !== undefined) writeSessionTier(ctx.home, ctx.project.project, ctx.values.tier);
   claimTask(ctx.store, id, actor, undefined, Boolean(ctx.values.stacked), ctx.values.tier);
   return { text: `claimed ${id} as ${actor}`, json: { id, claimed_by: actor } };
 }

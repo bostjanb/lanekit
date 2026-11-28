@@ -249,6 +249,12 @@ export function planProgress(state, now = new Date()) {
   return { velocity: vel, plans };
 }
 
+// Tasks landed in the last `days` days.
+export function landedWithin(state, days, now = new Date()) {
+  const from = now.getTime() - days * 86400000;
+  return state.records.filter((r) => r.fm.kind === "task" && r.fm.state === "landed" && Date.parse(r.fm.landed_at ?? "") >= from && Date.parse(r.fm.landed_at) <= now.getTime()).length;
+}
+
 export const isLive = (plan) => plan.state !== "done" && plan.state !== "dropped";
 
 export function overall(state, plans, now = new Date()) {

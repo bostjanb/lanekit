@@ -1,15 +1,34 @@
 import fs from "node:fs";
 import path from "node:path";
 
-export function readActive(home) {
+function read(home) {
   try {
-    return JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8")).activeProject ?? null;
+    return JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8")) ?? {};
   } catch {
-    return null;
+    return {};
   }
 }
 
-export function writeActive(home, activeProject) {
+function write(home, json) {
   fs.mkdirSync(home, { recursive: true });
-  fs.writeFileSync(path.join(home, "state.json"), `${JSON.stringify({ activeProject }, null, 2)}\n`);
+  fs.writeFileSync(path.join(home, "state.json"), `${JSON.stringify(json, null, 2)}\n`);
+}
+
+export function readActive(home) {
+  return read(home).activeProject ?? null;
+}
+
+export function writeActive(home, activeProject) {
+  write(home, { ...read(home), activeProject });
+}
+
+// The tier of the last session on this machine that claimed with --tier, per project.
+export function readSessionTier(home, project) {
+  return read(home).sessionTier?.[project] ?? null;
+}
+
+export function writeSessionTier(home, project, tier) {
+  const json = read(home);
+  if (json.sessionTier?.[project] === tier) return;
+  write(home, { ...json, sessionTier: { ...json.sessionTier, [project]: tier } });
 }

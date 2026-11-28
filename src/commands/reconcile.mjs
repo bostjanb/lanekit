@@ -29,7 +29,7 @@ const isRepo = (cwd) => {
 
 // A checkout of the project: the lane the command runs in, the project root, or the first
 // registered lane of the project that is a repository.
-function checkout(ctx) {
+export function checkout(ctx) {
   const lanes = ctx.machine.lanes.filter((l) => l.project === ctx.project.project).map((l) => expandHome(l.path));
   const found = [ctx.lane?.path, ctx.project.root, ...lanes].find((dir) => dir && isRepo(dir));
   if (!found) throw new UsageError("lk reconcile needs a checkout of the project: run it in the project repository or in a lane");

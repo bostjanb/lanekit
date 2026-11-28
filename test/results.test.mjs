@@ -124,11 +124,10 @@ test("an explicit --since does not move the last-seen mark", () => {
   assert.equal(fs.readFileSync(file, "utf8"), before);
 });
 
-test("the dashboard Now row flags a review without a structured result", () => {
+test("the dashboard counts the reviews that need a look and gives them no row each", () => {
   const env = world();
-  assert.match(lkOk(env, []), /DEMO-0003\s+plain\s+no result\s+review/);
-  assert.match(lkOk(env, []), /DEMO-0002\s+red\s+red, 1 question, unverified\s+review/);
-  assert.match(lkOk(env, []), /DEMO-0001\s+clean\s+review/);
+  assert.match(lkOk(env, []), /^\S+ {2}3 in review, oldest \d+m, 2 need a look: lk results$/m);
+  assert.doesNotMatch(lkOk(env, []), /DEMO-000[123]\s+(plain|red|clean)/);
 });
 
 test("a landed task without a structured result is folded into the clean line with a marker, a review one is not", () => {

@@ -22,6 +22,15 @@ test("lk agent-guide prints the guide file verbatim after one header line with t
   assert.match(bad.stderr, /--format must be md/);
 });
 
+test("lk agent-guide --hook prints a SessionStart hook that runs the brief status for the lane and never fails", () => {
+  const r = spawnSync(process.execPath, [path.join(root, "bin", "lk.mjs"), "agent-guide", "--hook"], { cwd: os.tmpdir(), encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  const hook = JSON.parse(r.stdout);
+  assert.deepEqual(hook, { hooks: { SessionStart: [{ hooks: [{ type: "command", command: "lk status --brief --lane 2>/dev/null || true" }] }] } });
+  const json = spawnSync(process.execPath, [path.join(root, "bin", "lk.mjs"), "agent-guide", "--hook", "--json"], { cwd: os.tmpdir(), encoding: "utf8" });
+  assert.deepEqual(JSON.parse(json.stdout), hook);
+});
+
 test("the guide has at most 70 lines", () => {
   assert.ok(guide.trimEnd().split("\n").length <= 70);
 });

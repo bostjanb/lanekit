@@ -6,6 +6,30 @@ and command behaviour may change between minor versions.
 
 ## [Unreleased]
 
+### Changed
+
+- `lk status` is the dashboard of bare `lk`. The tree of every plan, phase and open item
+  that it printed is now `lk plans [--plan <key>]`. See SPEC 9.4.
+- The dashboard and the status page: a header with the machine, the time and the age of
+  the last sync; Now lists the claimed tasks and counts the tasks in review per actor with
+  the age of the oldest (no row per review task); no forecast (it stays in `lk plan show`
+  and `lk report`); `landed in 7 days`. The dashboard lists the first 6 plans with work
+  left, one line each, and folds done, dropped, complete and empty plans into one line;
+  who else is waited on is one line under Needs you.
+  JSON `working` holds the claimed tasks only; `review`, `landed`, `hints`, `machine` and
+  `syncAgeMs` are new.
+
+### Added
+
+- Up to three hints on the dashboard, from fixed rules: review work that git shows as
+  merged, questions that wait on the owner, a configured branch missing on origin, and
+  eligible work that only a stronger session than the last one may take. `lk claim` and
+  `lk start` remember the `--tier` of the session for the last one. See SPEC 9.4.
+- `lk status --brief`: the status in a few lines for an agent, under 2 KB; with `--lane`
+  it prints nothing outside a lane.
+- `lk agent-guide --hook` prints a Claude Code `SessionStart` hook for the user's settings
+  that runs `lk status --brief --lane`. See SPEC 13.3.
+
 ## [0.9.0] - 2026-11-28
 
 ### Added

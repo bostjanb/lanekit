@@ -160,13 +160,13 @@ test("graph and status render plans, phases and states", () => {
   assert.match(graph, /DEMO_0001\["DEMO-0001 first"\]:::state_open/);
   assert.match(graph, /DEMO_0001 --> DEMO_0002/);
   assert.match(graph, /#quot;quoted#quot;/);
-  const status = lkOk(env, ["status"]);
+  const status = lkOk(env, ["plans"]);
   assert.match(status, /plan demo-plan \[proposed\] Demo plan {2}░{10} 0%\n {2}a: open 1 {2}░{10} 0%\n {4}DEMO-0001 open first\n {2}b: open 1 {2}░{10} 0%\n {4}DEMO-0002 open second "quoted" {2}waits_on=user {2}needs=DEMO-0001/);
   assert.ok(status.trimEnd().endsWith("DEMO-0003 open loose"));
   assert.match(status, /\(no plan\) {2}░{10} 0%/);
   assert.ok(status.indexOf("(no plan)") > status.indexOf("plan demo-plan"));
-  assert.equal(lk(env, ["status", "--plan", "nope"]).status, 1);
-  assert.ok(!lkOk(env, ["status", "--plan", "demo-plan"]).includes("loose"));
+  assert.equal(lk(env, ["plans", "--plan", "nope"]).status, 1);
+  assert.ok(!lkOk(env, ["plans", "--plan", "demo-plan"]).includes("loose"));
   assert.ok(t2);
 });
 
@@ -212,7 +212,7 @@ test("end to end: init, plan, batch, next, claim, done, status, inbox, graph, ch
   lkOk(env, ["claim", first]);
   lkOk(env, ["done", first, "--landed"]);
   assert.deepEqual(json(env, ["next"]).map((t) => t.id), ["DEMO-0002"]);
-  assert.match(lkOk(env, ["status"]), /plan ship/);
+  assert.match(lkOk(env, ["plans"]), /plan ship/);
   assert.equal(lkOk(env, ["inbox"]), "inbox empty");
   assert.match(lkOk(env, ["graph"]), /flowchart LR/);
   assert.equal(lkOk(env, ["check"]), "ok");

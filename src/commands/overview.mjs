@@ -1,12 +1,15 @@
+import fs from "node:fs";
+import path from "node:path";
 import { liveActivities } from "../activity.mjs";
 import { pausedNow, readControl } from "../control.mjs";
 import { eligibleTasks } from "../eligibility.mjs";
 import { gitTry } from "../git.mjs";
 import { gapSummary } from "../gaps.mjs";
+import { hintFacts, hints } from "../hints.mjs";
 import { holders } from "../hygiene.mjs";
 import { hostsLines, lanesAndHosts, probeLanes } from "../hosts.mjs";
 import { readJournal, runFiles } from "../journal.mjs";
-import { bar, calloutText, comparePlans, fmt, forecastText, isLive, overall, percentText, planProgress, roughNote } from "../progress.mjs";
+import { bar, comparePlans, fmt, isLive, landedWithin, overall, percentText, planProgress, roughNote } from "../progress.mjs";
 import { ago, colourWanted, fit, pad, paintBar, plural, styler, widthOf } from "../term.mjs";
 import { resolveModel } from "../tiers.mjs";
 import { run as inbox } from "./inbox.mjs";
@@ -23,6 +26,10 @@ const NEEDS = 5;
 const NEXT = 3;
 const OTHERS = 5;
 const BLOCKING_SHOWN = 5;
+const PLANS_SHOWN = 6;
+const BRIEF_CLAIMS = 5;
+const BRIEF_WIDTH = 160;
+export const LANDED_DAYS = 7;
 
 function slim(p) {
   const { phases, waiting, ...rest } = p;
@@ -42,9 +49,31 @@ function othersWaiting(state, user) {
   return [...by.values()].sort((a, b) => b.blocks - a.blocks || b.count - a.count || a.who.localeCompare(b.who)).slice(0, OTHERS);
 }
 
-export function dashboardModel(ctx, now = new Date()) {
+// Review is counted per actor, oldest first: one line each, however many tasks wait there.
+function reviewByActor(held) {
+  const by = new Map();
+  for (const h of held) {
+    const g = by.get(h.actor) ?? { actor: h.actor, count: 0, attention: 0, oldestAgeMs: null, oldestSince: null };
+    g.count += 1;
+    if (h.result.needs.length) g.attention += 1;
+    if (h.ageMs !== null && (g.oldestAgeMs === null || h.ageMs > g.oldestAgeMs)) Object.assign(g, { oldestAgeMs: h.ageMs, oldestSince: h.claimedAt });
+    by.set(h.actor, g);
+  }
+  return [...by.values()].sort((a, b) => (b.oldestAgeMs ?? -1) - (a.oldestAgeMs ?? -1) || a.actor.localeCompare(b.actor));
+}
+
+function syncAge(store, now) {
+  try {
+    return Math.max(0, now.getTime() - fs.statSync(path.join(store.dir, ".git", "lanekit-synced")).mtimeMs);
+  } catch {
+    return null;
+  }
+}
+
+export function dashboardModel(ctx, now = new Date(), { withHints = true } = {}) {
   const { state, lane, actor, machine, store, home, project } = ctx;
-  const claimed = lane ? (holders(state, now).find((h) => h.actor === actor && h.state === "claimed") ?? null) : null;
+  const held = holders(state, now);
+  const claimed = lane ? (held.find((h) => h.actor === actor && h.state === "claimed") ?? null) : null;
   const progress = planProgress(state, now);
   const plans = progress.plans.sort((a, b) => comparePlans(a, b, true));
   const control = readControl(store.dir, machine.machine);
@@ -74,13 +103,18 @@ export function dashboardModel(ctx, now = new Date()) {
   return {
     now,
     project: project.project,
+    machine: machine.machine,
+    syncAgeMs: syncAge(store, now),
     paused,
     landAhead: ahead,
     landBranch: landBranch ?? null,
     integrationBranch: integrationBranch ?? null,
     runs,
-    lane: lane ? { name: lane.name, kind: lane.kind ?? "dev", item: claimed?.id ?? null } : null,
-    working: holders(state, now),
+    lane: lane ? { name: lane.name, kind: lane.kind ?? "dev", item: claimed?.id ?? null, title: claimed?.title ?? null } : null,
+    working: held.filter((h) => h.state === "claimed"),
+    review: reviewByActor(held.filter((h) => h.state === "review")),
+    landed: landedWithin(state, LANDED_DAYS, now),
+    hints: withHints ? hints(hintFacts(ctx, mail.json.length)) : [],
     plans,
     overall: overall(state, plans.filter(isLive), now),
     velocity: progress.velocity,
@@ -108,75 +142,94 @@ function columns(out, rows, width, s) {
   for (const [title, r] of rows) out.push(`${pad(fit(title, left), left)}${s.dim(`  ${r}`)}`);
 }
 
+const stamp = (now) => `${now.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+
+function headLine(m) {
+  return [m.project, m.machine, stamp(m.now), m.syncAgeMs === null ? "not synced" : `synced ${ago(m.syncAgeMs)} ago`].join("  ·  ");
+}
+
+const mergeLine = (m) => (m.landAhead === 0 ? `nothing waiting to be merged into ${m.integrationBranch}` : `${plural(m.landAhead, "commit")} waiting to be merged into ${m.integrationBranch}`);
+const reviewLine = (g) => `${g.count} in review${g.oldestAgeMs === null ? "" : `, oldest ${ago(g.oldestAgeMs)}`}${g.attention ? `, ${g.attention} ${g.attention === 1 ? "needs" : "need"} a look: lk results` : ""}`;
+const landedLine = (m) => `landed in ${LANDED_DAYS} days: ${m.landed}`;
+
+// A plan that is not marked done but has all its planned work landed.
+const isComplete = (p) => !p.nothingPlanned && p.remaining.count === 0;
+
+// The plans the dashboard does not list, in one line.
+export function foldedPlans(m) {
+  const live = m.plans.filter(isLive);
+  const counts = [
+    [m.plans.filter((p) => p.state === "done").length, "done"],
+    [m.plans.filter((p) => p.state === "dropped").length, "dropped"],
+    [live.filter(isComplete).length, "complete"],
+    [live.filter((p) => p.nothingPlanned).length, "with nothing planned"],
+  ].filter(([n]) => n > 0);
+  return counts.length ? `plans not listed: ${counts.map(([n, what]) => `${n} ${what}`).join(", ")} (lk plans)` : null;
+}
+
 export function renderDashboard(m, { width = 100, color = false } = {}) {
   const s = styler(color);
   const out = [];
   const heading = (t) => out.push("", s.bold(t));
   const dimLine = (t) => out.push(s.dim(fit(t, width)));
-  const head = [m.project];
-  if (m.landAhead !== null && m.integrationBranch) {
-    head.push(m.landAhead === 0 ? `nothing waiting to be merged into ${m.integrationBranch}` : `${plural(m.landAhead, "commit")} waiting to be merged into ${m.integrationBranch}`);
-  }
-  out.push(s.bold(fit(head.join("  ·  "), width)));
+  out.push(s.bold(fit(headLine(m), width)));
+  if (m.landAhead !== null && m.integrationBranch) dimLine(mergeLine(m));
   if (m.paused) out.push(s.yellow(fit(`paused ${m.paused.pausedUntil ? `until ${m.paused.pausedUntil}` : "until resumed"}: ${m.paused.reason}`, width)));
   if (m.lane) out.push(s.dim(fit(`you are in lane ${m.lane.name} (${m.lane.kind})${m.lane.item ? `, holding ${m.lane.item}` : ""}`, width)));
+  for (const h of m.hints) out.push(s.yellow(fit(`hint: ${h}`, width)));
 
   heading("Now");
-  if (!m.working.length && !m.runs.length) dimLine("nobody holds a task");
-  const actorW = Math.min(18, Math.max(0, ...m.working.map((h) => [...h.actor].length)));
+  if (!m.working.length && !m.review.length && !m.runs.length) dimLine("nobody holds a task");
+  const actorW = Math.min(18, Math.max(0, ...[...m.working, ...m.review].map((h) => [...h.actor].length)));
   for (const h of m.working) {
     const age = h.ageMs === null ? "?" : ago(h.ageMs);
     const left = `${pad(h.actor, actorW)}  ${h.id}  `;
-    const stack = h.stackedOn.length ? `  stacked on ${h.stackedOn.join(", ")}` : "";
-    const notes = h.result ? [h.result.red ? "red" : null, h.result.openQuestions ? plural(h.result.openQuestions, "question") : null, h.result.unverified ? "unverified" : null, h.result.needs.includes("no-result") ? "no result" : null].filter(Boolean) : [];
-    const right = `${stack}${notes.length ? `  ${notes.join(", ")}` : ""}  ${h.state === "review" ? "review " : ""}${age}${h.stale ? "  stale?" : ""}`;
+    const right = `${h.stackedOn.length ? `  stacked on ${h.stackedOn.join(", ")}` : ""}  ${age}${h.stale ? "  stale?" : ""}`;
     const title = fit(h.title, Math.max(8, width - [...left].length - [...right].length));
     out.push(`${left}${title}${right}`.replace("stale?", s.red("stale?")));
     if (h.lastLog) out.push(s.dim(fit(`${" ".repeat(actorW + 2)}${h.lastLog}`, width)));
   }
+  for (const g of m.review) out.push(fit(`${pad(g.actor, actorW)}  ${reviewLine(g)}`, width));
   for (const r of m.runs) dimLine(`run ${r.lane}: ${r.phase} ${r.id}`);
 
   const live = m.plans.filter(isLive);
-  const stuck = live.filter(isStuck);
-  const moving = live.filter((p) => !isStuck(p));
+  const open = live.filter((p) => !isComplete(p) && !p.nothingPlanned);
+  const rows = [...open.filter((p) => !isStuck(p)), ...open.filter(isStuck)];
   heading("Plans");
-  if (!live.length) dimLine("no plans in progress");
-  const keyW = Math.min(16, Math.max(7, ...live.map((p) => [...p.key].length)));
+  if (!open.length) dimLine("no plans in progress");
+  const shown = rows.slice(0, PLANS_SHOWN);
+  const keyW = Math.min(16, Math.max(7, ...shown.map((p) => [...p.key].length)));
   const barW = width < 80 ? 10 : 20;
-  for (const p of moving) {
+  for (const p of shown) {
     const pts = p.total.weight === p.total.count ? "" : " pts";
     const parts = [
       pad(fit(p.key, keyW), keyW),
       bar(p.done.weight, p.inFlight.weight, p.total.weight, barW),
-      p.nothingPlanned ? "nothing planned" : `${String(p.percent).padStart(3)}%  ${fmt(p.done.weight)}/${fmt(p.total.weight)}${pts}`,
+      `${String(p.percent).padStart(3)}%  ${fmt(p.done.weight)}/${fmt(p.total.weight)}${pts}`,
       p.inFlight.count ? `${p.inFlight.count} in flight` : "",
-      p.nothingPlanned ? "" : forecastText(p.forecast, { callout: false }),
+      isStuck(p) && !p.waiting.length ? `${plural(p.blocked.count, "task")} blocked` : "",
+      p.waiting.length ? waitingLine(p) : "",
+      p.title && p.title !== p.key ? p.title : "",
     ];
-    out.push(paintBar(fit(parts.filter((x) => x !== "").join("  "), width), s));
-    if (p.title && p.title !== p.key) out.push(fit(`${" ".repeat(keyW + 2)}${p.title}`, width));
-    if (p.waiting.length) out.push(s.dim(fit(`${" ".repeat(keyW + 2)}${[waitingLine(p), p.forecast.ok && p.forecast.waitingWeight > 0 ? calloutText(p.forecast) : ""].filter(Boolean).join("; ")}`, width)));
+    const line = paintBar(fit(parts.filter((x) => x !== "").join("  "), width), s);
+    out.push(isStuck(p) ? s.dim(line) : line);
   }
-  if (stuck.length) {
-    out.push("", s.dim("Waiting"));
-    for (const p of stuck) out.push(s.dim(fit(`  ${pad(fit(p.key, keyW), keyW)}  ${percentText(p)}  ${p.waiting.length ? waitingLine(p) : plural(p.blocked.count, "task") + " blocked"}`, width)));
-  }
+  if (rows.length > shown.length) dimLine(`and ${plural(rows.length - shown.length, "more plan")}: lk plans`);
   if (live.length) {
     const o = m.overall;
-    out.push(paintBar(fit(`${pad("overall", keyW)}  ${bar(o.done.weight, o.inFlight.weight, o.total.weight, barW)}  ${String(o.percent).padStart(3)}%  ${forecastText(o.forecast, { callout: false })}`, width), s));
-    if (o.forecast.ok && o.forecast.waitingWeight > 0) dimLine(`${" ".repeat(keyW + 2)}${calloutText(o.forecast)}`);
+    out.push(paintBar(fit(`${pad("overall", keyW)}  ${bar(o.done.weight, o.inFlight.weight, o.total.weight, barW)}  ${String(o.percent).padStart(3)}%  ${landedLine(m)}`, width), s));
     const rough = roughNote(o);
     if (rough) dimLine(rough);
-  }
+  } else dimLine(landedLine(m));
+  const folded = foldedPlans(m);
+  if (folded) dimLine(folded);
 
   heading(`Needs you${m.inbox.total ? ` (${m.inbox.total})` : ""}`);
   if (!m.needsYou.length) dimLine("nothing is waiting for you");
   columns(out, m.needsYou.map((q) => [q.title, `${q.id}${q.dependents ? `  blocks ${q.dependents}` : ""}`]), width, s);
 
   const others = m.waitingOnOthers ?? [];
-  if (others.length) {
-    out.push("", s.dim("Waiting on others"));
-    for (const o of others) dimLine(`  ${o.who}  ${plural(o.count, "item")}, blocks ${o.blocks}`);
-  }
+  if (others.length) dimLine(`waiting on others: ${others.map((o) => `${o.who} ${o.count} (blocks ${o.blocks})`).join(", ")}`);
 
   if (m.gaps) {
     const g = m.gaps;
@@ -208,9 +261,23 @@ export function renderDashboard(m, { width = 100, color = false } = {}) {
   return out.join("\n");
 }
 
-export function run(ctx) {
-  const m = dashboardModel(ctx);
-  const text = renderDashboard(m, { width: widthOf(), color: colourWanted() });
+// A few lines for an agent, under 2 KB: where it is, what it holds, what is next.
+export function renderBrief(m) {
+  const line = (t) => fit(t, BRIEF_WIDTH);
+  const out = [line(headLine(m))];
+  if (m.lane) out.push(line(`lane ${m.lane.name} (${m.lane.kind}): ${m.lane.item ? `holding ${m.lane.item} ${m.lane.title}` : "no claimed task"}`));
+  if (m.paused) out.push(line(`paused ${m.paused.pausedUntil ? `until ${m.paused.pausedUntil}` : "until resumed"}: ${m.paused.reason}`));
+  const inReview = m.review.reduce((n, g) => n + g.count, 0);
+  out.push(line(`now: ${m.working.length} claimed, ${inReview} in review; needs you: ${m.inbox.total}; ${landedLine(m)}`));
+  const claims = m.working.slice(0, BRIEF_CLAIMS).map((h) => `${h.actor} ${h.id}${h.ageMs === null ? "" : ` ${ago(h.ageMs)}`}${h.stale ? " stale?" : ""}`);
+  if (m.working.length > BRIEF_CLAIMS) claims.push(`and ${m.working.length - BRIEF_CLAIMS} more`);
+  if (claims.length) out.push(line(`claimed: ${claims.join("; ")}`));
+  out.push(...(m.nextUp.length ? m.nextUp.map((t) => line(`next: ${t.id}${t.tier ? ` [${t.tier}]` : ""} ${t.title}`)) : ["next: no eligible tasks"]));
+  out.push(...m.hints.map((h) => line(`hint: ${h}`)));
+  return out.join("\n");
+}
+
+export function dashboardJson(ctx, m) {
   const progressOf = new Map(m.plans.map((p) => [p.key, slim(p)]));
   const plans = ctx.state.records
     .filter((r) => r.fm.kind === "plan")
@@ -221,23 +288,30 @@ export function run(ctx) {
       return { plan: p.stem, state: p.fm.state, open: n("open"), claimed: n("claimed"), review: n("review"), progress: progressOf.get(p.stem) };
     });
   return {
-    text,
-    json: {
-      project: m.project,
-      paused: m.paused,
-      landAhead: m.landAhead,
-      runs: m.runs,
-      lane: m.lane,
-      plans,
-      inbox: m.inbox,
-      working: m.working,
-      overall: slim({ ...m.overall, phases: [] }),
-      velocity: m.velocity,
-      needsYou: m.needsYou,
-      waitingOnOthers: m.waitingOnOthers,
-      gaps: m.gaps,
-      nextUp: m.nextUp,
-      lanesAndHosts: m.lanesAndHosts,
-    },
+    project: m.project,
+    machine: m.machine,
+    syncAgeMs: m.syncAgeMs,
+    paused: m.paused,
+    landAhead: m.landAhead,
+    runs: m.runs,
+    lane: m.lane,
+    plans,
+    inbox: m.inbox,
+    working: m.working,
+    review: m.review,
+    landed: m.landed,
+    hints: m.hints,
+    overall: slim({ ...m.overall, phases: [] }),
+    velocity: m.velocity,
+    needsYou: m.needsYou,
+    waitingOnOthers: m.waitingOnOthers,
+    gaps: m.gaps,
+    nextUp: m.nextUp,
+    lanesAndHosts: m.lanesAndHosts,
   };
+}
+
+export function run(ctx) {
+  const m = dashboardModel(ctx);
+  return { text: renderDashboard(m, { width: widthOf(), color: colourWanted() }), json: dashboardJson(ctx, m) };
 }

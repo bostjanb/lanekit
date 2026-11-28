@@ -1,5 +1,8 @@
 ## The loop
 
+The session hook prints `lk status --brief` when you start in a lane: where you are, what
+you hold, what is next. Do not read the full status to find your task.
+
 You work in a lane: a persistent clone of the project. The plan lives in a store that
 only `lk` may change. One task at a time:
 
@@ -43,6 +46,12 @@ Do not guess. Ask.
   (the task goes to needs-input and you stop). Offer options when you can, so one word answers it.
 - You found a shortcoming that is not yours to fix: `lk gap new --sev deferred --surface src/reader/ --title "Header check ignores BOM"`
 - You want to give the task back: `lk release DEMO-0003`
+
+## When the owner asks
+
+When the owner asks for something a command does, use the command and name it to the owner:
+pause `lk pause`, reorder `lk set DEMO-0003 priority=10`, record progress
+`lk note DEMO-0003 "reader done, tests next"`. Landing is the owner's `lk land`.
 
 ## Never
 

@@ -46,13 +46,30 @@ test("lk status-page writes a Markdown page into the store: dashboard, results a
   assert.match(text, /^# demo status\n\nGenerated \d{4}-\d\d-\d\d \d\d:\d\d UTC by m\.\n/);
   for (const h of ["Now", "Plans", "Needs sam (1)", "Results of the last 7 days", "Next up", "Lanes and hosts"]) assert.match(text, new RegExp(`^## ${h.replace(/[()]/g, "\\$&")}$`, "m"));
   assert.match(text, new RegExp(`^- ${id} work · m:a · claimed since \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d UTC$`, "m"));
-  assert.match(text, /^- \*\*alpha\*\* `[▓█░]{10}` 0% · 0\/2 · no forecast yet · 1 in flight$/m);
+  assert.match(text, /^- \*\*alpha\*\* `[▓█░]{10}` 0% · 0\/2 · 1 in flight$/m);
+  assert.match(text, /^- Landed in 7 days: 0$/m);
+  assert.doesNotMatch(text, /ETA|forecast/);
   assert.match(text, /^1\. Which colour\? \(DEMO-0003\)\n {3}- Blocks nothing yet\n {3}- A\) red\n {3}- B\) blue\n {3}- Recommended: A$/m);
   assert.doesNotMatch(text, /For someone else/, "only the machine user's questions are in the digest");
   assert.match(text, /^## Waiting on others\n\n- laptop: 1 item, blocks 0$/m);
   assert.match(text, /^ {2}- m:a: DEMO-0001 since .* UTC$/m);
   assert.doesNotMatch(text, /\x1b\[|\d+[mhd] ago|Reply with/);
   assert.ok(text.split("\n").every((l) => !/ {3,}\S/.test(l.replace(/^ +/, ""))), "no column padding");
+});
+
+test("the page counts review per actor and folds finished plans, as the dashboard does", () => {
+  const { env, dir, id } = world();
+  lkOk(env, ["new", "plan", "--id", "old", "--title", "Old"]);
+  lkOk(env, ["set", "old", "state=dropped"]);
+  fs.writeFileSync(path.join(dir, "a.txt"), "x\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "work");
+  lkOkIn(env, dir, ["done", id]);
+  lkOk(env, ["status-page"]);
+  const text = page(env);
+  assert.match(text, /^## Now\n\n- m:a · 1 in review, oldest since \d{4}-\d\d-\d\d \d\d:\d\d UTC, 1 needs a look\n\n## Plans$/m);
+  assert.match(text, /^- Plans finished: 1 dropped$/m);
+  assert.doesNotMatch(text, /^- \*\*old\*\*/m);
 });
 
 test("a page unchanged apart from its Generated line makes no commit; a change makes exactly one", () => {
@@ -105,7 +122,7 @@ test("the runner writes the status page at the end of a tick", () => {
   process.env.FAKE_SCENARIO = scenario;
   assert.match(lkOkIn(env, lane, ["run", "--once"]), /finished DEMO-0001/);
   const text = page(env);
-  assert.match(text, /^- DEMO-0001 work · m:s · in review since/m);
+  assert.match(text, /^- m:s · 1 in review, oldest since/m);
   assert.match(text, /^ {2}- m:s: idle since .* UTC, heartbeat current$/m);
   const n = remoteLog(env).length;
   lkOkIn(env, lane, ["run", "--once"]);

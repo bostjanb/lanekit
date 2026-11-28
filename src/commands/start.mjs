@@ -4,6 +4,7 @@ import { Refused, UsageError } from "../errors.mjs";
 import { git, gitTry } from "../git.mjs";
 import { claimedTasks, machineClaims, refuseIfDirty, requireKey, requireLane } from "../lanes.mjs";
 import { stackBases } from "../eligibility.mjs";
+import { writeSessionTier } from "../machine-state.mjs";
 import { claimTask, pickTask } from "./claim.mjs";
 import { up } from "./up.mjs";
 
@@ -48,6 +49,7 @@ export function refuseUnintegrated(cwd, branch, target) {
 export function run(ctx) {
   const lane = requireLane(ctx, "lk start");
   if (ctx.positionals.length > 1) throw new UsageError("usage: lk start [<id>]");
+  if (ctx.values.tier !== undefined) writeSessionTier(ctx.home, ctx.project.project, ctx.values.tier);
   const id = startLane(ctx, ctx.positionals[0] ?? null, { stacked: Boolean(ctx.values.stacked), tier: ctx.values.tier });
   const text = fs.readFileSync(path.join(ctx.store.dir, "items", `${id}.md`), "utf8");
   return { text: text.trimEnd(), json: { id, lane: lane.name, branch: `lane/${lane.name}` } };

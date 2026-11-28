@@ -196,13 +196,12 @@ test("lk accept refuses a red review before touching the lane, and --force lands
   assert.match(item(env, id), /^state: landed$/m);
 });
 
-test("the dashboard Now row of a review item shows open questions, unverified and red", () => {
+test("the dashboard counts a review with open questions, unverified work or a red result as needing a look", () => {
   const { env, write } = claimed();
   write("built: x\nchecks: unit: 0/1\nquestions: q one\nquestions: q two\nunverified: load\n");
   lkOk(env, ["done", "DEMO-0001", "--result-file", "result.txt"]);
-  assert.match(lkOk(env, []), /tester\s+DEMO-0001\s+work\s+red, 2 questions, unverified\s+review \d+m/);
-  const working = JSON.parse(lkOk(env, ["--json"])).working[0];
-  assert.deepEqual(working.result, { structured: true, red: true, openQuestions: 2, unverified: true, needs: ["red", "open-questions", "unverified"] });
-  lkOk(env, ["answer", "DEMO-0003", "ok"]);
-  assert.match(lkOk(env, []), /red, 1 question, unverified/);
+  assert.match(lkOk(env, []), /^tester {2}1 in review, oldest \d+m, 1 needs a look: lk results$/m);
+  const out = JSON.parse(lkOk(env, ["--json"]));
+  assert.deepEqual(out.working, []);
+  assert.deepEqual(out.review.map((g) => [g.actor, g.count, g.attention]), [["tester", 1, 1]]);
 });

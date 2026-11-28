@@ -4,9 +4,9 @@ import { readControls, pausedNow } from "./control.mjs";
 import { UsageError } from "./errors.mjs";
 import { NEEDS_TEXT } from "./hygiene.mjs";
 import { hostsLines } from "./hosts.mjs";
-import { bar, calloutText, fmt, forecastText, isLive, percentText, roughNote } from "./progress.mjs";
+import { bar, fmt, isLive, percentText, roughNote } from "./progress.mjs";
 import { ago, plural } from "./term.mjs";
-import { dashboardModel } from "./commands/overview.mjs";
+import { dashboardModel, LANDED_DAYS } from "./commands/overview.mjs";
 import { digestItems, digestText } from "./commands/inbox.mjs";
 import { resultsModel } from "./commands/results.mjs";
 
@@ -50,7 +50,7 @@ function lanesLines(m) {
 }
 
 export function statusPageModel(ctx, now = new Date()) {
-  const m = dashboardModel({ ...ctx, lane: null }, now);
+  const m = dashboardModel({ ...ctx, lane: null }, now, { withHints: false });
   const since = new Date(now.getTime() - RESULT_DAYS * 86400000);
   const results = resultsModel(ctx.state, since, now);
   const open = ctx.state.records.filter((r) => ((r.fm.kind === "question" && r.fm.state === "open") || (r.fm.kind === "task" && r.fm.state === "needs-input")) && r.fm.waits_on === ctx.machine.user);
@@ -68,26 +68,29 @@ export function renderStatusPage(m) {
 
   section(
     "Now",
-    m.working.map((h) => {
-      const notes = h.result ? h.result.needs.map((n) => NEEDS_TEXT[n]) : [];
-      return `- ${h.id} ${h.title} · ${h.actor} · ${h.state === "review" ? "in review" : "claimed"} since ${at(h.claimedAt)}${h.stale ? " · stale?" : ""}${h.stackedOn.length ? ` · stacked on ${h.stackedOn.join(", ")}` : ""}${notes.length ? ` · ${notes.join(", ")}` : ""}`;
-    }),
+    [
+      ...m.working.map((h) => `- ${h.id} ${h.title} · ${h.actor} · claimed since ${at(h.claimedAt)}${h.stale ? " · stale?" : ""}${h.stackedOn.length ? ` · stacked on ${h.stackedOn.join(", ")}` : ""}`),
+      ...m.review.map((g) => `- ${g.actor} · ${g.count} in review${g.oldestSince ? `, oldest since ${at(g.oldestSince)}` : ""}${g.attention ? `, ${g.attention} ${g.attention === 1 ? "needs" : "need"} a look` : ""}`),
+    ],
     "Nobody holds a task.",
   );
 
   const live = m.plans.filter(isLive);
   const plans = live.map((p) => {
-    const lines = [`- **${p.key}** \`${bar(p.done.weight, p.inFlight.weight, p.total.weight, 10)}\` ${percentText(p)}${p.nothingPlanned ? "" : ` · ${fmt(p.done.weight)}/${fmt(p.total.weight)} · ${forecastText(p.forecast, { callout: false })}`}${p.inFlight.count ? ` · ${p.inFlight.count} in flight` : ""}`];
+    const lines = [`- **${p.key}** \`${bar(p.done.weight, p.inFlight.weight, p.total.weight, 10)}\` ${percentText(p)}${p.nothingPlanned ? "" : ` · ${fmt(p.done.weight)}/${fmt(p.total.weight)}`}${p.inFlight.count ? ` · ${p.inFlight.count} in flight` : ""}`];
     if (p.title && p.title !== p.key) lines.push(`  ${p.title}`);
-    if (p.waiting.length) lines.push(`  Waiting on ${p.waiting.map((w) => `${w.who} (${w.count})`).join(", ")}${p.forecast.ok && p.forecast.waitingWeight > 0 ? `; ${calloutText(p.forecast)}` : ""}`);
+    if (p.waiting.length) lines.push(`  Waiting on ${p.waiting.map((w) => `${w.who} (${w.count})`).join(", ")}`);
     return lines.join("\n");
   });
   if (live.length) {
     const o = m.overall;
-    plans.push(`- **overall** \`${bar(o.done.weight, o.inFlight.weight, o.total.weight, 10)}\` ${o.percent}% · ${forecastText(o.forecast, { callout: false })}`);
+    plans.push(`- **overall** \`${bar(o.done.weight, o.inFlight.weight, o.total.weight, 10)}\` ${o.percent}%`);
     if (roughNote(o)) plans.push(`  _${roughNote(o)}_`);
   }
-  section("Plans", plans, "No plans in progress.");
+  const finished = ["done", "dropped"].map((state) => [m.plans.filter((p) => p.state === state).length, state]).filter(([n]) => n > 0);
+  if (finished.length) plans.push(`- Plans finished: ${finished.map(([n, state]) => `${n} ${state}`).join(", ")}`);
+  plans.push(`- Landed in ${LANDED_DAYS} days: ${m.landed}`);
+  section("Plans", plans, "");
 
   out.push("", `## Needs ${m.user}${m.digest.length ? ` (${m.digest.length})` : ""}`, "", digestText(m.digest, { ids: true }).replace(/\n+Reply with .*$/, ""));
   if (m.waitingOnOthers.length) section("Waiting on others", m.waitingOnOthers.map((o) => `- ${o.who}: ${plural(o.count, "item")}, blocks ${o.blocks}`), "");

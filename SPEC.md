@@ -132,7 +132,9 @@ start with `~/`.
 
 All under `$LANEKIT_HOME`:
 
-- `state.json`: `{ "activeProject": "demo" | null }`, which project has its services up.
+- `state.json`: `{ "activeProject": "demo" | null }`, which project has its services up,
+  and `"sessionTier": { "<project>": "<tier>" }`, the `--tier` of the last `lk claim` or
+  `lk start` per project (9.4).
 - `locks/land.lock`, `locks/run-<project>-<lane>.lock`: lock files holding a pid (see 4.4).
 - `runs/<project>/<lane>.json`: runner journal. It names the `agent` that wrote it (absent: `claude-code`); a journal of another agent than the selected one is refused. `.outcome.json`: outcome file. `.result`: the agent's result file (13.1). `.log`:
   appended log (see 8.2).
@@ -375,7 +377,8 @@ is always released on exit, including on failure.
 | --- | --- |
 | `lk store init` | Creates the layout and `counters.json` in an empty remote; refuses if `items/` exists |
 | `lk sync` | Runs sync only |
-| `lk status [--plan <key>]` | Per plan: state, bar and percent; per phase the counts by state, bar and percent, and each non-resolved item (`id state title`, plus `waits_on` and unresolved dependencies). Items with no plan last, and only the unresolved ones. JSON gains `progress` |
+| `lk status [--brief [--lane]]` | The dashboard of bare `lk`; `--brief` a few lines for an agent. See 9.4 |
+| `lk plans [--plan <key>]` | Per plan: state, bar and percent; per phase the counts by state, bar and percent, and each non-resolved item (`id state title`, plus `waits_on` and unresolved dependencies). Items with no plan last, and only the unresolved ones. JSON gains `progress` |
 | `lk next [--lane dev\|server] [-n N]` | The first N eligible tasks (default 5) with stamp, tier (when set) and paths. JSON gains `role`, `tier`, `effort` |
 | `lk next --take --max-tier <t> [--as <actor>] [--lane dev\|server] [--skip <ids>] [--allow-held]` | Claims the first task a session of tier `t` may take and prints `<id>:<plan>:<model>`; exit 3 when none fits, exit 2 while the actor holds a claimed task (unless `--allow-held`). See 3 |
 | `lk inbox [--who <name>] [--format md] [--ids]` | Open questions and `needs-input` tasks, filtered by `waits_on` when `--who` is given, each with the count of items that transitively depend on it, most-blocking first. A row with options ends with them inline: `A) <text>  B) <text>  recommended: A`. JSON rows gain `options` (`[{ key, text }]`) and `recommended`. `--format md` prints the digest of 5.1 |
@@ -895,25 +898,35 @@ exact at 0 and 100 percent and shows a full bar only when `done === total`.
 
 ### 9.4 Dashboard
 
-Bare `lk` prints the dashboard. Colour is used only on a terminal with `NO_COLOR` unset. It
-fits the terminal width and truncates titles with `…`. Sections:
+Bare `lk` and `lk status` print the dashboard. Colour is used only on a terminal with
+`NO_COLOR` unset. It fits the terminal width and truncates titles with `…`. Sections:
 
-- header: the project, and `<landBranch> is N commit(s) ahead of <integrationBranch>` (from
-  the remote-tracking refs; omitted when they are the same branch or either ref is
-  missing); inside a lane, the lane and its claimed item; `paused until ...` when this
-  machine is paused; per registered lane with a journal, `run <lane>: <phase> <id>`;
-- **Now**: all claimed and review tasks by `claimed_by`, with age since `claimed_at`,
-  `stale?` past 24 hours, and `stacked on`. A review row adds the reasons of 13.4 that apply:
-  `red`, `N question(s)` (open questions of its result), `unverified` and `no result`;
-- **Plans**: plans not done; active first, then by plan priority, then key. Each shows bar,
-  percent, weights, in-flight count and forecast, the plan title when it differs from the
-  key, and who is waited on. Plans with nothing eligible and everything waiting go under
-  **Waiting**. An overall line follows;
+- header: `<project> · <machine> · <UTC time> · synced <age> ago` (the age of the last
+  sync of the store checkout, 4.1; `not synced` when there was none); then `<N> commit(s)
+  waiting to be merged into <integrationBranch>` (from the remote-tracking refs; omitted
+  when land and integration branch are the same or either ref is missing); `paused until
+  ...` when this machine is paused; inside a lane, the lane and its claimed item; then the
+  hints, `hint: <text>` each (below);
+- **Now**: one row per claimed task by `claimed_by`, with age since `claimed_at`, `stale?`
+  past 24 hours, `stacked on` and the last log line. Then one line per actor that has
+  tasks in review: `<actor>  N in review, oldest <age>` and, when K of them need attention
+  by 13.4, `, K need(s) a look: lk results`; the actor with the oldest task first. A task
+  in review has no row of its own, and a landed task is never listed. Per registered lane
+  with a journal, `run <lane>: <phase> <id>`;
+- **Plans**: the plans with work left, one line each: bar, percent, weights, in-flight
+  count, who is waited on (or `N task(s) blocked`) and the plan title when it differs from
+  the key. Active first, then by plan priority, then key; the plans with nothing eligible
+  and nothing in flight come last, dim. The first 6, then `and N more plan(s): lk plans`.
+  An overall line follows, with `landed in 7 days: N` (tasks whose `landed_at` is in the
+  last 7 days); then `plans not listed: N done, M dropped, K complete, J with nothing
+  planned (lk plans)` with the non-zero counts: plans in state `done` or `dropped`, and
+  live plans with all their work landed or with no work. The dashboard shows no forecast:
+  `lk plan show` and `lk report` do (9.3, 9.5);
 - **Needs you**: the first 5 inbox lines for the machine `user`, with the total;
-- **Waiting on others** (dim, omitted when empty): the inbox items whose `waits_on` is not
-  the machine `user` (no `waits_on` counts as `unassigned`), grouped by who: `<who>  N
-  item(s), blocks M`, where M sums the dependents of the items. The first 5 groups, by M
-  then N then name;
+- under Needs you, one dim line `waiting on others: <who> N (blocks M), ...` (omitted when
+  empty): the inbox items whose `waits_on` is not the machine `user` (no `waits_on` counts
+  as `unassigned`), grouped by who, where M sums the dependents of the items. The first 5
+  groups, by M then N then name;
 - **Gaps** (only when `gaps` is configured): `N open: <count> <severity>, ...` in severity
   order, `K not re-verified` when K > 0 and `U unreadable` when U > 0; a dim line `last 14
   days: A opened, C closed` when the trend is known (12.5); then the blocking gaps, `<id>
@@ -926,11 +939,39 @@ fits the terminal width and truncates titles with `…`. Sections:
   `claimed_by`, `claimed_at`, `review_at` and `landed_at` and the lane activity records
   (8.10); see 9.6.
 
-JSON output keeps the keys `project`, `paused`, `landAhead`, `runs`, `lane`, `plans`,
-`inbox` and adds `working`, `overall`, `velocity`, `needsYou`, `waitingOnOthers`
-(`[{ who, count, blocks }]`), `gaps` (`null` without a register; else `{ open, bySeverity,
-blocking: [{ id, sentence, surface }], notReverified, unreadable, trend }`), `nextUp` and
-`progress` per plan. The `inbox` holds up to 10 items and the total.
+**Hints.** At most three, from fixed rules, in this order:
+
+1. `N in review are merged: lk reconcile --apply`: N tasks in review have the verdict
+   `merged` (7.2) against `origin/<landBranch>` and `origin/<integrationBranch>`;
+2. `N question(s) wait on you: lk ui`: the inbox of the machine `user` holds N items;
+3. `<key> <branch> is not on origin: name a branch that exists in lanekit.json`, once per
+   configured `landBranch` or `integrationBranch` without a remote-tracking ref;
+4. `only <tier> tasks are eligible (N): start a <tier> session in lane <lane>`: there are
+   eligible tasks, every one has a `tier` above the tier of the last session, and
+   `<tier>` is the lowest of them with N tasks. The last session's tier is the `--tier`
+   of the last `lk claim` or `lk start` on this machine for this project (kept in
+   `<LANEKIT_HOME>/state.json`; no hint before the first one). `<lane>` is the first
+   registered lane of the project on this machine that holds no claimed task; `in lane
+   <lane>` is left out when there is none.
+
+Rules 1 and 3 read the refs of the last fetch in a checkout of the project (the lane, the
+project root or a registered lane) and fetch nothing; without a checkout they give no hint.
+
+`lk status --brief` prints the same model in a few lines for an agent, each at most 160
+characters and the whole under 2 KB: the header; inside a lane `lane <name> (<kind>):
+holding <id> <title>` or `no claimed task`; a pause; `now: N claimed, M in review; needs
+you: K; landed in 7 days: L`; `claimed: <actor> <id> <age>; ...` (the first 5, then `and N
+more`); `next: <id> [<tier>] <title>` per task of Next up; and the hints. With `--lane` it
+prints nothing and exits 0 outside a lane; `--lane` without `--brief` is a usage error.
+
+JSON output (the same for `lk`, `lk status` and `lk status --brief`) keeps the keys
+`project`, `paused`, `landAhead`, `runs`, `lane`, `plans`, `inbox` and adds `machine`,
+`syncAgeMs`, `working` (the claimed tasks), `review` (`[{ actor, count, attention,
+oldestAgeMs, oldestSince }]`), `landed`, `hints`, `overall`, `velocity`, `needsYou`,
+`waitingOnOthers` (`[{ who, count, blocks }]`), `gaps` (`null` without a register; else
+`{ open, bySeverity, blocking: [{ id, sentence, surface }], notReverified, unreadable,
+trend }`), `nextUp` and `progress` per plan. The `inbox` holds up to 10 items and the
+total.
 
 ### 9.5 Reports
 
@@ -1004,8 +1045,10 @@ default `STATUS.md` at its root. `--out` must be a relative `.md` path inside th
 outside `items/`, `plans/`, `control/`, `activity/` and `counters.json`; anything else is a
 usage error. The page holds, in order: `# <project> status`; the line `Generated <UTC time>
 by <machine>.`; the land branch line and every paused machine (all `control/*.json`, 8.7);
-**Now** (claimed and review tasks with actor, state, `claimed_at`, `stale?`, `stacked on`
-and the 13.4 reasons); **Plans** (as 9.4, bars as text in backticks, 10 cells); **Needs
+**Now** (as 9.4: claimed tasks with actor, `claimed_at`, `stale?` and `stacked on`, then
+per actor `N in review, oldest since <time>` and how many need a look); **Plans** (as 9.4,
+bars as text in backticks, 10 cells, the finished plans and `Landed in 7 days` as list
+lines, no forecast); **Needs
 <user>** (the inbox digest of 5.1 for the machine `user`, with ids, without the reply
 line); **Waiting on others**; **Results of the last 7 days** (the 13.4 classification:
 the tasks that need attention with their reasons, then the count that finished cleanly);
@@ -1477,11 +1520,18 @@ review, budget, chars, task, sections: [{ key, title, text }], dropped, text }`.
 
 ### 13.3 `lk agent-guide`
 
-`lk agent-guide [--format md]` needs no project. It prints `lanekit <version> agent guide`, a
+`lk agent-guide [--format md] [--hook]` needs no project. It prints `lanekit <version> agent guide`, a
 blank line and the file `docs/agent-guide.md` verbatim (at most 70 lines): the loop, the
 result file, what to do when stuck and what never to do. The test suite checks that every
 command and flag the guide names exists. A project refers to the command instead of
 copying the text. JSON: `{ version, text }`.
+
+With `--hook` it prints instead a Claude Code `SessionStart` hook as JSON, `{ "hooks": {
+"SessionStart": [{ "hooks": [{ "type": "command", "command": "lk status --brief --lane
+2>/dev/null || true" }] }] } }`, for the user's settings file (not the project's). The
+session then starts with the brief status of 9.4 when it starts inside a lane, and with
+nothing anywhere else, a failing `lk` included. lanekit prints the hook; it never writes a
+settings file.
 
 ### 13.4 `lk results`
 
