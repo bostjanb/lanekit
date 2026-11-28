@@ -6,6 +6,8 @@ and command behaviour may change between minor versions.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-11-28
+
 ### Added
 
 - `lk reconcile`: marks the tasks in review as landed when git shows their work in the land
