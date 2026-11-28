@@ -1,4 +1,5 @@
 import { UsageError } from "../errors.mjs";
+import { afterHold } from "../eligibility.mjs";
 import { asList, getRecord, isResolved, numberOf } from "../items.mjs";
 import { bar, forecast, forecastText, percentText, planProgress } from "../progress.mjs";
 import { itemWaves, wavesLines } from "../waves.mjs";
@@ -56,9 +57,12 @@ export function run(ctx) {
     .filter((p) => p.items.length);
   const head = { key, title: plan.fm.title, state: plan.fm.state, percent: mine.nothingPlanned ? null : mine.percent, forecast: forecastText(mine.forecast, { callout: false }) };
   const waves = itemWaves(state, items.map((r) => r.stem));
-  const json = { ...head, phases, waves };
+  const after = asList(plan.fm.after).map((ref) => ({ ref, hold: afterHold(state, ref) }));
+  const afterText = after.length ? `after ${after.map((a) => a.hold ?? `${a.ref} is over`).join(", ")}` : null;
+  const json = { ...head, ...(after.length ? { after } : {}), phases, waves };
   if (format === "md") {
     const out = [`# ${head.title} (${key})`, "", `${head.state}, ${percentText(mine)}. Forecast: ${head.forecast}.`];
+    if (afterText) out.push("", `Starts ${afterText}.`);
     for (const p of phases) {
       out.push("", `## ${p.phase ?? "No phase"}`, "");
       if (p.bar) out.push(`\`${p.bar}\` ${p.percent === null ? "nothing planned" : `${p.percent}%`}. Forecast: ${p.forecast}.`, "");
@@ -68,6 +72,7 @@ export function run(ctx) {
     return { text: out.join("\n"), json };
   }
   const out = [`plan ${key} [${head.state}] ${head.title}  ${bar(mine.done.weight, mine.inFlight.weight, mine.total.weight, BAR)} ${percentText(mine)}  ${head.forecast}`];
+  if (afterText) out.push(`  ${afterText}`);
   for (const p of phases) {
     out.push(`  ${p.phase ?? "(no phase)"}${p.bar ? `  ${p.bar} ${p.percent === null ? "nothing planned" : `${p.percent}%`}  ${p.forecast}` : ""}`);
     for (const i of p.items) out.push(`    ${plain(i)}`);

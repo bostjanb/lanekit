@@ -8,6 +8,10 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- Plans take `after: [<plan> | <plan>:<phase> | <id>]`, the owner's sequencing. A task of the
+  plan is not eligible until every entry is over; `depends_on` is unchanged.
+  `lk plan after <key> add|rm <ref>` edits the list, `lk plan after <key>` and
+  `lk plan show` say what each entry still waits for. See SPEC 3.
 - `lk demo [<dir>]` makes a throwaway workspace in a minute: a local store with a sample plan
   of a dozen tasks in every state, and the lanes `a` and `b` of a tiny sample repository, so
   `lk`, `lk ui` and `lk plan show greeter` have something to show. `lk demo --remove` deletes

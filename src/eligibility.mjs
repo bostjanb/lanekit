@@ -26,12 +26,32 @@ export function sharedSerialPath(config, a, b) {
   return (config.serialPaths ?? []).find((s) => pathsOverlap([s], a) && pathsOverlap([s], b)) ?? null;
 }
 
+const settled = (r) => r.fm.state === "dropped" || (r.fm.kind === "task" ? r.fm.state === "landed" : r.fm.state === "answered");
+
+// Whether one entry of a plan's `after` still holds the plan back, and why (SPEC 3). A plan
+// or a phase is over when the plan is done, or it has tasks and each is landed or dropped.
+export function afterHold(state, ref) {
+  const [id, phase] = String(ref).split(":");
+  const rec = state.byId.get(id);
+  if (!rec) return `${ref} is unknown`;
+  if (rec.fm.state === "dropped") return `${ref} is dropped`;
+  if (rec.fm.kind !== "plan") return isResolved(state, id) ? null : `${ref} is ${rec.fm.state}`;
+  if (rec.fm.state === "done") return null;
+  const items = state.records.filter((r) => r.dir === "items" && r.fm.plan === id && (phase === undefined || r.fm.phase === phase));
+  const left = items.filter((r) => !settled(r)).length;
+  if (items.some((r) => r.fm.kind === "task") && left === 0) return null;
+  return left ? `${ref} has ${left} item${left === 1 ? "" : "s"} left` : `${ref} has no tasks yet`;
+}
+
+export const afterHolds = (state, plan) => asList(plan.fm.after).map((ref) => afterHold(state, ref)).filter(Boolean);
+
 export function ineligibility(state, task, lane, { stacked = false } = {}) {
   const { fm } = task;
   const reasons = [];
   if (fm.state !== "open") reasons.push(`state is ${fm.state}`);
   const plan = state.byId.get(fm.plan);
   if (plan?.fm.kind === "plan" && PLAN_HOLDS.includes(plan.fm.state)) reasons.push(`plan ${plan.stem} is ${plan.fm.state === "waiting" ? "paused" : plan.fm.state}`);
+  if (plan?.fm.kind === "plan") for (const hold of afterHolds(state, plan)) reasons.push(`plan ${plan.stem} is after ${hold}`);
   const bases = stacked ? stackBases(state, task) : [];
   const dependencyBases = stacked ? stackableBases(state, task) : [];
   for (const dep of asList(fm.depends_on)) {

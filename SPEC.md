@@ -249,6 +249,7 @@ byte for byte. A malformed line is an error with file and line number.
 | `plan` | task, question | optional; must name an existing plan |
 | `phase` | task, question | optional string; if the plan lists `phases`, must be one of them |
 | `phases` | plan | optional list of phase keys, in order |
+| `after` | plan | optional list of `<plan>`, `<plan>:<phase>` or item ids the plan is sequenced after (section 3). An unknown id or phase, or the plan itself, is a defect |
 | `depends_on` | all | list of ids: store items, plans or gap ids |
 | `waits_on` | all | optional free string naming who must act (`user`, `client`, ...) |
 | `lane` | task | `dev`, `server` or `any`; default `any` |
@@ -366,8 +367,24 @@ A task is eligible for lane kind L when all of these hold:
 - `waits_on` is empty;
 - its plan is not `draft`, `paused`, `done` or `dropped` (`plan <key> is <state>`; a task without a
   plan, or whose plan is `proposed` or `active`, passes);
+- every entry of its plan's `after` is over (`plan <key> is after <entry> <why>`; see
+  "Sequencing" below);
 - `lane` is `any` or L (no L given: any lane);
 - its `paths` do not overlap the `paths` of any task in state `claimed` or `review`.
+
+**Sequencing.** A plan's `after` is the owner's order between plans; `depends_on` stays the
+technical dependency and is not changed by it. An entry is `<plan>`, `<plan>:<phase>` or an
+item id. It is over when: an item is resolved (a task `landed`, a question `answered`); a
+plan is `done`, or has at least one task and every task and question of it is landed,
+answered or dropped; a phase likewise, counting only the items of that phase, or its plan is
+`done`. An entry that is `dropped`, or a plan or phase with no task yet, holds the plan
+until the owner removes the entry. A task that is already claimed is not touched.
+`lk plan after <key> add|rm <ref>` edits the list in one commit, `plan(<key>): after <ref>`
+or `plan(<key>): no longer after <ref>`; `add` refuses an unknown id, a phase the plan does
+not have, the plan itself or one of its own items, a dropped entry, and an entry whose plan
+already waits for this one. `lk plan after <key>` lists each entry with `over` or the
+reason it holds. `lk plan show` names the entries under the plan's first line. `lk plan
+apply` does not change `after`.
 
 Two paths overlap when they are equal or one is a directory prefix of the other on a path
 segment boundary: `src/a/` overlaps `src/a/b.ts`; `src/a` does not overlap `src/ab`. A path
@@ -498,6 +515,7 @@ is always released on exit, including on failure.
 | `lk release <id>` | `claimed` to `open`, clears the claim |
 | `lk note <id> <text>` | Appends `- <YYYY-MM-DD> <actor>: <text>` to the `## Log` section of any item (task, question or plan), creating the section before `## Runs` when it is missing; one commit `note(<id>): <text>`. The text may be given as several words; an empty text or an unknown id is a usage error. `lk show` prints `Last log: <line>` after the file (JSON `lastLog`), and the dashboard shows the last log line of each task in Now under its row. `lk check` warns about every item whose `summary` is longer than 300 characters (`<id> has a summary of <n> characters (over 300)`): the summary is one short sentence, progress goes to `lk note` |
 | `lk plan pause\|resume\|drop\|reopen\|done\|rework <key> [--note <text>]` | Moves a plan to the next state and commits `plan(<key>): <paused\|resumed\|dropped\|reopened\|done\|sent back to draft>[: <note>]`; with `--note` a dated line `<actor>: <verb>: <note>` is appended to the plan's `## Log`. Allowed moves: `pause` from `proposed` or `active` to `paused`; `resume` from `paused` to `active`; `drop` from `draft`, `proposed`, `active` or `paused` to `dropped`; `reopen` from `done` or `dropped` to `active`; `done` from `proposed`, `active` or `paused` to `done`; `rework` from `proposed`, `active` or `paused` to `draft`. Any other move is a usage error naming the state. A task of a plan that is `draft`, `paused`, `done` or `dropped` is not eligible (section 3), so `lk next`, `lk claim`, `lk start` and the runner skip it; a task already claimed is not touched. `lk plan apply` keeps the plan's `## Log` when the document has none. JSON `{ id, state }` |
+| `lk plan after <key> [add\|rm <ref>]` | Lists, adds to or removes from the plan's `after` (section 3). JSON `{ id, after }` |
 | `lk plan new --draft <title> [--body <text> \| --edit]` | Creates a plan in state `draft` (id from the title, as `lk new plan`) to be worked out from free text: the body is `--body`, or what `$VISUAL`, `$EDITOR` or `vi` leaves in a temporary file with `--edit`; `--body` and `--edit` exclude each other. Prints the id; commit `plan(<id>): new draft`. The dashboard lists a draft under Plans as `draft <key> <title> needs planning` (the status page as `Draft <key>`); it is not counted as a plan with nothing planned. A paused plan keeps its row with `paused` |
 | `lk park <id> --note <text> [--patch <file>]` | The same change as `lk release`, in the same write, plus a `## Parked` section appended to the body: the note, `Patch: <absolute path>` when `--patch` is given, and `Parked by <claimed_by> at <ISO time>.` The patch must be an existing file; the store records only its path. The commit is `park(<id>): <title>`. A queue parks a task that stopped or failed (`docs/queue.md`). JSON: `{ id, note, patch, claimed_by }` |
 | `lk done <id> [--landed] [--commits <range>] [--result <text>] [--result-file <path>] [--note <text>] [--nothing-to-merge] [--force]` | `claimed` to `review`, or `claimed`/`review` to `landed` with `--landed`; appends a run record. With `--landed` and `gaps` configured it prints `reminder: <id> closes <gap>, which is still open: run lk gap close <gap> and commit it` for each gap the task `closes` that is still open; the JSON holds them as `openGaps`. Inside a lane, with no `--landed` and no `--commits`, `done` checks for work to merge: when the lane has no commit past `origin/<landBranch>` and `origin/review/<id>` does not exist, a task that declares no `paths` goes to `landed` (run record `landed result=no commits past origin/<landBranch> and no review branch — nothing to merge`); a task that declares `paths` is refused with exit 2 and a hint unless `--nothing-to-merge` is given |

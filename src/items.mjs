@@ -49,7 +49,7 @@ const KEYS = {
     "answer_option",
   ],
   question: [...COMMON, "handle", "plan", "phase", "answered_at", "options", "recommended", "answer_option"],
-  plan: [...COMMON, "phases", "exit", "priority"],
+  plan: [...COMMON, "phases", "after", "exit", "priority"],
 };
 export const ORDER = [
   "id",
@@ -60,6 +60,7 @@ export const ORDER = [
   "plan",
   "phase",
   "phases",
+  "after",
   "depends_on",
   "waits_on",
   "options",
@@ -80,7 +81,7 @@ export const ORDER = [
   "created",
 ];
 const ALL_KEYS = new Set([...ORDER, "claimed_by", "claimed_at", "review_at", "landed_at", "answered_at", "answer_option", "stacked_on", "result_red", "precheck", "agent_runs", "agent_turns", "agent_cost", "agent_cost_unit", "agent_tier"]);
-export const LIST_KEYS = ["phases", "depends_on", "paths", "needs", "closes", "stacked_on", "options"];
+export const LIST_KEYS = ["phases", "after", "depends_on", "paths", "needs", "closes", "stacked_on", "options"];
 const REQUIRED = ["id", "kind", "title", "state", "created"];
 export const NEED = /^[a-z0-9][a-z0-9_-]*$/;
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -198,6 +199,18 @@ export function isResolved(state, id) {
   const r = state.byId.get(id);
   if (r) return RESOLVED[r.fm.kind] === r.fm.state;
   return state.gaps.get(id) === "closed";
+}
+
+// What is wrong with one entry of a plan's `after`: <plan>, <plan>:<phase> or <id> (SPEC 3).
+export function afterDefect(state, key, ref) {
+  const [id, phase, ...rest] = ref.split(":");
+  const rec = state.byId.get(id);
+  if (rest.length || phase === "") return "is not <plan>, <plan>:<phase> or <id>";
+  if (!rec) return "unknown id";
+  if (phase !== undefined && rec.fm.kind !== "plan") return `${id} is not a plan`;
+  if (phase !== undefined && !asList(rec.fm.phases).includes(phase)) return `plan ${id} has no phase ${phase}`;
+  if (id === key || (rec.fm.kind !== "plan" && rec.fm.plan === key)) return "is the plan itself";
+  return null;
 }
 
 export function isKnown(state, id) {
@@ -318,6 +331,10 @@ export function findDefects(state) {
     }
     for (const dep of asList(fm.depends_on)) {
       if (!isKnown(state, dep)) at(`depends_on unknown id ${dep}`);
+    }
+    for (const ref of asList(fm.after)) {
+      const defect = afterDefect(state, stem, String(ref));
+      if (defect) at(`after ${ref}: ${defect}`);
     }
     if (kind && STATES[kind] && !isResolved(state, stem) && fm.state !== "dropped") {
       for (const dep of asList(fm.depends_on)) {
