@@ -3,6 +3,7 @@ import { git, gitTry } from "../git.mjs";
 import { claimedTasks, machineClaims, refuseIfDirty, requireKey, requireLane } from "../lanes.mjs";
 import { takeLock } from "../lock.mjs";
 import { heavyOf } from "../heavy.mjs";
+import { requireFullSet } from "../profile.mjs";
 import { runCommands } from "../shell.mjs";
 import { refuseRed } from "../result.mjs";
 import { markDone, reminderLines } from "./done.mjs";
@@ -62,6 +63,7 @@ export function landAndMark(ctx, cwd, target, id) {
 
 export function run(ctx) {
   const lane = requireLane(ctx, "lk land");
+  requireFullSet(ctx.project, "lk land");
   const target = ctx.values.to ?? requireKey(ctx.project.landBranch, "landBranch");
   if (target === ctx.project.integrationBranch && ctx.project.landBranch !== target) {
     throw new Refused(`landBranch is ${ctx.project.landBranch}; ${target} is only changed by a merge request`);

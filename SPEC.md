@@ -129,6 +129,7 @@ A top-level key of the settings other than those below is an error naming the ke
 | `lane.pathTemplate` | optional; where `lk lane create` clones, default `{parent}/{dir}-lane-{lane}`; see 6.1 |
 | `gate` | optional list of commands run before a push |
 | `precheck` | optional list of commands run by `lk precheck` and by the runner before it publishes for review (13.6) |
+| `sets` | optional named check sets that a machine profile picks with `set` (1.4) |
 | `services.up`, `services.down` | optional lists of commands |
 | `run` | optional runner settings (see 8.1) |
 | `agent` | optional; `tiers` (ordered list of lowercase names, last = strongest, default `["fast","standard","deep"]`), `efforts` (default `["low","medium","high"]`), `models` (tier or `default` to model name) and `rules` (path inside the project of the standing rules for agents, printed by `lk brief`). Unknown keys are errors |
@@ -166,6 +167,41 @@ projects are added or removed, keeping unknown keys and 2-space JSON.
 
 `kind` is `dev` or `server` (default `dev`). A lane name matches `^[a-z0-9]+$`. Paths may
 start with `~/`.
+
+#### Machine profiles
+
+The store may hold one profile per machine, `config/machines/<machine>.json`, named after
+`machine` of the machine file (a name of letters, digits, `.`, `_` and `-`; any other name
+has no profile). Every machine reads its own after the sync, so a profile is changed from
+any machine. All keys are optional; an unknown key is a usage error.
+
+| Key | Rule |
+| --- | --- |
+| `tiers` | the tiers of `agent.tiers` this machine takes by itself. Absent: all |
+| `roles` | the roles it takes by itself; a task without a role is taken. Absent: all |
+| `lanes` | positive integer; replaces `maxActiveLanes` of the machine file |
+| `heavy` | command prefixes; replaces `runner.heavy` of the machine file (13.5) |
+| `heavySlots` | positive integer, default 1: how many heavy commands run at once (13.5) |
+| `minFreeMemMb` | replaces `runner.minFreeMemMb` of the machine file |
+| `env` | `{ NAME: "value" }`, set in the environment of `lk` and so of every command it runs |
+| `set` | `full` (default), or the name of a set of the project settings |
+
+Project settings key `sets`: `{ "<name>": { "gate"?: [...], "precheck"?: [...] } }`, the
+name lowercase and not `full`. On a machine whose profile names a set, the `gate` and the
+`precheck` of that set replace the project's; a list the set does not name stays the
+project's. Under a set other than `full`, `lk land` exits 2 (nothing reaches a branch on
+less than the full gate), and the runner records `gate=pass(<set>)`.
+
+"Takes by itself" is `lk next --take` and the runner: a task whose tier is not in `tiers`
+(a task without a tier counts as the strongest tier), or whose `role` (or the role of a
+legacy stamp) is not in `roles`, is skipped; the runner logs why. `lk claim` and
+`lk start` with an id are a person's choice and are not narrowed.
+
+`lk config get --machine <name> [<key>]` prints a profile (exit 1 when the store has none),
+and `lk config set --machine <name> <key> <value>` or `--unset` changes one key of it,
+creating the file, validated like the file, in one commit `config: set <name> <key>
+(<actor>)`; it works wherever the project settings are. `lk check` lists each profile that
+cannot be read as a defect.
 
 ### 1.5 Local state
 
@@ -428,7 +464,7 @@ is always released on exit, including on failure.
 | --- | --- |
 | `lk store init` | Creates the layout and `counters.json` in an empty remote; refuses if `items/` exists |
 | `lk sync` | Runs sync, then writes the workspace guide when it changed (1.3) |
-| `lk config get [<key>]`, `lk config set <key> <value>`, `lk config set <key> --unset`, `lk config migrate [--workspace <dir>]`, `lk workspace sync [--force]` | See 1.3 |
+| `lk config get [--machine <name>] [<key>]`, `lk config set [--machine <name>] <key> <value>`, `lk config set [--machine <name>] <key> --unset`, `lk config migrate [--workspace <dir>]`, `lk workspace sync [--force]` | See 1.3 |
 | `lk status [--brief [--lane]]` | The dashboard of bare `lk`; `--brief` a few lines for an agent. See 9.4 |
 | `lk plans [--plan <key>]` | Per plan: state, bar and percent; per phase the counts by state, bar and percent, and each non-resolved item (`id state title`, plus `waits_on` and unresolved dependencies). Items with no plan last, and only the unresolved ones. JSON gains `progress` |
 | `lk next [--lane dev\|server] [-n N]` | The first N eligible tasks (default 5) with stamp, tier (when set) and paths. JSON gains `role`, `tier`, `effort` |
@@ -1637,7 +1673,9 @@ exclusive` with a name in that list runs its command without waiting for itself.
 Machine file key `runner.heavy` (8.1) lists command prefixes. A `gate` command of `lk land` and
 `lk accept`, a `precheck` command (13.6), and the same commands in the runner, that start with
 one of the prefixes (after the `{lane}` and `{base}` expansion and leading white space) run
-under the lock `heavy` automatically, with the same waiting line. When the lock `heavy` is
+under the lock `heavy` automatically, with the same waiting line. With `heavySlots` N in the
+machine profile (1.4) they take the first free of the locks `heavy`, `heavy-2` to
+`heavy-N`, and wait when all are held. When the lock `heavy` is
 already held by an ancestor (`LANEKIT_EXCLUSIVE_HELD`), no second lock is taken.
 
 ### 13.6 `lk precheck`

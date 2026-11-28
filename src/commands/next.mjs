@@ -27,7 +27,7 @@ function take(ctx, lane) {
   const pick = (state) => {
     const held = state.records.find((r) => r.fm.kind === "task" && r.fm.state === "claimed" && r.fm.claimed_by === actor);
     if (held && !values["allow-held"]) throw new Refused(`${actor} still holds ${held.stem}; finish, park or release it first, or pass --allow-held`);
-    const rec = takeableTasks(state, lane, maxTier).find((r) => !skip.has(r.stem));
+    const rec = takeableTasks(state, lane, maxTier, ctx.machine.profile).find((r) => !skip.has(r.stem));
     if (!rec) throw new NothingToTake();
     taken = { id: rec.stem, plan: rec.fm.plan ?? null, model: resolveModel(state.config, rec).model, tier: rec.fm.tier ?? null, stamp: rec.fm.stamp ?? null, claimed_by: actor };
     return rec.stem;

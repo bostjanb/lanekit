@@ -7,7 +7,7 @@ import { gitTry } from "./git.mjs";
 import { DEFAULT_EFFORTS, DEFAULT_TIERS } from "./tiers.mjs";
 import { MIN_VERSION_FORMAT } from "./version.mjs";
 
-const KNOWN = ["project", "idPrefix", "store", "gaps", "branches", "integrationBranch", "landBranch", "lane", "gate", "services", "stamps", "run", "agent", "precheck", "minVersion"];
+const KNOWN = ["project", "idPrefix", "store", "gaps", "branches", "integrationBranch", "landBranch", "lane", "gate", "services", "stamps", "run", "agent", "precheck", "minVersion", "sets"];
 
 function findUp(start, name) {
   for (let dir = start; ; dir = path.dirname(dir)) {
@@ -21,7 +21,7 @@ function nonEmptyString(v) {
   return typeof v === "string" && v !== "";
 }
 
-function stringList(file, name, v) {
+export function stringList(file, name, v) {
   if (v === undefined) return [];
   if (!Array.isArray(v) || v.some((x) => !nonEmptyString(x))) {
     throw new UsageError(`${file}: "${name}" must be a list of non-empty strings`);
@@ -29,13 +29,13 @@ function stringList(file, name, v) {
   return v;
 }
 
-function plainObject(file, name, v) {
+export function plainObject(file, name, v) {
   if (v === undefined) return {};
   if (v === null || typeof v !== "object" || Array.isArray(v)) throw new UsageError(`${file}: "${name}" must be an object`);
   return v;
 }
 
-function int(file, name, v, fallback, min) {
+export function int(file, name, v, fallback, min) {
   if (v === undefined) return fallback;
   if (!Number.isInteger(v) || v < min) throw new UsageError(`${file}: "${name}" must be an integer >= ${min}`);
   return v;
@@ -47,7 +47,7 @@ function bool(file, name, v, fallback) {
   return v;
 }
 
-function number(file, name, v, fallback) {
+export function number(file, name, v, fallback) {
   if (v === undefined) return fallback;
   if (typeof v !== "number" || !Number.isFinite(v) || v < 0) throw new UsageError(`${file}: "${name}" must be a number >= 0`);
   return v;
@@ -65,7 +65,7 @@ function oneOf(file, name, v, allowed, fallback) {
   return v;
 }
 
-function onlyKeys(file, name, obj, allowed) {
+export function onlyKeys(file, name, obj, allowed) {
   for (const key of Object.keys(obj)) {
     if (!allowed.includes(key)) throw new UsageError(`${file}: unknown key "${name}.${key}"`);
   }
@@ -266,7 +266,7 @@ function locate(start) {
   }
 }
 
-function readObject(file, text) {
+export function readObject(file, text) {
   let json;
   try {
     json = JSON.parse(text ?? fs.readFileSync(file, "utf8"));
@@ -303,6 +303,20 @@ function parseBranches(file, json) {
   return { base: base.value, work: work.value ?? base.value, keys: { base: base.key, work: work.key } };
 }
 
+// The named check sets a machine profile may run in place of the full gate and precheck.
+function parseSets(file, v) {
+  const sets = plainObject(file, "sets", v);
+  const out = {};
+  for (const [name, set] of Object.entries(sets)) {
+    if (!/^[a-z][a-z0-9-]*$/.test(name) || name === "full") throw new UsageError(`${file}: "sets.${name}" must have a lowercase name other than full`);
+    const s = plainObject(file, `sets.${name}`, set);
+    onlyKeys(file, `sets.${name}`, s, ["gate", "precheck"]);
+    out[name] = {};
+    for (const key of ["gate", "precheck"]) if (s[key] !== undefined) out[name][key] = stringList(file, `sets.${name}.${key}`, s[key]);
+  }
+  return out;
+}
+
 // The settings of a project, from the JSON of a lanekit.json or of the store's
 // config/project.json. `agentsBase` is where agent.rules and the prompts are resolved.
 function parseSettings(file, json, agentsBase, where) {
@@ -332,6 +346,7 @@ function parseSettings(file, json, agentsBase, where) {
     lane: { setup: stringList(file, "lane.setup", lane.setup), copy: stringList(file, "lane.copy", lane.copy), pathTemplate: parsePathTemplate(file, lane.pathTemplate) },
     gate: stringList(file, "gate", json.gate),
     precheck: stringList(file, "precheck", json.precheck),
+    sets: parseSets(file, json.sets),
     run,
     agent,
     services: { up: stringList(file, "services.up", services.up), down: stringList(file, "services.down", services.down) },

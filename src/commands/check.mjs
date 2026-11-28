@@ -2,6 +2,7 @@ import { brokenStacks, CLAIM_STALE_HOURS, gapClosures, holders, legacyStamps, lo
 import { missingBranches } from "../hints.mjs";
 import { findDefects } from "../items.mjs";
 import { resolveTargets } from "../merged.mjs";
+import { profileDefects } from "../profile.mjs";
 import { collisions, handEdit } from "../workspace.mjs";
 import { checkout } from "./reconcile.mjs";
 
@@ -51,7 +52,7 @@ export function settingsWarnings(ctx) {
 }
 
 export function run(ctx) {
-  const defects = findDefects(ctx.state).map((d) => d.msg);
+  const defects = [...findDefects(ctx.state).map((d) => d.msg), ...profileDefects(ctx.store.dir, ctx.project)];
   const warn = [...warnings(ctx.state), ...settingsWarnings(ctx)];
   const lines = defects.length ? [...defects, `${defects.length} defect(s)`] : ["ok"];
   return {

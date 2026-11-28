@@ -23,6 +23,7 @@ import { resolveModel } from "./tiers.mjs";
 import { shortOf } from "./resources.mjs";
 import { expandCommand } from "./shell.mjs";
 import { heavyOf, hold } from "./heavy.mjs";
+import { profileRefusal } from "./profile.mjs";
 import { waitingLine } from "./lock.mjs";
 import { recordPrecheck } from "./commands/precheck.mjs";
 import { tailOf } from "./precheck.mjs";
@@ -376,7 +377,7 @@ async function gate(t, j) {
       return fixRound(t, j, [`gate command failed: ${line}\n${tailLines(output, 200)}`], `gate failed (${line})`);
     }
   }
-  j.gate = "pass";
+  j.gate = t.ctx.project.checkSet && t.ctx.project.checkSet !== "full" ? `pass(${t.ctx.project.checkSet})` : "pass";
   j.phase = "publish";
   save(t, j);
   return "next";
@@ -532,8 +533,9 @@ async function locked(t) {
     } else {
       let next = eligibleTasks(state, "server").find((r) => {
         const { model, why } = resolveModel(project, r);
-        if (model === null) t.log(`not starting ${r.stem}: ${why}`);
-        return model !== null;
+        const refusal = model === null ? why : profileRefusal(project, machine.profile, r);
+        if (refusal !== null) t.log(`not starting ${r.stem}: ${refusal}`);
+        return refusal === null;
       });
       const fallback = next ? false : idleWork(t, state);
       if (!next && !fallback) {

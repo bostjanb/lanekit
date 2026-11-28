@@ -323,8 +323,8 @@ This table is generated from the `meta` block of each command.
 | --- | --- |
 | `lk store init` | Create the store layout in an empty remote |
 | `lk sync` | Sync the store checkout with its remote; rewrite the workspace guide when it changed |
-| `lk config get [<key>]` | Print the project settings, or one of them by dotted key, and where they are read from |
-| `lk config set <key> <value> \| lk config set <key> --unset` | Change one project setting in the store by dotted key; the value is JSON, or a plain string |
+| `lk config get [--machine <name>] [<key>]` | Print the project settings, or with --machine that machine's profile, or one key of them, and where they are read from |
+| `lk config set [--machine <name>] <key> <value> \| lk config set [--machine <name>] <key> --unset` | Change one project setting in the store by dotted key, or with --machine one key of that machine's profile; the value is JSON, or a plain string |
 | `lk config migrate [--workspace <dir>]` | Move the settings of lanekit.json into the store; write the workspace file that finds the store |
 | `lk workspace sync [--force]` | Write the workspace AGENTS.md from the store's guide, and a CLAUDE.md that imports it |
 | `lk new <task\|question\|plan> --title <text> [--id <slug>] [--plan <key>] [--phase <p>] [--phases a,b] [--depends a,b] [--waits-on <who>] [--lane dev\|server\|any] [--stamp <s>] [--role <word>] [--tier <t>] [--effort <e>] [--paths a,b] [--closes a,b] [--exit <s>] [--priority <n>] [--estimate <points>] [--summary <text>] [--internal] [--body <text>]`<br>`lk new --batch <file.json>` | Create an item, or many with --batch |
@@ -678,6 +678,7 @@ This file sits in the project repo. lanekit finds it by walking up from the work
 | `lane.pathTemplate` | Where `lk lane create` puts the clone. Default `{parent}/{dir}-lane-{lane}`, which is `<project dir>-lane-<name>`. `{parent}` is the directory above the project directory, `{dir}` its name, `{project}` the project key and `{lane}` the lane name. A project kept as `~/dev/demo/main` with lanes in `~/dev/demo/lane-a` says `{parent}/lane-{lane}`. A path inside or around another lane is refused. |
 | `gate` | Commands that `lk land` runs before it pushes. The first failure stops the landing. |
 | `precheck` | Cheap commands that `lk precheck` runs in a lane, with the same placeholders as `gate`. The runner runs them before it publishes for review. |
+| `sets` | Named lighter check sets, `{ "<name>": { "gate": [...], "precheck": [...] } }`. A machine profile picks one with `set`. See "Machine profiles". |
 | `services.up`, `services.down` | Commands for `lk up` and `lk down`. |
 | `run` | Settings of the unattended runner. See below. |
 | `agent` | Optional. `tiers`, `efforts`, `models` and `rules` for agents. See Agents. |
@@ -700,6 +701,33 @@ Change a setting with `lk config set gate '["npm test"]'` or `lk config set bran
 Write the guide for agent sessions at the workspace root in `config/agents/AGENTS.md` of the store. `lk workspace sync` writes it to `AGENTS.md` in the workspace with a `CLAUDE.md` that imports it; `lk sync` keeps both current. Neither overwrites a file that lk did not write, unless you pass `--force`.
 
 `lk check` also warns when a configured branch is not on the remote, and when two configured branch names cannot both exist (git cannot hold `lanekit` beside `lanekit/next`).
+
+### Machine profiles
+
+What a machine takes and how hard it may work is kept in the store, one file per machine: `config/machines/<machine>.json`. You change it from any machine, and the machine reads it at its next sync.
+
+```
+lk config set --machine server tiers '["fast","standard"]'
+lk config set --machine server lanes 4
+lk config set --machine server heavySlots 2
+lk config set --machine server env.NODE_OPTIONS --max-old-space-size=4096
+lk config set sets.light '{"gate":["npm run test:unit"]}'
+lk config set --machine server set light
+lk config get --machine server
+```
+
+| Key | Meaning |
+| --- | --- |
+| `tiers` | The tiers that `lk next --take` and the runner take on this machine. Default: all. A task without a tier counts as the strongest. |
+| `roles` | The roles they take. A task without a role is always taken. Default: all. |
+| `lanes` | The most tasks the machine holds claimed at once. Replaces `maxActiveLanes` of the machine file. |
+| `heavy` | Command prefixes that are heavy. Replaces `runner.heavy` of the machine file. |
+| `heavySlots` | How many heavy commands run at once. Default 1. |
+| `minFreeMemMb` | The memory floor of the runner. Replaces `runner.minFreeMemMb`. |
+| `env` | Environment variables for every command that `lk` runs on this machine. |
+| `set` | `full` (the default) or the name of a set under `sets` in the project settings. |
+
+A set gives a lighter `gate`, a lighter `precheck` or both, for a machine that cannot run the full ones. A machine on a lighter set does not land: `lk land` refuses there, and its work goes to review with `lk done`, to be gated in full on a machine that runs the `full` set. With a profile, the machine file needs only the machine's name, its lanes and its projects. Claiming a task by id with `lk claim` or `lk start` is not narrowed by the profile.
 
 ### `machine.json`
 

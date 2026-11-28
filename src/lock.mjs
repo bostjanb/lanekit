@@ -61,11 +61,22 @@ function timedOut(holder, waitSec) {
   return new Refused(`gave up after ${waitSec}s ${waitingLine(holder)}`);
 }
 
+// The first free lock among `names`, or the holder of the first one.
+function tryAny(home, names, info) {
+  let first = null;
+  for (const name of [names].flat()) {
+    const r = tryLock(home, name, info);
+    if (r.release) return r;
+    first ??= r;
+  }
+  return first;
+}
+
 export async function waitLock(home, name, { info, waitSec = null, onWait = () => {}, between = () => {} }) {
   const end = waitSec === null ? Infinity : Date.now() + waitSec * 1000;
   let told = false;
   for (;;) {
-    const r = tryLock(home, name, info);
+    const r = tryAny(home, name, info);
     if (r.release) return r.release;
     if (!told) onWait(r.holder);
     told = true;
@@ -80,7 +91,7 @@ export function waitLockSync(home, name, { info, waitSec = null, onWait = () => 
   const cell = new Int32Array(new SharedArrayBuffer(4));
   let told = false;
   for (;;) {
-    const r = tryLock(home, name, info);
+    const r = tryAny(home, name, info);
     if (r.release) return r.release;
     if (!told) onWait(r.holder);
     told = true;

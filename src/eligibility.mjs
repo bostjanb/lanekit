@@ -1,4 +1,5 @@
 import { PLAN_HOLDS, asList, isResolved, numberOf, pathsOverlap } from "./items.mjs";
+import { profileRefusal } from "./profile.mjs";
 import { agentOf, resolveModel } from "./tiers.mjs";
 
 export function stackableBases(state, task) {
@@ -66,10 +67,10 @@ export function eligibleTasks(state, lane) {
 
 // What `lk next --take` may claim for a session of `maxTier` (SPEC 3): eligible, no stronger
 // than the session, with a model to run on. A task without `tier` is of unknown strength, so
-// only a session of the strongest tier takes it.
-export function takeableTasks(state, lane, maxTier) {
+// only a session of the strongest tier takes it. The machine's profile narrows it further.
+export function takeableTasks(state, lane, maxTier, profile = null) {
   const { tiers } = agentOf(state.config);
   const max = tiers.indexOf(maxTier);
   const rank = (r) => (r.fm.tier === undefined ? tiers.length - 1 : tiers.indexOf(r.fm.tier));
-  return eligibleTasks(state, lane).filter((r) => max >= 0 && rank(r) >= 0 && rank(r) <= max && resolveModel(state.config, r).model !== null);
+  return eligibleTasks(state, lane).filter((r) => max >= 0 && rank(r) >= 0 && rank(r) <= max && resolveModel(state.config, r).model !== null && profileRefusal(state.config, profile, r) === null);
 }

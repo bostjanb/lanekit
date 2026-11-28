@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import { currentLane, defaultBranches, expandHome, laneActor, lanekitHome, loadMachine, loadProject, useStoreConfig } from "../src/config.mjs";
 import { UsageError } from "../src/errors.mjs";
 import { helpText, isCommand, usageText } from "../src/help.mjs";
+import { useProfile } from "../src/profile.mjs";
 import { createStore } from "../src/store.mjs";
 import { requireMinVersion, version } from "../src/version.mjs";
 
@@ -58,6 +59,7 @@ async function main(argv) {
     else store.sync();
   } else if (project?.source === "workspace") store.ensure();
   if (project) useStoreConfig(project, store.dir);
+  if (project) useProfile(machine, project, store.dir);
   if (mode === "write") requireMinVersion(project);
   const lane = project ? currentLane(project, machine, process.cwd()) : null;
   if (project) defaultBranches(project, [lane?.path, project.root, ...machine.lanes.filter((l) => l.project === project.project).map((l) => expandHome(l.path))]);

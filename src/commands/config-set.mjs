@@ -2,14 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseStoreConfig, STORE_CONFIG } from "../config.mjs";
 import { Refused, UsageError } from "../errors.mjs";
+import { hasProfileName, parseProfile, profilePath } from "../profile.mjs";
 
-const USAGE = "lk config set <key> <value> | lk config set <key> --unset";
+const USAGE = "lk config set [--machine <name>] <key> <value> | lk config set [--machine <name>] <key> --unset";
 
 export const meta = {
   usage: USAGE,
-  summary: "Change one project setting in the store by dotted key; the value is JSON, or a plain string",
+  summary: "Change one project setting in the store by dotted key, or with --machine one key of that machine's profile; the value is JSON, or a plain string",
   mode: "write",
-  options: { unset: { type: "boolean" } },
+  options: { unset: { type: "boolean" }, machine: { type: "string" } },
 };
 
 function parseValue(text) {
@@ -43,13 +44,19 @@ export function run(ctx) {
   const { project, store, values, positionals } = ctx;
   const unset = values.unset === true;
   if (positionals.length !== (unset ? 1 : 2)) throw new UsageError(`usage: ${USAGE}`);
-  if (project.source !== "store") throw new Refused(`the settings are in ${project.file}: edit that file, or move them into the store with lk config migrate`);
   const [key, text] = positionals;
+  const { machine } = values;
+  if (machine !== undefined && !hasProfileName(machine)) throw new UsageError(`${machine} is not a machine name`);
+  if (machine === undefined && project.source !== "store") throw new Refused(`the settings are in ${project.file}: edit that file, or move them into the store with lk config migrate`);
+  const rel = machine === undefined ? STORE_CONFIG : profilePath(machine);
   const changed = store.write(() => {
-    const before = fs.readFileSync(path.join(store.dir, STORE_CONFIG), "utf8");
+    const file = path.join(store.dir, rel);
+    const before = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "{}";
     const after = `${JSON.stringify(assign(JSON.parse(before), key, unset ? undefined : parseValue(text)), null, 2)}\n`;
-    parseStoreConfig(store.dir, project, after);
-    return { writes: { [STORE_CONFIG]: after }, message: `config: ${unset ? "unset" : "set"} ${key} (${ctx.actor})`, result: JSON.stringify(JSON.parse(before)) !== JSON.stringify(JSON.parse(after)) };
+    if (machine === undefined) parseStoreConfig(store.dir, project, after);
+    else parseProfile(rel, JSON.parse(after), project);
+    const result = JSON.stringify(JSON.parse(before)) !== JSON.stringify(JSON.parse(after));
+    return { writes: result ? { [rel]: after } : {}, message: `config: ${unset ? "unset" : "set"} ${machine === undefined ? "" : `${machine} `}${key} (${ctx.actor})`, result };
   });
-  return { text: changed ? `${unset ? "unset" : "set"} ${key}` : "unchanged", json: { key, changed } };
+  return { text: changed ? `${unset ? "unset" : "set"} ${key}` : "unchanged", json: { key, machine: machine ?? null, changed } };
 }

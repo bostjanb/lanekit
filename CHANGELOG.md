@@ -8,6 +8,12 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- Machine profiles in the store, `config/machines/<machine>.json`: the tiers and roles a
+  machine takes with `lk next --take` and the runner, `lanes`, `heavy` and `heavySlots`
+  (several heavy commands at once), `minFreeMemMb`, `env`, and `set`, which names a lighter
+  gate and precheck from the new project setting `sets`. `lk config get` and
+  `lk config set` take `--machine <name>`; `lk check` reports a profile it cannot read.
+  `lk land` refuses on a machine that runs a lighter set.
 - The store can hold the project settings: `config/project.json` replaces `lanekit.json`
   once it exists, with the agent rules and prompts in `config/agents/`. A workspace file
   `.lanekit/workspace.json` finds the store from any folder below it. `lk config migrate`
