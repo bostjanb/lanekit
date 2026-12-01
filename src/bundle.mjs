@@ -1,3 +1,4 @@
+import { mainCheckout } from "./config.mjs";
 import { Refused } from "./errors.mjs";
 import { git, gitTry } from "./git.mjs";
 import { heavyOf } from "./heavy.mjs";
@@ -230,9 +231,12 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
       const dropped = gitTry(["push", "origin", `:refs/heads/review/${id}`], { cwd });
       if (dropped.code !== 0) out.warnings.push(`could not delete origin/review/${id}: ${dropped.stderr.trim()}`);
     }
-    for (const line of ctx.machine.profile?.bundle?.after ?? []) {
+    const after = ctx.machine.profile?.bundle?.after ?? [];
+    const main = mainCheckout(project);
+    if (after.length && main === null) out.warnings.push(`bundle.after: skipped, the project has no main checkout (${project.root} is the workspace folder)`);
+    for (const line of main === null ? [] : after) {
       try {
-        runCommands([line], project.root, ctx.lane.name, work, heavyOf(ctx));
+        runCommands([line], main, ctx.lane.name, work, heavyOf(ctx));
       } catch (e) {
         if (!(e instanceof Refused)) throw e;
         out.warnings.push(`bundle.after: ${e.message}`);

@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { GAP_LIMIT_KEYS, GAP_SECTIONS } from "./config.mjs";
+import { GAP_LIMIT_KEYS, GAP_SECTIONS, checkoutOf, real, registerSource } from "./config.mjs";
 import { UsageError } from "./errors.mjs";
 import { FrontmatterError, parse, serialise } from "./frontmatter.mjs";
 import { gitTry } from "./git.mjs";
@@ -77,7 +77,7 @@ export function parseGap(text, rel) {
 }
 
 function gapFrom(config, text, rel, stem, status) {
-  const gap = { id: stem, number: Number(/-(\d+)$/.exec(stem)?.[1] ?? 0), status, rel, issues: [] };
+  const gap = { id: stem, number: Number(/-(\d+)$/.exec(stem)?.[1] ?? 0), status, rel, text, issues: [] };
   try {
     Object.assign(gap, parseGap(text, rel));
   } catch (e) {
@@ -97,41 +97,48 @@ function gapFrom(config, text, rel, stem, status) {
   return gap;
 }
 
-function loadGap(config, file, status) {
-  const rel = path.relative(config.root, file).split(path.sep).join("/");
+function loadGap(config, cwd, file, status) {
+  const rel = path.relative(cwd, file).split(path.sep).join("/");
   return { ...gapFrom(config, fs.readFileSync(file, "utf8"), rel, path.basename(file, ".md"), status), file };
 }
 
-export function gapsDir(config) {
-  return path.resolve(config.root, config.gaps.dir);
+// The checkout the register is written in: the current lane or the main checkout.
+function writeCheckout(config) {
+  if (!checkoutOf(config)) throw new UsageError("the gap register is written in a checkout, and this workspace has no main checkout: run this inside a lane");
+  return checkoutOf(config);
 }
 
-// The ref the dashboard, the reports and `lk gap list` read the register from: origin/<landBranch>
-// as last fetched, when the project names a land branch and the checkout has that ref. Null
-// means the working tree is read.
-export function registerRef(config) {
-  if (!config.landBranch) return null;
-  const ref = `refs/remotes/origin/${config.landBranch}`;
-  return gitTry(["rev-parse", "--verify", "-q", `${ref}^{commit}`], { cwd: config.root }).code === 0 ? ref : null;
+export function gapsDir(config) {
+  return path.resolve(writeCheckout(config), config.gaps.dir);
+}
+
+// A source (registerSource) to read the register from, or the refusal of `what` when there is none.
+export function requireSource(config, source, what) {
+  if (source.cwd !== null) return source;
+  const ref = config.landBranch ? `origin/${config.landBranch}` : "origin/<landBranch>";
+  throw new UsageError(`${what} reads the gap register in a checkout: this workspace has no main checkout and no lane has ${ref}; run it inside a lane`);
 }
 
 const posixDir = (config) => path.posix.normalize(config.gaps.dir.split(path.sep).join("/")).replace(/^\.\/|\/+$/g, "");
 
-// The files of the register as { name, rel, load }, from the working tree or, with `ref`, from
-// the tree of that ref (git ls-tree and one git cat-file --batch; nothing is checked out).
-function registerEntries(config, ref, closed) {
+// The files of the register as { name, rel, load }, from the working tree of source.cwd or,
+// with source.ref, from the tree of that ref (git ls-tree and one git cat-file --batch; nothing
+// is checked out). `only` keeps the files of that name.
+function registerEntries(config, { cwd, ref }, closed, only = null) {
   const parts = closed ? [["", "open"], ["closed", "closed"]] : [["", "open"]];
   const out = [];
+  if (cwd === null) return out;
+  const wanted = (name) => only === null || name === only;
   if (ref === null) {
     for (const [sub, status] of parts) {
-      const dir = path.join(gapsDir(config), sub);
+      const dir = path.join(path.resolve(cwd, config.gaps.dir), sub);
       let names = [];
       try {
-        names = fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isFile()).map((d) => d.name).sort();
+        names = fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isFile() && wanted(d.name)).map((d) => d.name).sort();
       } catch {}
       for (const name of names) {
         const file = path.join(dir, name);
-        out.push({ name, status, rel: path.relative(config.root, file).split(path.sep).join("/"), load: () => loadGap(config, file, status) });
+        out.push({ name, status, rel: path.relative(cwd, file).split(path.sep).join("/"), load: () => loadGap(config, cwd, file, status) });
       }
     }
     return out;
@@ -139,14 +146,14 @@ function registerEntries(config, ref, closed) {
   const blobs = [];
   for (const [sub, status] of parts) {
     const dir = `${posixDir(config)}${sub ? `/${sub}` : ""}`;
-    const r = gitTry(["ls-tree", "-z", ref, `${dir}/`], { cwd: config.root });
+    const r = gitTry(["ls-tree", "-z", ref, `${dir}/`], { cwd });
     if (r.code !== 0) continue;
     for (const line of r.stdout.split("\0").filter(Boolean)) {
       const m = /^\d+ blob ([0-9a-f]+)\t(.*)$/s.exec(line);
-      if (m) blobs.push({ sha: m[1], rel: m[2], name: path.posix.basename(m[2]), status });
+      if (m && wanted(path.posix.basename(m[2]))) blobs.push({ sha: m[1], rel: m[2], name: path.posix.basename(m[2]), status });
     }
   }
-  const texts = catBlobs(config.root, [...new Set(blobs.map((b) => b.sha))]);
+  const texts = catBlobs(cwd, [...new Set(blobs.map((b) => b.sha))]);
   for (const b of blobs.sort((x, y) => x.status.localeCompare(y.status) || x.name.localeCompare(y.name))) {
     out.push({ name: b.name, status: b.status, rel: b.rel, load: () => gapFrom(config, texts.get(b.sha) ?? "", b.rel, b.name.slice(0, -3), b.status) });
   }
@@ -174,11 +181,12 @@ function catBlobs(cwd, shas) {
   return texts;
 }
 
-export function readRegister(config, { closed = true, ref = null } = {}) {
+// The register from `source` (registerSource): by default the working tree of the checkout.
+export function readRegister(config, { closed = true, source = registerSource(config) } = {}) {
   const pattern = gapIdPattern(config.gaps.prefix);
   const gaps = [];
   const stray = [];
-  for (const e of registerEntries(config, ref, closed)) {
+  for (const e of registerEntries(config, source, closed)) {
     const md = e.name.endsWith(".md");
     if (md && pattern.test(e.name.slice(0, -3))) gaps.push(e.load());
     else if (config.gaps.strictFiles ? !config.gaps.allow.includes(e.name) : md && e.name.toLowerCase() !== "readme.md") stray.push(e.rel);
@@ -186,13 +194,14 @@ export function readRegister(config, { closed = true, ref = null } = {}) {
   return { gaps, stray };
 }
 
-export function findGap(config, id) {
+// The gap file of `id` in the working tree of the checkout, to edit. `read` (lk gap show)
+// falls back to origin/<landBranch> of a lane when there is no checkout; the gap then has no `file`.
+export function findGap(config, id, { read = false } = {}) {
   if (!gapIdPattern(config.gaps.prefix).test(id)) throw new UsageError(`${id} is not a gap id (${config.gaps.prefix}-<number>)`);
-  for (const [sub, status] of [["", "open"], ["closed", "closed"]]) {
-    const file = path.join(gapsDir(config), sub, `${id}.md`);
-    if (fs.existsSync(file)) return loadGap(config, file, status);
-  }
-  throw new UsageError(`unknown gap ${id}`);
+  const source = read ? requireSource(config, registerSource(config), "lk gap show") : { cwd: writeCheckout(config), ref: null };
+  const found = registerEntries(config, source, true, `${id}.md`)[0];
+  if (!found) throw new UsageError(`unknown gap ${id}`);
+  return found.load();
 }
 
 export function severityRank(config, sev) {
@@ -226,19 +235,21 @@ export function gapMatches(gap, queries) {
   return queries.length === 0 || gap.surface.some((t) => queries.some((q) => surfaceMatches(t, q)));
 }
 
+// A path argument as a path of the repository: relative to `cwd` inside the checkout; without
+// one (a workspace root), relative to the top of the repository already.
 export function queryPath(config, cwd, p) {
   if (isTag(p)) return p;
-  const rel = path.relative(config.root, path.resolve(cwd, p));
+  const rel = checkoutOf(config) ? path.relative(real(checkoutOf(config)), path.resolve(real(cwd), p)) : path.normalize(p).replace(/^\.$/, "");
   if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) throw new UsageError(`${p} is outside the project`);
   return rel.split(path.sep).join("/");
 }
 
 const isPath = (t) => !isTag(t) && !isGlob(t);
 
-function ignoredPaths(config, tokens) {
+function ignoredPaths(config, cwd, tokens) {
   const paths = [...new Set(tokens.filter((t) => isPath(t) && !/\s/.test(t)))];
   if (!config.gaps.surfaceNotIgnored || paths.length === 0) return { paths: new Set(), failed: null };
-  const r = gitTry(["-c", "core.quotePath=false", "check-ignore", "--", ...paths], { cwd: config.root });
+  const r = gitTry(["-c", "core.quotePath=false", "check-ignore", "--", ...paths], { cwd });
   if (r.code > 1) return { paths: new Set(), failed: r.stderr.trim().split("\n")[0] };
   return { paths: new Set(r.stdout.split("\n").filter(Boolean)), failed: null };
 }
@@ -247,7 +258,18 @@ function surfaceTokens(gaps) {
   return gaps.filter((g) => g.status === "open" && Array.isArray(g.fm?.surface)).flatMap((g) => g.fm.surface);
 }
 
-function validate(config, gap, now, ignored) {
+// Whether a surface path exists: in the working tree, or with source.ref in the tree of that ref
+// (one git cat-file --batch-check).
+function existing({ cwd, ref }, tokens) {
+  if (ref === null) return (t) => fs.existsSync(path.resolve(cwd, t));
+  const paths = [...new Set(tokens.filter((t) => isPath(t) && !/\s/.test(t)))];
+  if (!paths.length) return () => false;
+  const lines = execFileSync("git", ["cat-file", "--batch-check"], { cwd, input: `${paths.map((p) => `${ref}:${p.replace(/\/+$/, "")}`).join("\n")}\n`, encoding: "utf8" }).split("\n");
+  const found = new Set(paths.filter((p, i) => !/ missing$/.test(lines[i] ?? " missing")));
+  return (t) => found.has(t);
+}
+
+function validate(config, gap, now, ignored, exists) {
   const issues = [];
   const err = (line, msg) => issues.push({ level: "error", line, msg });
   const warn = (line, msg) => issues.push({ level: "warning", line, msg });
@@ -281,7 +303,7 @@ function validate(config, gap, now, ignored) {
       else if (isTag(t)) {
         if (g.tags && !g.tags.includes(t)) err(at("surface"), `unknown surface tag ${t}`);
       } else if (open && !isGlob(t)) {
-        if (!fs.existsSync(path.resolve(config.root, t))) (g.surfaceMustExist ? err : warn)(at("surface"), `surface path ${t} does not exist`);
+        if (!exists(t)) (g.surfaceMustExist ? err : warn)(at("surface"), `surface path ${t} does not exist`);
         if (ignored.paths.has(t)) err(at("surface"), `surface path ${t} is ignored by git, so CI cannot see it`);
       }
     }
@@ -311,20 +333,24 @@ const checkFailed = (ignored) => (ignored.failed === null ? [] : [{ level: "erro
 export function checkGapText(config, text, rel, id, now = new Date()) {
   const gap = gapFrom(config, text, rel, id, "open");
   if (gap.unreadable) return gap.issues.map((i) => ({ level: "error", ...i }));
-  const ignored = ignoredPaths(config, surfaceTokens([gap]));
-  return [...gap.issues.map((i) => ({ level: "error", ...i })), ...checkFailed(ignored), ...validate(config, gap, now, ignored)];
+  const source = { cwd: writeCheckout(config), ref: null };
+  const tokens = surfaceTokens([gap]);
+  const ignored = ignoredPaths(config, source.cwd, tokens);
+  return [...gap.issues.map((i) => ({ level: "error", ...i })), ...checkFailed(ignored), ...validate(config, gap, now, ignored, existing(source, tokens))];
 }
 
-export function checkRegister(config, now = new Date()) {
-  const { gaps, stray } = readRegister(config);
+export function checkRegister(config, now = new Date(), source = registerSource(config)) {
+  const { gaps, stray } = readRegister(config, { source });
   const issues = [];
-  const ignored = ignoredPaths(config, surfaceTokens(gaps));
+  const tokens = surfaceTokens(gaps);
+  const ignored = ignoredPaths(config, source.cwd, tokens);
+  const exists = existing(source, tokens);
   for (const i of checkFailed(ignored)) issues.push({ ...i, file: config.gaps.dir });
   for (const rel of stray) issues.push({ level: "error", file: rel, line: 1, msg: `not a ${config.gaps.prefix}-<number>.md gap file` });
   const byNumber = new Map();
   for (const gap of gaps) {
     for (const i of gap.issues) issues.push({ level: "error", file: gap.rel, ...i });
-    if (!gap.unreadable) for (const i of validate(config, gap, now, ignored)) issues.push({ file: gap.rel, ...i });
+    if (!gap.unreadable) for (const i of validate(config, gap, now, ignored, exists)) issues.push({ file: gap.rel, ...i });
     byNumber.set(gap.number, [...(byNumber.get(gap.number) ?? []), gap]);
   }
   for (const same of byNumber.values()) {
@@ -342,8 +368,8 @@ export function checkRegister(config, now = new Date()) {
   };
 }
 
-export function trend(config, now = new Date(), ref = null) {
-  const cwd = config.root;
+export function trend(config, now = new Date(), { cwd, ref } = registerSource(config)) {
+  if (cwd === null) return null;
   if (gitTry(["rev-parse", "--is-shallow-repository"], { cwd }).stdout.trim() !== "false") return null;
   const dir = posixDir(config);
   const since = new Date(now.getTime() - TREND_DAYS * DAY).toISOString();
@@ -364,8 +390,8 @@ export function trend(config, now = new Date(), ref = null) {
 }
 
 export function gapSummary(config, now = new Date()) {
-  const ref = registerRef(config);
-  const { gaps } = readRegister(config, { closed: false, ref });
+  const source = registerSource(config, { fetched: true });
+  const { gaps } = readRegister(config, { closed: false, source });
   const readable = gaps.filter((g) => !g.unreadable);
   const bySeverity = Object.fromEntries(config.gaps.severities.map((s) => [s, 0]));
   for (const g of readable) bySeverity[g.sev] = (bySeverity[g.sev] ?? 0) + 1;
@@ -375,12 +401,12 @@ export function gapSummary(config, now = new Date()) {
     blocking: sortGaps(config, readable.filter((g) => config.gaps.blocking.includes(g.sev))).map((g) => ({ id: g.id, sentence: g.sentence, surface: g.surface })),
     notReverified: readable.filter((g) => isStale(config, g, now)).length,
     unreadable: gaps.length - readable.length,
-    trend: trend(config, now, ref),
+    trend: trend(config, now, source),
   };
 }
 
 export function blockingCount(config) {
-  const { gaps } = readRegister(config, { closed: false, ref: registerRef(config) });
+  const { gaps } = readRegister(config, { closed: false, source: registerSource(config, { fetched: true }) });
   return gaps.filter((g) => config.gaps.blocking.includes(g.sev)).length;
 }
 

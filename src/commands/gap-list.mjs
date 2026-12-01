@@ -1,5 +1,6 @@
 import { UsageError } from "../errors.mjs";
-import { gapMatches, queryPath, readRegister, registerRef, requireGaps, sortGaps } from "../gaps.mjs";
+import { registerSource } from "../config.mjs";
+import { gapMatches, queryPath, readRegister, requireGaps, requireSource, sortGaps } from "../gaps.mjs";
 import { colourWanted, fit, styler, widthOf } from "../term.mjs";
 
 export const meta = {
@@ -13,8 +14,9 @@ export function run(ctx) {
   const config = requireGaps(ctx.project);
   const { sev, all } = ctx.values;
   if (sev !== undefined && !config.gaps.severities.includes(sev)) throw new UsageError(`--sev must be one of ${config.gaps.severities.join(", ")}`);
+  const source = requireSource(config, registerSource(config, { fetched: true }), "lk gap list");
   const queries = ctx.positionals.map((p) => queryPath(config, process.cwd(), p)).filter((q) => q !== "");
-  const { gaps } = readRegister(config, { closed: Boolean(all), ref: registerRef(config) });
+  const { gaps } = readRegister(config, { closed: Boolean(all), source });
   const rows = sortGaps(config, gaps.filter((g) => !g.unreadable && (sev === undefined || g.sev === sev) && gapMatches(g, queries)));
   const s = styler(colourWanted());
   const width = widthOf();

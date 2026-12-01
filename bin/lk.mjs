@@ -50,6 +50,8 @@ async function main(argv) {
   const machine = loadMachine();
   const noProject = typeof mod.meta.noProject === "function" ? mod.meta.noProject(machine, values) : mod.meta.noProject;
   const project = noProject ? null : loadProject(mod.meta.options?.project ? undefined : values.project, process.cwd());
+  const lane = project ? currentLane(project, machine, process.cwd()) : null;
+  if (lane) project.checkout = lane.path;
   const home = lanekitHome();
   const store = project ? createStore(project, home) : null;
   const { mode } = mod.meta;
@@ -64,7 +66,6 @@ async function main(argv) {
   if (project) useStoreConfig(project, store.dir);
   if (project) useProfile(machine, project, store.dir);
   if (mode === "write" && project) requireMinVersion(project);
-  const lane = project ? currentLane(project, machine, process.cwd()) : null;
   if (project) defaultBranches(project, [lane?.path, project.root, ...machine.lanes.filter((l) => l.project === project.project).map((l) => expandHome(l.path))]);
   const actor = lane ? laneActor(machine, lane) : machine.actor;
   const ctx = { project, store, home, machine, lane, actor, values, positionals };

@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
+import { registerSource } from "./config.mjs";
 import { FrontmatterError, parse, serialise } from "./frontmatter.mjs";
 import { UsageError } from "./errors.mjs";
+import { gitTry } from "./git.mjs";
 import { optionDefects } from "./options.mjs";
 import { PRECHECK_VALUE } from "./precheck.mjs";
 import { agentOf } from "./tiers.mjs";
@@ -116,6 +118,13 @@ function listDir(dir) {
   }
 }
 
+// The .md file names directly in `dir` of the tree of `ref`.
+function listTree(cwd, ref, dir) {
+  const r = gitTry(["ls-tree", "-z", ref, `${dir.replace(/\/+$/, "")}/`], { cwd });
+  if (r.code !== 0) return [];
+  return r.stdout.split("\0").map((line) => /^\d+ blob [0-9a-f]+\t(.*)$/s.exec(line)?.[1]).filter((p) => p?.endsWith(".md")).map((p) => path.posix.basename(p)).sort();
+}
+
 export function gapIdPattern(prefix) {
   return new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-\\d+$`);
 }
@@ -130,14 +139,14 @@ export function readGaps(config) {
   const map = new Map();
   const problems = [];
   if (!config.gaps) return { map, problems };
-  const base = path.resolve(config.root, config.gaps.dir);
+  const { cwd, ref } = registerSource(config);
+  if (cwd === null) return { map, problems };
   const pattern = gapIdPattern(config.gaps.prefix);
   for (const [sub, status] of [
     ["", "open"],
     ["closed", "closed"],
   ]) {
-    const dir = path.join(base, sub);
-    for (const name of listDir(dir)) {
+    for (const name of ref === null ? listDir(path.join(path.resolve(cwd, config.gaps.dir), sub)) : listTree(cwd, ref, path.posix.join(config.gaps.dir.split(path.sep).join("/"), sub))) {
       if (pattern.test(name.slice(0, -3))) map.set(name.slice(0, -3), status);
     }
   }

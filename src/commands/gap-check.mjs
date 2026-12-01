@@ -1,4 +1,5 @@
-import { checkRegister, requireGaps } from "../gaps.mjs";
+import { registerSource } from "../config.mjs";
+import { checkRegister, requireGaps, requireSource } from "../gaps.mjs";
 
 export const meta = {
   usage: "lk gap check",
@@ -11,7 +12,7 @@ const where = (i) => `${i.file}:${i.line}`;
 
 export function run(ctx) {
   requireGaps(ctx.project);
-  const { open, closed, issues } = checkRegister(ctx.project);
+  const { open, closed, issues } = checkRegister(ctx.project, new Date(), requireSource(ctx.project, registerSource(ctx.project), "lk gap check"));
   const errors = issues.filter((i) => i.level === "error");
   const warnings = issues.filter((i) => i.level === "warning");
   const lines = [...errors.map((i) => `${where(i)}: ${i.msg}`), ...warnings.map((i) => `warning: ${where(i)}: ${i.msg}`)];

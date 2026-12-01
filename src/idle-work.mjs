@@ -1,3 +1,4 @@
+import { registerSource } from "./config.mjs";
 import { isGlob, isTag, readRegister, sortGaps, surfaceMatches } from "./gaps.mjs";
 import { asList, buildEntries, countersText, ensureValid, recordText, updated } from "./items.mjs";
 
@@ -22,10 +23,11 @@ export function busyPaths(state) {
 
 // Open gaps of the rule's severities whose surface paths all lie under the rule's paths (any
 // path when none are given) and touch no path of a claimed or review task. A gap without a
-// path in its surface is never selected.
+// path in its surface is never selected. The register is read from origin/<landBranch>, in a
+// lane when the project has no main checkout.
 export function idleGapCandidates(project, state, rule) {
   const busy = busyPaths(state);
-  const { gaps } = readRegister(project, { closed: false });
+  const { gaps } = readRegister(project, { closed: false, source: registerSource(project, { fetched: true }) });
   return sortGaps(project, gaps).filter((g) => {
     if (g.unreadable || g.status !== "open" || !rule.severity.includes(g.sev)) return false;
     const paths = g.surface.map(pathOf).filter((p) => p !== null);

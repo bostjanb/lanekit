@@ -44,7 +44,7 @@ Keep the gate itself in a script of the repository (`"gate": ["scripts/gate.sh"]
 | `serialPaths` | none | paths where two branches cannot both add a file; see [The daily loop](daily-loop.md#serial-paths) |
 | `bundle` | none | `{ "min": 3, "maxGates": 4 }`. With this block the worker bundles review work by itself. `maxGates` is the most gate runs one bundle spends on finding a red task |
 | `lane.setup` | none | commands that `lk lane create` runs in the new clone |
-| `lane.copy` | none | files that `lk lane create` copies from the main checkout, if they exist |
+| `lane.copy` | none | files that `lk lane create` copies from the main checkout (from a lane when there is none), if they exist |
 | `lane.pathTemplate` | `<workspace>/lanes/<name>` in a workspace | where `lk lane create` puts the clone, with `{parent}`, `{dir}`, `{project}` and `{lane}`. Without a workspace the default is `{parent}/{dir}-lane-{lane}` |
 | `services.up`, `services.down` | none | commands for `lk up` and `lk down` |
 | `agent` | see below | tiers, efforts, models and rules for agents |
@@ -94,6 +94,8 @@ One file per machine in the store: which tiers and roles the machine takes, what
 ## The workspace file
 
 `<workspace>/.lanekit/workspace.json` names the project and the store, and optionally `checkout`, the folder of the main checkout (`code` by default). lk finds it by walking up from the folder you are in.
+
+The main checkout is optional. Inside a lane, lk works on that lane's files, such as the gap register, so lanes need no `lanekit.json`. Without a main checkout, `lk lane create` clones from a lane, `bundle.after` is skipped with a warning, and commands that write files in the repository ask you to run them inside a lane.
 
 A project set up before workspaces keeps its settings in a file `lanekit.json` in the repository, with the same keys plus `store.remote` and `store.branch` (default `main`). `lk config migrate --workspace <dir>` moves them to the store and writes the workspace file; from then on the store's settings win.
 

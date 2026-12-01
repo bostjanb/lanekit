@@ -382,7 +382,11 @@ const insideRepo = (dir) => findUp(dir, ".git") !== null;
 // Where the project is: from a lanekit.json, all its settings (source "file"); from a
 // workspace file, only the project name, the store and the folders (source "workspace"),
 // and useStoreConfig reads the settings from the store.
-//   root       the main checkout of the project (a workspace: <workspace>/<checkout>, "code" by default)
+//   root       the main checkout of the project (a workspace: <workspace>/<checkout>, "code" by
+//              default; the workspace folder when that does not exist)
+//   checkout   where repository paths resolve, such as the gap register: the folder of the
+//              lanekit.json or the main checkout, null when there is none; bin/lk.mjs sets it
+//              to the current lane
 //   workspace  the workspace folder, null for a lanekit.json inside a repository
 export function loadProject(projectDir, cwd) {
   const start = path.resolve(projectDir ?? cwd);
@@ -392,13 +396,40 @@ export function loadProject(projectDir, cwd) {
   const json = readObject(file);
   if (!found.workspace) {
     const store = parseStore(file, json.store);
-    return { ...parseSettings(file, json, dir), store, root: dir, workspace: insideRepo(dir) ? null : dir, file, source: "file", agentsDir: null };
+    return { ...parseSettings(file, json, dir), store, root: dir, checkout: dir, workspace: insideRepo(dir) ? null : dir, file, source: "file", agentsDir: null };
   }
   onlyKeys(file, "workspace", json, ["project", "store", "checkout"]);
   if (!nonEmptyString(json.project)) throw new UsageError(`${file}: "project" is required`);
   const checkout = optionalString(file, "checkout", json.checkout, "code");
   const main = path.resolve(dir, checkout);
-  return { project: json.project, store: parseStore(file, json.store), root: fs.existsSync(main) ? main : dir, workspace: dir, file, source: "workspace", agentsDir: null };
+  const has = fs.existsSync(main);
+  return { project: json.project, store: parseStore(file, json.store), root: has ? main : dir, checkout: has ? main : null, workspace: dir, file, source: "workspace", agentsDir: null };
+}
+
+// project.checkout; a project built without it (not by loadProject) uses root.
+export const checkoutOf = (project) => (project.checkout === undefined ? project.root : project.checkout);
+
+// The main checkout of the project, or null: a workspace folder is not one.
+export function mainCheckout(project) {
+  return project.workspace && samePath(project.root, project.workspace) ? null : project.root;
+}
+
+// The checkouts of the project's lanes on this machine that exist, in the order of the machine file.
+export function laneCheckouts(project, machine = loadMachine()) {
+  return machine.lanes.filter((l) => l.project === project.project).map((l) => expandHome(l.path)).filter((dir) => fs.existsSync(dir));
+}
+
+// Where the gap register is read (SPEC 12.5): { cwd, ref }. In the checkout (project.checkout),
+// its working tree, or with `fetched` origin/<landBranch> as last fetched when the checkout has
+// that ref. Without a checkout, origin/<landBranch> in the first lane of the project that has
+// it; cwd is null when none has.
+export function registerSource(project, { fetched = false } = {}) {
+  const ref = project.landBranch ? `refs/remotes/origin/${project.landBranch}` : null;
+  const has = (dir) => ref !== null && gitTry(["rev-parse", "--verify", "-q", `${ref}^{commit}`], { cwd: dir }).code === 0;
+  const checkout = checkoutOf(project);
+  if (checkout) return { cwd: checkout, ref: fetched && has(checkout) ? ref : null };
+  const lane = laneCheckouts(project).find(has) ?? null;
+  return { cwd: lane, ref: lane === null ? null : ref };
 }
 
 export function parseStoreConfig(storeDir, project, text) {

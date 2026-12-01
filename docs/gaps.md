@@ -57,7 +57,7 @@ ok: 1 open and 0 closed gaps, 0 warning(s)
 | `lk gap close <id> --note "<what proved it>"` | moves the file to `closed/`, adds `closed: <date>` and a `## What proved it` section |
 | `lk gap check` | validates every gap file |
 
-The commands change the working tree and never commit: the gap file belongs to the change you are making.
+The commands change the working tree and never commit: the gap file belongs to the change you are making. Inside a lane they work on that lane's checkout, whether or not it has a `lanekit.json`; at the workspace root, on the main checkout. A workspace without a main checkout refuses `lk gap new` and `lk gap close` at its root and names the free lane, and `lk gap list`, `show` and `check` read the work branch as a lane last fetched it.
 
 ## Gaps and tasks
 
@@ -77,7 +77,7 @@ These views read the register from the work branch as last fetched, not from the
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `dir`, `prefix` | required | the folder, and the prefix of the ids |
+| `dir`, `prefix` | required | the folder from the top of the repository, and the prefix of the ids |
 | `severities` | `["blocking", "deferred", "watch"]` | the severities, the most severe first |
 | `blocking` | `["blocking"]` | the severities that count as blocking |
 | `staleDays` | 60 | an open gap verified longer ago is shown as not re-verified |

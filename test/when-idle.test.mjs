@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { loadProject } from "../src/config.mjs";
+import { idleGapCandidates } from "../src/idle-work.mjs";
 import { lk, lkOk, lkOkIn, makeLane, projectRepo, setup, storeDir, writeMachine } from "./helpers.mjs";
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-claude.mjs");
@@ -106,5 +108,20 @@ test("run.whenIdle is validated against the gap register and the tiers", () => {
     const r = lk(env, ["status"]);
     assert.equal(r.status, 1, JSON.stringify(json));
     assert.match(r.stderr, message);
+  }
+});
+
+test("without a main checkout the rule reads the register from origin/<landBranch> of a lane", () => {
+  const w = world();
+  const empty = fs.mkdtempSync(path.join(w.env.root, "ws-"));
+  const project = { ...loadProject(w.env.proj, w.env.proj), root: empty, checkout: null, workspace: empty };
+  fs.rmSync(path.join(w.lane, "docs", "gaps", "GAP-0002.md"));
+  const keep = process.env.LANEKIT_MACHINE;
+  process.env.LANEKIT_MACHINE = w.env.machine;
+  try {
+    assert.deepEqual(idleGapCandidates(project, { records: [] }, { ...RULE, severity: ["blocking", "deferred"] }).map((g) => g.id), ["GAP-0001", "GAP-0005", "GAP-0002", "GAP-0007"]);
+  } finally {
+    if (keep === undefined) delete process.env.LANEKIT_MACHINE;
+    else process.env.LANEKIT_MACHINE = keep;
   }
 });

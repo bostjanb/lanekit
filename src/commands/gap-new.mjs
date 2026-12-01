@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { checkoutOf } from "../config.mjs";
 import { UsageError } from "../errors.mjs";
 import { PLACEHOLDER, checkGapText, gapsDir, newGapText, requireGaps } from "../gaps.mjs";
 import { countersText, highest, splitList, today } from "../items.mjs";
+import { requireLane } from "../lanes.mjs";
 
 export const meta = {
   usage: "lk gap new --sev <s> --surface a,b --title <text> [--safe <text>] [--closed-by <text>]",
@@ -31,6 +33,7 @@ export function run(ctx) {
   const tokens = splitList(surface) ?? [];
   if (tokens.length === 0) throw new UsageError("--surface needs at least one path");
   if (typeof title !== "string" || title.trim() === "" || title.includes("\n")) throw new UsageError("--title is the gap in one line");
+  if (!checkoutOf(config)) requireLane(ctx, "lk gap new");
   const made = ctx.store.write((state) => {
     const number = Math.max(Number(state.counters[prefix] ?? 0), highest(state, prefix)) + 1;
     const id = `${prefix}-${String(number).padStart(Math.max(widthOf(state, prefix), config.gaps.idMinDigits ?? 0), "0")}`;
@@ -39,7 +42,7 @@ export function run(ctx) {
       [["Gap", title.trim()], ["Safe to do anyway", safe ?? `${PLACEHOLDER} say what can proceed regardless.`], ["Closed by", closedBy ?? `${PLACEHOLDER} say what closes it.`]],
     );
     const file = path.join(gapsDir(config), `${id}.md`);
-    const rel = path.relative(config.root, file).split(path.sep).join("/");
+    const rel = path.relative(checkoutOf(config), file).split(path.sep).join("/");
     const issues = checkGapText(config, text, rel, id);
     if (issues.some((i) => i.level === "error")) throw new UsageError(issues.filter((i) => i.level === "error").map((i) => `${i.msg}`).join("\n"));
     return { writes: { "counters.json": countersText({ ...state.counters, [prefix]: number }) }, message: `gap(${id}): reserve id ${randomUUID().slice(0, 8)}`, result: { id, file, rel, text, issues } };

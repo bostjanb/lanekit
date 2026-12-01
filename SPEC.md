@@ -83,6 +83,17 @@ Finding neither is a usage error.
   (the folder of the project's main checkout inside the workspace, default `code`). Any
   other key is an error. The folder that holds it is the workspace; a folder with a
   `lanekit.json` that is not inside a git repository is a workspace too.
+
+Two folders follow from what was found. The **main checkout** (`root`) is the folder of the
+`lanekit.json`, or `<workspace>/<checkout>`; a workspace whose checkout folder does not
+exist, and a `lanekit.json` outside a repository, have none, and `root` is then the
+workspace folder. The **checkout** is where repository paths resolve, such as the gap
+register (12) and the path arguments of `lk gap list`: inside a registered lane (6.2) that
+lane, whether or not it holds a `lanekit.json`; elsewhere the folder of the `lanekit.json`,
+or the main checkout of a workspace. At a workspace root without a main checkout there is
+none: commands that write repository files there refuse and name the free lane (6.4), and
+commands that only read fall back to a lane (12.5). `lk lane add` and the project
+directory of 6.1 keep using the main checkout.
 - **The store's `config/project.json`** holds the same settings as `lanekit.json`, without
   `store`. Once it exists, lk reads the settings from it after the sync and no longer from
   `lanekit.json`, so every machine reads the same ones; `project` in it must equal the name
@@ -576,7 +587,7 @@ recommended }`.
 | Command | Does |
 | --- | --- |
 | `lk lane add <name> [--path <dir>] [--kind dev\|server] [--own [--worker]]` | Registers an existing checkout (default: the project directory) as a lane. Refuses a duplicate name or path. `--own` marks the lane as the project's own checkout (6.4) and is a usage error for any other directory; the machine file entry then holds `"own": true`. `--worker` (only with `--own`) adds `"worker": true`, which lets `lk run` work in the lane (8.3) |
-| `lk lane create <name> [--kind ...] [--path <dir>]` | Clones the project's `origin` URL to the path of `lane.pathTemplate` (or `--path`; `<workspace>/lanes/<name>` when a workspace file found the project and the setting is absent), copies each `lane.copy` file from the project directory if it exists there, runs `lane.setup` in the clone, registers the lane. A failed setup leaves the clone unregistered and says so. Refuses a path inside or around the directory of any registered lane, and clones nothing then |
+| `lk lane create <name> [--kind ...] [--path <dir>]` | Clones the project's `origin` URL to the path of `lane.pathTemplate` (or `--path`; `<workspace>/lanes/<name>` when a workspace file found the project and the setting is absent), copies each `lane.copy` file from the main checkout if it exists there, runs `lane.setup` in the clone, registers the lane. Without a main checkout (1.3) the `origin` URL and the `lane.copy` files come from the current lane, else from the first lane of the project that exists; with none either, it is a usage error that names `lk lane add`. A failed setup leaves the clone unregistered and says so. Refuses a path inside or around the directory of any registered lane, and clones nothing then |
 | `lk lane list` | Lanes of this project: name, kind, path, branch, claimed item |
 | `lk lane free` | Prints the path of the first free lane (6.4). Exit 2 `no free lane: <lane>: <why>; ...` when there is none, exit 1 when no dev lane is registered. JSON `{ name, kind, path }` |
 | `lk lane remove <name>` | Unregisters, from any lane of the project or the project directory, the lane removed included. Refuses while the lane has a claimed task. Deletes the lane's activity record (8.10); never deletes the directory |
@@ -789,7 +800,8 @@ after the tasks it needs.
 7. Mark each taken task `landed`, with `commits=<old tip>..<bundle commit>` and
    `bundle <commit> of <n> task(s)` in the run record, and delete its review branch.
 8. Run the commands of `bundle.after` of this machine's profile (1.4) in the project's
-   main checkout. A failing command is a warning and stops the rest of the list.
+   main checkout (1.3). A failing command is a warning and stops the rest of the list.
+   Without a main checkout none runs, and a warning says so.
 
 A task is **sent back** as `lk reject` does it (8.6): to `open`, with the reason under
 `## Rejected`, its branch moved to `refs/wip/rejected/<id>`. The lane ends on
@@ -1146,7 +1158,9 @@ of these hold:
 - the rule selects at least one gap: open gaps of the given severities, readable, with at
   least one path in their `surface` (tags are not paths; a glob stands for its literal
   directory), all of those paths under one of `paths`, and no surface entry overlapping
-  the `paths` of a `claimed` or `review` task. Order: severity, then number;
+  the `paths` of a `claimed` or `review` task. Order: severity, then number. The register
+  is read from `origin/<landBranch>` as 12.5 says, in a lane when the project has no main
+  checkout;
 - the runner has a model for `tier` (8.1);
 - the limits of 8.11 allow a start; the task counts in `maxTasksPerDay`;
 - the machine's start decision (10.4) lets this project start.
@@ -1888,8 +1902,12 @@ none. JSON: `{ waves: [{ wave, independent, chains, gates }], cycle }`; each tas
 ## 12. Gaps
 
 A gap is a known shortcoming recorded next to the code it concerns, in the project repo.
-These commands work from inside the project, read and write the working tree and never
-commit: the gap file belongs to the change being made. `new` also writes the store.
+These commands work in the checkout (1.3): inside a lane, that lane, with or without a
+`lanekit.json`. They read and write its working tree and never commit: the gap file belongs
+to the change being made. `new` also writes the store. At a workspace root without a main
+checkout, `new` and `close` refuse (exit 1) with `lk gap <verb> runs inside a registered
+lane; the free lane is <path>` and `verify` with a usage error, while `list`, `show` and
+`check` read the register as 12.5 says.
 
 ### 12.1 Configuration
 
@@ -1897,7 +1915,7 @@ commit: the gap file belongs to the change being made. `new` also writes the sto
 
 | Key | Rule |
 | --- | --- |
-| `dir` | required; where open gap files live, relative to `lanekit.json`. Closed ones are in `<dir>/closed/` |
+| `dir` | required; where open gap files live, relative to the top of the checkout (1.3). Closed ones are in `<dir>/closed/` |
 | `prefix` | required; ids match `^<prefix>-\d+$`, with or without zero padding |
 | `severities` | list of distinct lowercase names, the first the most severe; default `["blocking", "deferred", "watch"]` |
 | `blocking` | the severities that count as blocking, each in `severities`; default `["blocking"]` when that is a severity, else none |
@@ -2000,7 +2018,8 @@ JSON: `{ ok, open, closed, errors, warnings }`, each entry `{ level, file, line,
   the file is not committed. A failure after the commit leaves the id unused.
 - `lk gap list [<path>...] [--sev <s>] [--all]`. Open gaps whose `surface` overlaps any
   path; with no path, all. A path is relative to the working directory and must be inside
-  the project; a tag is passed as it is. Rules: a path token overlaps a path when they are
+  the checkout (at a workspace root without one, it is a path from the top of the
+  repository); a tag is passed as it is. Rules: a path token overlaps a path when they are
   equal or one contains the other on a segment boundary (the rule for item `paths`, 3); a
   glob matches a path it matches whole, or a directory that contains the glob's literal
   directory prefix; a tag token matches a tag query by prefix and no path query. Output is
@@ -2029,11 +2048,17 @@ JSON: `{ ok, open, closed, errors, warnings }`, each entry `{ level, file, line,
   `git cat-file --batch`, never from the working tree: a lane that is behind, on another
   branch or half way through an edit shows the same gaps as every other. Without a
   `landBranch`, or when the checkout has no `origin/<landBranch>`, the working tree is read.
-  `lk gap show`, `verify`, `close`, `new` and `check`, `lk brief` and the runner's idle work
-  keep reading and editing the working tree.
+  `lk gap show`, `verify`, `close`, `new` and `check`, `lk brief` and the gap ids that
+  `closes` and `depends_on` are checked against keep reading and editing the working tree
+  of the checkout. The runner's idle work (8.12) reads `origin/<landBranch>` like the views.
+  **Without a checkout** (a workspace root without a main checkout, 1.3) every read uses
+  `origin/<landBranch>` in the first lane of the project, in the order of the machine file,
+  that has it, and `lk gap check` then tests whether a surface path exists in that tree.
+  When no lane has it, `lk gap list`, `show` and `check` are a usage error that says to run
+  them inside a lane, and the views show no gaps.
 - **Trend.** Opened and closed counts for the last 14 days come from
   `git log --since=<14 days ago> --diff-filter=A --name-only --no-renames --relative -- <dir>`
-  run in the project directory: a gap file added directly under `dir` is opened, one added
+  run in the checkout the register is read in: a gap file added directly under `dir` is opened, one added
   under `dir/closed` is closed (a moved file is an addition there). Each file counts once.
   There is no stored state. If the directory is not in a git repository, the repository is
   shallow or `git log` fails, the trend is `null` and nothing is printed. Uncommitted gap

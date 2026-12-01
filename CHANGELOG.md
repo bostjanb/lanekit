@@ -12,6 +12,20 @@ and command behaviour may change between minor versions.
   optional portfolio, a machine with its workspaces, plan documents, main checkout and
   lanes, sessions and the worker) and a paragraph on how a task moves through them.
 
+### Fixed
+
+- A lane without a `lanekit.json` works on its own checkout. The gap commands, the gap ids
+  that `closes` and `depends_on` are checked against, and the path arguments of
+  `lk gap list` resolve against the current lane; before, a lane found through the
+  workspace file used the main checkout, or the workspace folder when there was none, and
+  `lk gap list` there showed no gaps. The main checkout keeps its role for `lk lane add`
+  and `bundle.after`.
+- A workspace without a main checkout: at its root `lk gap new` and `lk gap close` refuse
+  and name the free lane; `lk gap list`, `show` and `check`, the dashboard, the reports and
+  the worker's idle gaps read `origin/<landBranch>` in a lane. `bundle.after` is skipped
+  with a warning instead of running in the workspace folder, and `lk lane create` takes the
+  origin and the `lane.copy` files from a lane.
+
 ## [0.10.0] - 2026-11-28
 
 ### Added

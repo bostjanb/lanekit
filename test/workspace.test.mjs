@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { collisions, MARK } from "../src/workspace.mjs";
-import { commitIn, git, lkIn, lkOk, lkOkIn, makeLane, projectRepo, remoteLog, setup, storeDir } from "./helpers.mjs";
+import { commitIn, git, lkIn, lkOk, lkOkIn, makeLane, projectRepo, remoteLog, setup, storeDir, writeMachine } from "./helpers.mjs";
 
 const read = (file) => fs.readFileSync(file, "utf8");
 const storeConfig = (env) => JSON.parse(read(path.join(storeDir(env), "config", "project.json")));
@@ -146,4 +146,96 @@ test("a workspace file whose store has no settings says what to do", () => {
   assert.match(r.stderr, /the store holds no config\/project\.json: run lk config migrate/);
   fs.writeFileSync(path.join(ws, ".lanekit", "workspace.json"), JSON.stringify({ project: "demo", store: env.config.store, gate: [] }));
   assert.match(lkIn(env, ws, ["status"]).stderr, /unknown key "workspace\.gate"/);
+});
+
+const GAPS = { gaps: { dir: "docs/gaps", prefix: "GAP" } };
+const gapText = (id, surface = "a.txt") => `---\nid: ${id}\nsev: blocking\nsurface: [${surface}]\nverified: 2026-11-01\n---\n\n## Gap\n\nGap ${id} is open.\n\n## Safe to do anyway\n\nAnything.\n\n## Closed by\n\nA fix.\n`;
+
+function putGap(dir, id) {
+  fs.mkdirSync(path.join(dir, "docs", "gaps"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "docs", "gaps", `${id}.md`), gapText(id));
+}
+
+// A workspace whose register holds GAP-0001 on origin/main, with lane a made from the main
+// checkout; neither has a lanekit.json. `main: false` removes the main checkout afterwards.
+function laneWorkspace(settings = {}, { main = true } = {}) {
+  const { env, code, origin } = workspace({ ...GAPS, ...settings });
+  putGap(code, "GAP-0001");
+  git(code, "add", "-A");
+  git(code, "commit", "-q", "-m", "gap");
+  git(code, "push", "-q", "origin", "HEAD:main");
+  lkOkIn(env, code, ["id", "GAP"]);
+  writeMachine(env);
+  lkOkIn(env, code, ["lane", "create", "a"]);
+  const a = path.join(env.proj, "lanes", "a");
+  if (!main) fs.rmSync(code, { recursive: true });
+  return { env, code, origin, a };
+}
+
+test("a lane without lanekit.json reads and writes its own gap register, not the main checkout's", () => {
+  const { env, code, a } = laneWorkspace();
+  assert.equal(fs.existsSync(path.join(a, "lanekit.json")), false);
+  putGap(a, "GAP-0002");
+  assert.match(lkOkIn(env, a, ["gap", "show", "GAP-0002"]), /Gap GAP-0002 is open\./);
+  assert.equal(lkOkIn(env, a, ["gap", "check"]), "ok: 2 open and 0 closed gaps, 0 warning(s)");
+  assert.equal(JSON.parse(lkOkIn(env, path.join(a, "docs"), ["gap", "list", "../a.txt", "--json"]))[0].id, "GAP-0001", "a path argument is relative to the lane");
+
+  const made = JSON.parse(lkOkIn(env, a, ["gap", "new", "--sev", "deferred", "--surface", "a.txt", "--title", "Another one.", "--json"]));
+  assert.equal(made.id, "GAP-0003", "the next id counts the lane's register");
+  assert.ok(fs.existsSync(path.join(a, "docs", "gaps", "GAP-0003.md")));
+  assert.equal(fs.existsSync(path.join(code, "docs", "gaps", "GAP-0003.md")), false);
+
+  lkOkIn(env, a, ["gap", "close", "GAP-0001", "--note", "fixed"]);
+  assert.ok(fs.existsSync(path.join(a, "docs", "gaps", "closed", "GAP-0001.md")));
+  assert.ok(fs.existsSync(path.join(code, "docs", "gaps", "GAP-0001.md")), "the main checkout is not touched");
+
+  lkOkIn(env, a, ["new", "task", "--title", "close it", "--closes", "GAP-0002"]);
+  assert.deepEqual(JSON.parse(lkOkIn(env, a, ["check", "--json"])).warnings.filter((w) => /GAP/.test(w)), [], "closes are checked against the lane's register");
+});
+
+test("at a workspace root without a main checkout gap writes name the free lane and reads use a lane's origin/<landBranch>", () => {
+  const { env, a } = laneWorkspace({}, { main: false });
+  for (const args of [["gap", "new", "--sev", "blocking", "--surface", "a.txt", "--title", "One."], ["gap", "close", "GAP-0001"]]) {
+    const r = lkIn(env, env.proj, args);
+    assert.equal(r.status, 1, args.join(" "));
+    assert.match(r.stderr, new RegExp(`lk gap ${args[1]} runs inside a registered lane; the free lane is ${a}`));
+  }
+  assert.match(lkIn(env, env.proj, ["gap", "verify", "GAP-0001"]).stderr, /no main checkout: run this inside a lane/);
+
+  fs.rmSync(path.join(a, "docs", "gaps", "GAP-0001.md"));
+  assert.deepEqual(JSON.parse(lkOkIn(env, env.proj, ["gap", "list", "a.txt", "--json"])).map((g) => [g.id, g.path]), [["GAP-0001", "docs/gaps/GAP-0001.md"]], "origin/main, not the lane's working tree");
+  assert.match(lkOkIn(env, env.proj, ["gap", "show", "GAP-0001"]), /^---\nid: GAP-0001\n/);
+  assert.equal(lkOkIn(env, env.proj, ["gap", "check"]), "ok: 1 open and 0 closed gaps, 0 warning(s)");
+  assert.match(lkOkIn(env, env.proj, ["status"]), /GAP-0001/);
+  lkOkIn(env, env.proj, ["new", "task", "--title", "close it", "--closes", "GAP-0001"]);
+  assert.deepEqual(JSON.parse(lkOkIn(env, env.proj, ["check", "--json"])).warnings.filter((w) => /GAP/.test(w)), []);
+
+  assert.match(lkOkIn(env, env.proj, ["lane", "create", "b"]), /created lane b/, "the clone takes origin from a lane");
+  const b = path.join(env.proj, "lanes", "b");
+  assert.equal(JSON.parse(lkOkIn(env, b, ["gap", "list", "--json"]))[0].id, "GAP-0001");
+
+  fs.rmSync(a, { recursive: true });
+  fs.rmSync(b, { recursive: true });
+  assert.match(lkIn(env, env.proj, ["gap", "list"]).stderr, /lk gap list reads the gap register in a checkout: this workspace has no main checkout and no lane has origin\/<landBranch>; run it inside a lane/);
+});
+
+test("lk bundle in a workspace without a main checkout skips bundle.after with a warning", () => {
+  const { env, origin, a } = laneWorkspace({ gate: ["true"] }, { main: false });
+  const id = lkOk(env, ["new", "task", "--title", "one"]);
+  const clone = path.join(env.root, "work");
+  git(env.root, "clone", "-q", origin, clone);
+  commitIn(clone, "one.txt");
+  git(clone, "push", "-q", "origin", `HEAD:refs/heads/review/${id}`);
+  lkOk(env, ["set", id, "state=review"]);
+  const store = storeDir(env);
+  fs.mkdirSync(path.join(store, "config", "machines"), { recursive: true });
+  const after = path.join(env.root, "after.txt");
+  fs.writeFileSync(path.join(store, "config", "machines", "m.json"), JSON.stringify({ bundle: { after: [`touch ${after}`] } }));
+  git(store, "add", "-A");
+  git(store, "commit", "-q", "-m", "profile");
+  git(store, "push", "-q", "origin", "HEAD");
+  const out = lkOkIn(env, a, ["bundle"]);
+  assert.match(out, /1 task\(s\) landed/);
+  assert.match(out, new RegExp(`warning: bundle\\.after: skipped, the project has no main checkout \\(${env.proj} is the workspace folder\\)`));
+  assert.equal(fs.existsSync(after), false);
 });
