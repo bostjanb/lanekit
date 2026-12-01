@@ -29,7 +29,7 @@ There is no server process and no database. Two git repositories hold everything
 
 A git repository that holds the plan as small files: `items/` (tasks and questions), `plans/`, `config/` (the project settings and one profile per machine) and `counters.json` (the last id handed out). It is a repository of its own or a branch `lanekit/store` of the project's remote. The local checkout lives under `~/.local/share/lanekit/stores/<project>`.
 
-Every command that reads the store syncs it first, and every change is one commit, pushed at once. When two machines write at the same moment, one push is rejected; that machine reads the store again, checks that its change is still valid and retries. This is why two lanes can never claim the same task. You may edit store files by hand: the next command commits them as `edit: manual changes`, and `lk check` validates everything.
+Every command that reads the store syncs it first, and every change is one commit, pushed at once. When two machines write at the same moment, one push is rejected; that machine reads the store again, checks that its change is still valid and retries. This is why two lanes can never claim the same task. You may edit store files by hand: the next command commits them as `edit: manual changes`, and `lk check` validates everything. A store checkout left without a commit by an interrupted first clone is repaired by the next sync.
 
 ## Workspace
 

@@ -45,6 +45,10 @@ and command behaviour may change between minor versions.
 
 ### Fixed
 
+- A store checkout whose branch was fetched but never checked out, as an interrupted first
+  clone leaves it, is repaired on the next sync by checking out the fetched branch. When
+  that fails, the command is refused with one line that names the checkout and says to
+  delete it and run again; before, every command failed in `git rev-list`.
 - A lane without a `lanekit.json` works on its own checkout. The gap commands, the gap ids
   that `closes` and `depends_on` are checked against, and the path arguments of
   `lk gap list` resolve against the current lane; before, a lane found through the

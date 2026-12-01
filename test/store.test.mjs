@@ -164,3 +164,33 @@ test("a read within LANEKIT_FRESH_SEC of the last sync skips the fetch; a write 
   const fourth = lkOk(env, ["new", "task", "--title", "from b once more"], "b");
   assert.equal(lkIn(env, env.proj, ["set", fourth, "priority=5"], "a", fresh).status, 0, "a write always syncs first");
 });
+
+function unbornStore(env) {
+  const dir = storeDir(env);
+  fs.rmSync(dir, { recursive: true, force: true });
+  git(env.root, "init", "-q", "-b", "main", dir);
+  git(dir, "remote", "add", "origin", env.remote);
+  git(dir, "fetch", "-q", "origin");
+  return dir;
+}
+
+test("a store checkout whose branch was fetched but never checked out is repaired on sync", () => {
+  const env = setup();
+  const id = lkOk(env, ["new", "task", "--title", "kept"]);
+  const dir = unbornStore(env);
+  assert.equal(fs.existsSync(path.join(dir, "items", `${id}.md`)), false);
+  assert.match(lkOk(env, ["show", id]), /kept/);
+  assert.equal(git(dir, "rev-parse", "HEAD").trim(), git(env.remote, "rev-parse", "main").trim());
+});
+
+test("an unborn store checkout that cannot be repaired is refused with one line naming the fix", () => {
+  const env = setup();
+  lkOk(env, ["new", "task", "--title", "kept"]);
+  const dir = unbornStore(env);
+  // A stale index lock makes the checkout fail without being a change to commit.
+  fs.writeFileSync(path.join(dir, ".git", "index.lock"), "");
+  const r = lk(env, ["sync"]);
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /has no commit and could not check out main: delete that directory and run again/);
+  assert.doesNotMatch(r.stderr, /rev-list/);
+});

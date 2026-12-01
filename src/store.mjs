@@ -81,6 +81,13 @@ export function createStore(project, home) {
     for (let i = 0; ; i++) {
       run(["fetch", "--quiet", "origin"]);
       const remoteHas = hasRemoteBranch();
+      // An interrupted first clone leaves the branch fetched but never checked out.
+      if (remoteHas && !hasHead()) {
+        const r = attempt(["checkout", "--quiet", "-B", branch, remoteRef]);
+        if (r.code !== 0) {
+          throw new Refused(`store checkout ${dir} has no commit and could not check out ${branch}: delete that directory and run again (${r.stderr.trim()})`);
+        }
+      }
       if (remoteHas && hasHead()) {
         const r = attempt(["rebase", "--quiet", remoteRef]);
         if (r.code !== 0) {

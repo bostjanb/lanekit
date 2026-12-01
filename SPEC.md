@@ -515,8 +515,11 @@ The settings of the store (1.3) are read after the sync. A command that does not
 them from the checkout as it is, and clones the store first when a workspace file found it.
 
 1. If the checkout is dirty, commit everything as `edit: manual changes`.
-2. `git pull --rebase`. On a conflict, abort the rebase and fail, naming the files.
-3. Push if ahead.
+2. If the checkout has no commit yet but the store branch was fetched (a first clone that
+   was interrupted), check that branch out. When that fails, refuse with one line that names
+   the checkout and says to delete it and run again.
+3. `git pull --rebase`. On a conflict, abort the rebase and fail, naming the files.
+4. Push if ahead.
 
 ### 4.2 Writes
 
