@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
-import { addWorkspaceLanes, currentLane, defaultBranches, expandHome, laneActor, lanekitHome, loadMachine, loadProject, useStoreConfig } from "../src/config.mjs";
+import { addWorkspaceLanes, recordWorkspace, currentLane, defaultBranches, expandHome, laneActor, lanekitHome, loadMachine, loadProject, useStoreConfig } from "../src/config.mjs";
 import { UsageError } from "../src/errors.mjs";
 import { helpText, isCommand, usageText } from "../src/help.mjs";
 import { useProfile } from "../src/profile.mjs";
@@ -51,6 +51,7 @@ async function main(argv) {
   const noProject = typeof mod.meta.noProject === "function" ? mod.meta.noProject(machine, values) : mod.meta.noProject;
   const project = noProject ? null : loadProject(mod.meta.options?.project ? undefined : values.project, process.cwd());
   if (project) addWorkspaceLanes(machine, project);
+  if (project) recordWorkspace(machine, project);
   const lane = project ? currentLane(project, machine, process.cwd()) : null;
   if (lane) project.checkout = lane.path;
   const home = lanekitHome();

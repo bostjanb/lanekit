@@ -127,7 +127,7 @@ Every task has a weight: its `estimate`, or a weight derived from how long simil
 
 ## Portfolio
 
-A machine can host several projects. The machine file lists them with a `priority` (lower is more important), and `lk portfolio` shows all of them with their hosts. With several machines, a small portfolio repository says which host works which project. Stores stay separate: lanekit never copies item text from one store to another. See [Configuration](configuration.md#a-portfolio-for-several-hosts).
+A machine can host several projects. lk keeps the list itself, one entry per workspace it has run in, with a `priority` (lower is more important), and `lk portfolio` shows all of them with their hosts. With several machines, a small portfolio repository says which host works which project. Stores stay separate: lanekit never copies item text from one store to another. See [Configuration](configuration.md#a-portfolio-for-several-hosts).
 
 ## Gaps
 

@@ -196,8 +196,11 @@ and `{base}` by `origin/<landBranch>` (for `lk land --to X`, by `origin/X`).
 ### 1.4 Machine file
 
 `~/.config/lanekit/machine.json`; the environment variable `LANEKIT_MACHINE` overrides the
-path. The file is optional. It must be a JSON object. lanekit rewrites it when lanes or
-projects are added or removed, keeping unknown keys and 2-space JSON.
+path. The file is optional, and no host needs to edit it: a host with none is named after
+its host name and keeps its workspaces in lk's state (10.1). It must be a JSON object.
+lanekit rewrites it when a lane outside a workspace with a `lanekit.json` is added or
+removed, and `lk init` and `lk machine sync` write `machine` and `portfolio` in it, keeping
+unknown keys and 2-space JSON.
 
 | Key | Rule |
 | --- | --- |
@@ -205,13 +208,18 @@ projects are added or removed, keeping unknown keys and 2-space JSON.
 | `actor` | default for `--as` outside a lane; default the host name |
 | `user` | the `--who` used by bare `lk`; default `user` |
 | `maxActiveLanes` | positive integer; the most tasks `<machine>:*` may hold claimed. Absent: no limit |
-| `projects` | list of `{ name, path, priority?, group? }`; see 10.1 |
+| `projects` | list of `{ name, path, priority?, group? }`; still read and copied into the host's workspaces (10.1), then no longer needed |
 | `portfolio` | `{ remote, branch?, root? }`: the portfolio repository of this machine (10.6), `branch` default `main`, `root` (default `~/lanekit`) where `lk machine sync` makes workspaces. Written by `lk machine sync` |
 | `runner` | runner settings (see 8.1) |
-| `lanes` | list of `{ project, name, path, kind }` |
+| `lanes` | list of `{ project, name, path, kind }`; in a workspace with a `lanekit.json`, moved there by `lk workspace sync` (6.1) |
 
 `kind` is `dev` or `server` (default `dev`). A lane name matches `^[a-z0-9]+$`. Paths may
 start with `~/`.
+
+`lk check` says what the file holds that is no longer needed: `<file>: "projects" is no
+longer needed, lk keeps the workspaces of this machine in <home>/state.json: remove it`,
+and `<file>: "lanes" is empty and no longer needed: remove it`, besides the lanes of
+6.1.
 
 #### Machine profiles
 
@@ -640,7 +648,7 @@ read the same way, from their workspaces.
 directory), `{dir}` (the project directory's base name), `{project}` (the `project` key)
 and `{lane}` (the lane name, required). Any other `{...}` is an error when the project file
 is read. A leading `~/` is the home directory; a relative result is taken from the project
-directory. The project directory is the `path` of the machine file's `projects` entry for
+directory. The project directory is the `path` of the host's workspace entry (10.1) for
 the project when there is one, else the directory of the `lanekit.json` that was found, so
 `lk lane create` run inside a lane places the clone beside the project only with that
 entry. The default `{parent}/{dir}-lane-{lane}` is `<project dir>-lane-<name>`; a project
@@ -658,7 +666,7 @@ the default `--as` whenever a command runs inside a lane.
 
 `lk up` runs `services.up` and records `activeProject`. `lk down` runs `services.down` and
 clears it. `up` while another project is active runs that project's `down` first (its path
-comes from the machine file's `projects`), unless a task in that project's store is claimed
+comes from the host's workspaces, 10.1), unless a task in that project's store is claimed
 by an actor of this machine; then it refuses with exit 2 naming the task. `up` when already
 active for this project still runs the commands, so they must be idempotent.
 
@@ -1004,7 +1012,7 @@ A tick that stops on a usage limit reports `stopped (limit)`; later ticks report
 At the end of every tick that could sync, the runner writes the status page (9.7).
 
 **The worker.** `lk run [--once] [--until-empty] [--lane <name>] [--project <name>]... [--plan <id>]... [--tasks <n>] [--for <duration>] [--until <time>]`, started outside a lane and
-without `--lane`, serves every project in the machine file's `projects`, by `priority` then
+without `--lane`, serves every workspace of the host (10.1), by `priority` then
 name; when the list does not name the project it runs in, that project alone. One pass,
 per project in that order: sync the store; skip a project without `run` or a land branch,
 and a paused one; in each lane that is not `own` (or is `own` with `worker`), start a tick when the
@@ -1545,9 +1553,20 @@ same item, plan or lane. `--tab` names the tab it opens on.
 
 ### 10.1 Projects on a machine
 
-`machine.json` `projects[]`: `{ name, path, priority?, group? }`. `priority` is an integer
-(default 100, lower is more important), `group` a free label, names are unique, unknown keys
-are kept.
+The workspaces of a host are lk's own state, `workspaces` in `$LANEKIT_HOME/state.json`
+(default `~/.local/share/lanekit/state.json`): a list of `{ name, path, priority?, group? }`,
+one per project. `path` is the project's main checkout, or its workspace folder when it has
+none. `priority` is an integer (default 100, lower is more important), `group` a free label,
+names are unique, unknown keys are kept. Every command that names these "the registered
+projects" or "the projects of the machine" reads this list.
+
+lk records a workspace when it runs in one (a workspace file, new or old, found the project)
+whose project the host does not know yet, with its main checkout as the path; `lk init` and
+`lk machine sync` record theirs with their priority and group; `lk lane create` runs in the
+workspace and so records it. A known project keeps its entry. The `projects` of an existing
+machine file are read and copied into the list, an entry of the file replacing the one of
+the same name while the file lists it; removing them from the file then changes nothing.
+`lk demo --remove` forgets its project in both.
 
 **Isolation rule.** One store per project, each with its own remote. lanekit never copies
 item text between stores. Cross-project views are computed locally and printed locally.
@@ -1593,7 +1612,7 @@ lines in order, a missing or empty line taking the default.
 It then clones the remote to `<workspace>/code` unless that checkout exists, writes
 the workspace file `<workspace>/lanekit.json`, runs the `store init` logic, writes `config/project.json` and
 `config/machines/<machine>.json` (key `lanes`) in one store commit, sets `machine` in the
-machine file when it names none, registers the project with the path `<workspace>/code`,
+machine file when it names none, records the workspace with the path `<workspace>/code` (10.1),
 and creates the lane `a` at `<workspace>/lanes/a` unless the project has a lane `a`. It
 refuses (exit 2) when the workspace file or the old one exists, when the project name is registered, and
 when the store already exists; a failure before the store commit removes the workspace
@@ -1629,7 +1648,7 @@ open, and an open question), with times relative to now.
   lanes. The project is named `demo`, with the id prefix `DEMO`.
 - The profile of the machine in the demo store gets `lanes: 2`, whatever `lk init` chose for
   the machine: lane `a` holds a task, and `lk start` in lane `b` must still take one.
-- It registers the project and its lanes in the machine file and writes the store checkout
+- It records the workspace (10.1), its lanes being folders of it (6.1), and writes the store checkout
   under the lanekit home, like `lk init`; `lk demo --remove [<dir>]` deletes `<dir>` (which
   must hold `.demo/`; default: the folder of the registered demo), the store checkout, and
   the lanes and project it registered.
@@ -1700,16 +1719,17 @@ names a machine that has no name yet (default the short host name); a machine ke
 (exit 2). A host the portfolio does not name exits 2 and writes nothing. For each project the
 portfolio assigns to the host, in the host's priority order, it
 
-1. uses the workspace the machine file registers already, or makes `<root>/<name>` with a
+1. uses the workspace the host knows already (10.1), or makes `<root>/<name>` with a
    clone of the repository as `code/` and the workspace file `lanekit.json` naming the
    store (unless that folder has a workspace file, old or new);
 2. syncs the store, and skips the project when the store holds no settings or no profile for
    this host, saying which command adds it;
-3. writes the project's entry of `projects` (name, path, the host's priority, group);
+3. records the project's workspace (10.1): name, path, the host's priority, group, also
+   replacing the entry of a machine file that still lists the project;
 4. creates lanes (`a`, `b`, ...) of the given kind until the project has `lanes` of them, as
    `lk lane create` does. It never removes a lane.
 
-Of the portfolio's projects the machine file then lists the ready ones and no other; a
+Of the portfolio's projects the host then keeps the ready ones and no other; a
 project the portfolio does not name stays as it is, and a workspace that is no longer
 assigned stays on disk. It prints one line per project and exits 2 when a project was
 skipped. JSON: `{ machine, portfolio, root, projects: [{ name, path, lanes, created }],

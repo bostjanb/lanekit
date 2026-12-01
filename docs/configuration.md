@@ -8,7 +8,8 @@ Every setting, where it lives and its default. [SPEC.md](../SPEC.md) sections 1.
 | the store, `config/machines/<machine>.json` | one profile per machine | `lk config set --machine <m> <key> <value>` |
 | the store, `config/agents/` | the guide and the prompts for agents | edit, then `lk workspace sync` |
 | `<workspace>/lanekit.json` | which project and which store this folder is, and the lanes that are not plain dev lanes | `lk init` writes it |
-| `~/.config/lanekit/machine.json` | this machine: its name, lanes, projects | lk writes it; `lk config` does not |
+| `~/.config/lanekit/machine.json`, optional | this machine: its name, its portfolio, the runner | lk writes it; `lk config` does not |
+| `~/.local/share/lanekit/state.json` | the workspaces of this machine | lk records each workspace it runs in |
 | a portfolio repository | which host works which project | `lk host ...`, `lk project priority` |
 
 ## Settings in the store
@@ -124,21 +125,21 @@ A project set up before the store held its settings keeps them in a `lanekit.jso
 
 ## The machine file
 
-`~/.config/lanekit/machine.json`. lk writes it when you add or remove a project, or a lane outside a workspace with a `lanekit.json`, and keeps keys it does not know.
+`~/.config/lanekit/machine.json` is optional; you never need to edit it. Without it the machine is named after the host. `lk init` and `lk machine sync` write the machine name and the portfolio into it, and lk writes a lane there only outside a workspace with a `lanekit.json`. It keeps keys it does not know.
 
 ```json
-{ "machine": "laptop", "user": "sam",
-  "projects": [ { "name": "demo", "path": "~/dev/demo-workspace", "priority": 10, "group": "web" } ],
-  "lanes": [ { "project": "demo", "name": "a", "path": "~/dev/demo-workspace/lanes/a", "kind": "dev" } ] }
+{ "machine": "laptop", "user": "sam" }
 ```
+
+**The workspaces of the machine** are lk's own state, `workspaces` in `state.json` of the lanekit home. lk records a workspace the first time it runs in it, and `lk init` and `lk machine sync` record theirs with a priority and a group. The worker and `lk portfolio` serve every workspace in that list. The `projects` of an older machine file are still read and copied into the list; `lk check` then says the key is no longer needed.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `machine` | the host name | the machine name. The actor of a lane is `<machine>:<lane>` |
 | `actor` | the host name | who a command acts as outside a lane |
 | `user` | `user` | the name whose questions the dashboard shows under "Needs you" |
-| `projects` | none | `name`, `path`, `priority` (lower is more important, default 100) and `group` (a free label) |
-| `lanes` | none | `project`, `name`, `path`, `kind` (`dev` or `server`). A lane name is lowercase letters and digits |
+| `projects` | none | no longer needed: copied into the workspaces of the machine. `name`, `path`, `priority` (lower is more important, default 100) and `group` (a free label) |
+| `lanes` | none | lanes outside a workspace with a `lanekit.json`: `project`, `name`, `path`, `kind` (`dev` or `server`). A lane name is lowercase letters and digits |
 | `portfolio` | none | `remote`, `branch` (default `main`) and `root`, where `lk machine sync` makes workspaces (default `~/lanekit`) |
 | `runner` | see below | the worker on this machine |
 
@@ -189,7 +190,7 @@ On a new host, one command sets everything up:
 lk machine sync --portfolio git@example.com:team/portfolio.git --root ~/work --name server
 ```
 
-It clones each assigned project into `<root>/<name>` as a workspace, creates the lanes and writes the machine file. A project the machine already registers keeps its place. Later runs need no flags and change only what the portfolio changed.
+It clones each assigned project into `<root>/<name>` as a workspace, creates the lanes and records the workspaces of the machine. A project the machine already knows keeps its place. Later runs need no flags and change only what the portfolio changed.
 
 A host works a project only when both sides agree: the portfolio assigns it there, and the project's store has a profile for the host (`lk config set --machine server lanes 3`, run in that project). `lk machine sync` says which project waits for a profile. The worker reads the portfolio at every check, so a project taken off a host, a new priority or a lower `lanes` applies without logging in to the host.
 

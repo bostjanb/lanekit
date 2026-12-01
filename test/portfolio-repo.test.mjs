@@ -57,7 +57,8 @@ function world(hosts) {
   w.sync = (host) => w.run(host, root, ["machine", "sync", "--portfolio", at("portfolio.git"), "--root", at(host), "--name", host, "--json"]);
   w.machine = (host) => JSON.parse(fs.readFileSync(at(`${host}.json`), "utf8"));
   // The lanes of every project the host registers, as lk lane list sees them in its workspace.
-  w.lanes = (host) => w.machine(host).projects.flatMap((p) => JSON.parse(w.ok(host, p.path, ["lane", "list", "--json"])).map((l) => ({ project: p.name, ...l })));
+  w.workspaces = (host) => JSON.parse(fs.readFileSync(at(`home-${host}`, "state.json"), "utf8")).workspaces;
+  w.lanes = (host) => w.workspaces(host).flatMap((p) => JSON.parse(w.ok(host, p.path, ["lane", "list", "--json"])).map((l) => ({ project: p.name, ...l })));
   w.task = (name, title) => w.ok("m0", at("m0", name), ["new", "task", "--title", title, "--lane", "server"]);
   w.state = (name, id) => JSON.parse(w.ok("m0", at("m0", name), ["show", id, "--json"])).frontmatter.state;
   w.worker = (host) => w.ok(host, at(host, "one"), ["run", "--until-empty"]).split("\n");
@@ -83,7 +84,8 @@ test("lk machine sync makes the workspaces and lanes the portfolio assigns and w
   const m1 = w.machine("m1");
   assert.equal(m1.machine, "m1");
   assert.deepEqual(m1.portfolio, { remote: w.at("portfolio.git"), branch: "main", root: w.at("m1") });
-  assert.deepEqual(m1.projects, [
+  assert.equal(m1.projects, undefined, "the workspaces of the host are lk's state");
+  assert.deepEqual(w.workspaces("m1"), [
     { name: "two", path: w.at("m1", "two", "code"), priority: 10, group: "work" },
     { name: "one", path: w.at("m1", "one", "code"), priority: 20, group: "work" },
   ]);
@@ -96,7 +98,7 @@ test("lk machine sync makes the workspaces and lanes the portfolio assigns and w
   assert.equal(JSON.parse(fs.readFileSync(w.at("m1", "one", "lanekit.json"), "utf8")).project, "one");
   assert.ok(!fs.existsSync(w.at("m1", "one", ".lanekit")));
   const m2 = w.machine("m2");
-  assert.deepEqual(m2.projects.map((p) => p.name), ["one"]);
+  assert.deepEqual(w.workspaces("m2").map((p) => p.name), ["one"]);
   assert.ok(!fs.existsSync(w.at("m2", "two")));
 
   const again = w.sync("m1");
@@ -121,7 +123,7 @@ test("a host works a project only when the portfolio assigns it and the store ha
   const out = JSON.parse(first.stdout);
   assert.deepEqual(out.projects.map((p) => p.name), ["one"]);
   assert.match(out.skipped[0].why, /its store has no profile for m1: lk config set --machine m1 lanes <n>/);
-  assert.deepEqual(w.machine("m1").projects.map((p) => p.name), ["one"]);
+  assert.deepEqual(w.workspaces("m1").map((p) => p.name), ["one"]);
   assert.ok(!w.lanes("m1").some((l) => l.project === "two"));
 
   w.profile("m1", "two");
@@ -137,7 +139,7 @@ test("a host works a project only when the portfolio assigns it and the store ha
   assert.equal(w.state("two", c), "open");
   const left = JSON.parse(w.sync("m1").stdout);
   assert.deepEqual(left.left, ["two"]);
-  assert.deepEqual(w.machine("m1").projects.map((p) => p.name), ["one"]);
+  assert.deepEqual(w.workspaces("m1").map((p) => p.name), ["one"]);
 
   // The store's side: without the profile the host leaves the project, assigned or not.
   git(w.root, "clone", "-q", w.at("one-store.git"), w.at("scratch"));

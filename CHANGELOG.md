@@ -8,6 +8,13 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- The workspaces of a machine are lk's own state (`workspaces` in `state.json` of the
+  lanekit home). lk records a workspace the first time it runs in it, and `lk init`,
+  `lk machine sync` and `lk lane create` record theirs; the worker and `lk portfolio` find
+  every project from that list. `~/.config/lanekit/machine.json` is optional: the
+  `projects` of an existing one are read and copied into the list, and `lk check` says
+  when `projects` or an empty `lanes` is no longer needed.
+
 - Lanes are folders: in a workspace with a `lanekit.json`, every git checkout under
   `lanes/` is a lane, and the file's `lanes` holds only the exceptions (`kind`, `own`,
   `worker`, a `path` outside `lanes/`, `ignored`). `lk lane create`, `lk lane add` and

@@ -25,6 +25,7 @@ function fresh(files = {}) {
   return { env, origin, repo, workspace: `${repo}-workspace` };
 }
 
+const workspaces = (env, name = "a") => JSON.parse(fs.readFileSync(path.join(env.root, `home-${name}`, "state.json"), "utf8")).workspaces;
 const storeConfig = (origin, branch = "lanekit/store") => JSON.parse(git(origin, "show", `${branch}:config/project.json`));
 
 test("detection: package manager, test and lint scripts, prefix, lanes of a machine", () => {
@@ -53,7 +54,8 @@ test("lk init --yes in a fresh repository: workspace, store on a branch of the r
   assert.equal(git(origin, "show", "lanekit/store:counters.json").trim(), '{\n  "DEMO": 0\n}');
   assert.equal(fs.existsSync(path.join(repo, "lanekit.json")), false);
   const machine = JSON.parse(fs.readFileSync(env.machine, "utf8"));
-  assert.deepEqual(machine.projects, [{ name: "demo", path: path.join(workspace, "code") }]);
+  assert.equal(machine.projects, undefined, "the workspaces of the host are lk's state");
+  assert.deepEqual(workspaces(env), [{ name: "demo", path: path.join(workspace, "code") }]);
   assert.equal(machine.lanes, undefined);
   assert.deepEqual(JSON.parse(lkOkIn(env, workspace, ["lane", "list", "--json"])).map((l) => [l.name, l.path, l.kind, l.registered]), [["a", path.join(workspace, "lanes", "a"), "dev", "workspace"]]);
 
@@ -82,7 +84,7 @@ test("lk init asks for each value with the detected one as default; a flag answe
   assert.match(r.stdout, /^initialised demo: workspace .*\/ws, store at .*plans\.git \(main\), machine m\n/);
   assert.deepEqual(storeConfig(store, "main"), { project: "demo", idPrefix: "SHOP", branches: { base: "main" }, precheck: ["npm run lint"], lane: { setup: ["true"] } });
   assert.deepEqual(JSON.parse(git(store, "show", "main:config/machines/m.json")), { lanes: 2 });
-  assert.deepEqual(JSON.parse(fs.readFileSync(env.machine, "utf8")).projects, [{ name: "demo", path: path.join(workspace, "code"), priority: 3, group: "acme" }]);
+  assert.deepEqual(workspaces(env), [{ name: "demo", path: path.join(workspace, "code"), priority: 3, group: "acme" }]);
   assert.throws(() => git(origin, "rev-parse", "--verify", "-q", "lanekit/store"));
 });
 
@@ -117,4 +119,35 @@ test("lk init refuses a repository without a remote", () => {
   const r = lkIn(env, repo, ["init", "--yes"]);
   assert.equal(r.status, 2);
   assert.match(r.stderr, /has no remote named origin/);
+});
+
+test("a host needs no machine file: lk records each workspace it runs in and finds every project of the host from them", () => {
+  const { env, repo, workspace } = fresh();
+  lkOkIn(env, repo, ["init", "--yes"]);
+  fs.rmSync(env.machine);
+  const other = path.join(env.root, "copy");
+  fs.cpSync(workspace, other, { recursive: true });
+  fs.writeFileSync(path.join(other, "lanekit.json"), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(workspace, "lanekit.json"), "utf8")), project: "copy" }));
+  assert.equal(lkIn(env, other, ["new", "task", "--title", "x"]).status, 1, "copy has no settings in its store, but lk ran in it");
+  assert.deepEqual(workspaces(env).map((w) => [w.name, w.path]), [["demo", path.join(workspace, "code")], ["copy", path.join(other, "code")]]);
+  lkOkIn(env, workspace, ["new", "task", "--title", "again"]);
+  assert.equal(workspaces(env).length, 2, "a known project is not recorded twice");
+  const rows = JSON.parse(lkOkIn(env, env.root, ["portfolio", "--json"]));
+  assert.deepEqual(rows.map((r) => [r.name, r.error === undefined]), [["copy", false], ["demo", true]]);
+  assert.equal(fs.existsSync(env.machine), false);
+});
+
+test("the projects of an existing machine file are read and migrated, and lk check says the key is no longer needed", () => {
+  const { env, repo, workspace } = fresh();
+  lkOkIn(env, repo, ["init", "--yes"]);
+  const code = path.join(workspace, "code");
+  fs.writeFileSync(path.join(env.root, "home-a", "state.json"), "{}");
+  fs.writeFileSync(env.machine, JSON.stringify({ machine: "m", projects: [{ name: "demo", path: code, priority: 5, group: "web" }], lanes: [] }));
+  const out = lkOkIn(env, workspace, ["check"]);
+  assert.match(out, new RegExp(`warning: ${env.machine}: "projects" is no longer needed, lk keeps the workspaces of this machine in ${path.join(env.root, "home-a", "state.json")}: remove it`));
+  assert.match(out, new RegExp(`warning: ${env.machine}: "lanes" is empty and no longer needed: remove it`));
+  assert.deepEqual(workspaces(env), [{ name: "demo", path: code, priority: 5, group: "web" }]);
+  fs.writeFileSync(env.machine, JSON.stringify({ machine: "m" }));
+  assert.equal(lkOkIn(env, workspace, ["check"]), "ok");
+  assert.deepEqual(JSON.parse(lkOkIn(env, env.root, ["portfolio", "--json"])).map((r) => [r.name, r.priority, r.group]), [["demo", 5, "web"]]);
 });

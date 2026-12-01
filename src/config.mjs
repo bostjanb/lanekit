@@ -4,6 +4,7 @@ import path from "node:path";
 import { DEFAULT_AGENT } from "./agents/index.mjs";
 import { UsageError } from "./errors.mjs";
 import { gitTry } from "./git.mjs";
+import { readWorkspaces, stateFile, writeWorkspaces } from "./machine-state.mjs";
 import { DEFAULT_EFFORTS, DEFAULT_TIERS } from "./tiers.mjs";
 import { MIN_VERSION_FORMAT } from "./version.mjs";
 
@@ -618,6 +619,26 @@ function withWorkspaces(machine) {
   return machine;
 }
 
+// The workspaces of this host (SPEC 10.1) are lk's state under the lanekit home. The
+// "projects" of the machine file are copied into it, the file winning while it lists one.
+function hostProjects(json) {
+  const listed = Array.isArray(json.projects) ? json.projects : [];
+  parseProjects(machineFile(), json.projects);
+  const home = lanekitHome();
+  const recorded = readWorkspaces(home);
+  const merged = recorded.filter((p) => p && typeof p === "object");
+  let changed = merged.length !== recorded.length;
+  for (const entry of listed) {
+    const i = merged.findIndex((p) => p.name === entry.name);
+    if (i === -1) merged.push(entry);
+    else if (JSON.stringify(merged[i]) !== JSON.stringify(entry)) merged[i] = entry;
+    else continue;
+    changed = true;
+  }
+  if (changed) writeWorkspaces(home, merged);
+  return parseProjects(stateFile(home), merged);
+}
+
 export function loadMachine() {
   const json = readMachineJson();
   const max = json.maxActiveLanes;
@@ -631,7 +652,7 @@ export function loadMachine() {
     maxActiveLanes: max ?? null,
     runner: parseRunner(machineFile(), json.runner),
     lanes: Array.isArray(json.lanes) ? [...json.lanes] : [],
-    projects: parseProjects(machineFile(), json.projects),
+    projects: hostProjects(json),
     portfolio: parsePortfolioRef(machineFile(), json.portfolio),
     fileLanes: Array.isArray(json.lanes) ? json.lanes : [],
   });
@@ -653,20 +674,31 @@ export function saveLanes(lanes) {
   fs.writeFileSync(file, `${JSON.stringify(json, null, 2)}\n`);
 }
 
+// Records the workspace of a project on this host, replacing the entry of that name.
 export function saveProject(entry) {
-  const json = readMachineJson();
-  json.projects = [...(Array.isArray(json.projects) ? json.projects : []), entry];
-  const file = machineFile();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify(json, null, 2)}\n`);
+  const home = lanekitHome();
+  writeWorkspaces(home, [...readWorkspaces(home).filter((p) => p?.name !== entry.name), entry]);
 }
 
+// Forgets a project on this host: its workspace entry, and its entry in the machine file.
 export function forgetProject(name) {
+  const home = lanekitHome();
+  writeWorkspaces(home, readWorkspaces(home).filter((p) => p?.name !== name));
   const json = readMachineJson();
-  json.projects = (Array.isArray(json.projects) ? json.projects : []).filter((p) => p.name !== name);
-  const file = machineFile();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify(json, null, 2)}\n`);
+  if (!Array.isArray(json.projects) || !json.projects.some((p) => p.name === name)) return;
+  json.projects = json.projects.filter((p) => p.name !== name);
+  fs.writeFileSync(machineFile(), `${JSON.stringify(json, null, 2)}\n`);
+}
+
+// A workspace lk runs in is recorded as one of this host's, unless the host knows the
+// project already. Returns the entry recorded, or null.
+export function recordWorkspace(machine, project) {
+  if (!["workspace", "old"].includes(project.fileKind)) return null;
+  if (machine.projects.some((p) => p.name === project.project)) return null;
+  const entry = { name: project.project, path: project.root };
+  saveProject(entry);
+  machine.projects.push({ ...entry, priority: DEFAULT_PRIORITY, group: null });
+  return entry;
 }
 
 export function real(p) {

@@ -74,7 +74,8 @@ function remove(ctx, dir) {
   if (!fs.existsSync(path.join(target, DEMO_MARK))) throw new Refused(`${target} is not a demo workspace`);
   fs.rmSync(target, { recursive: true, force: true });
   fs.rmSync(path.join(ctx.home, "stores", NAME), { recursive: true, force: true });
-  saveLanes(ctx.machine.fileLanes.filter((l) => l.project !== NAME));
+  const kept = ctx.machine.fileLanes.filter((l) => l.project !== NAME);
+  if (kept.length !== ctx.machine.fileLanes.length) saveLanes(kept);
   forgetProject(NAME);
   return { text: `removed the demo at ${target}`, json: { removed: target } };
 }

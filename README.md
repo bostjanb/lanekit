@@ -60,7 +60,7 @@ flowchart TB
     store[("store<br>items: tasks and questions<br>plans, project settings, agent rules<br>one profile per machine")]
     portfolio[("portfolio, optional<br>which machine works which project")]
   end
-  subgraph machine["Machine, such as laptop: lk and its machine file"]
+  subgraph machine["Machine, such as laptop: lk and its workspaces"]
     subgraph ws["Workspace: one folder per project"]
       wsfile["lanekit.json<br>names the project and its store"]
       plans["plans/<br>plan documents"]
@@ -69,7 +69,7 @@ flowchart TB
     end
     session["person or agent session"]
     worker["worker: lk run"]
-    home["lanekit home<br>store checkout, state, locks"]
+    home["lanekit home<br>store checkout, the list of workspaces, locks"]
   end
   other["other machines<br>the same layout"]
 

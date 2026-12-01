@@ -14,7 +14,7 @@ export const meta = {
 
 function stopOther(ctx, name) {
   const entry = ctx.machine.projects.find((p) => p.name === name);
-  if (!entry) throw new UsageError(`active project ${name} is not listed in machine.json projects`);
+  if (!entry) throw new UsageError(`active project ${name} is not a workspace of this machine: run lk once in its workspace`);
   const dir = expandHome(entry.path);
   const other = loadProject(dir, dir);
   const store = createStore(other, ctx.home);

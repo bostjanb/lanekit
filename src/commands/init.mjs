@@ -91,7 +91,8 @@ export async function run(ctx) {
     for (const f of [wsFile, oldWorkspaceFile(workspace)]) if (fs.existsSync(f)) throw new Refused(`${f} already exists: this workspace is set up`);
     const code = path.join(workspace, "code");
     const name = await given("project", "project name", nameOfRemote(inRepo && !inPlace ? inRepo : remote));
-    if (ctx.machine.projects.some((p) => p.name === name)) throw new Refused(`project ${name} is already registered in ${machineFile()}`);
+    const known = ctx.machine.projects.find((p) => p.name === name);
+    if (known) throw new Refused(`project ${name} is already a workspace of this machine, at ${known.path}`);
     const storeSpec = await given("store", "store (branch: a branch of the project's remote, or a remote or path of its own)", "branch");
     const file = machineFile();
     const local = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};

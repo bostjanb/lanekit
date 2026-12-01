@@ -34,7 +34,7 @@ For each free lane, the first task that
 
 The order is `priority` (lower first); within one priority the task on which the most open tasks depend, directly or through others; then the plan's phase order and the id.
 
-Projects are served by their priority on the machine, then by name. The worker starts a task only while the tasks this machine holds claimed, over all its projects, are fewer than the profile's `lanes`. The lanes run side by side in the one process.
+The worker serves every workspace of the machine, the ones lk has run in or set up (see [Configuration](configuration.md#the-machine-file)), by their priority on the machine, then by name. The worker starts a task only while the tasks this machine holds claimed, over all its projects, are fewer than the profile's `lanes`. The lanes run side by side in the one process.
 
 ## One task, start to finish
 

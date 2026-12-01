@@ -13,7 +13,7 @@ export const meta = {
 
 export function run(ctx) {
   const rows = portfolioRows(ctx.machine, ctx.home, { offline: ctx.values.offline, group: ctx.values.group });
-  if (!rows.length) return { text: "no projects registered in machine.json", json: [] };
+  if (!rows.length) return { text: "no workspaces recorded on this machine", json: [] };
   const nameW = Math.min(20, Math.max(...rows.map((r) => [...r.name].length)));
   const groupW = Math.max(0, ...rows.map((r) => [...(r.group ?? "")].length));
   const width = widthOf();

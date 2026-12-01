@@ -243,7 +243,9 @@ test("up while another project is active runs that project's down first", () => 
   writeMachine(env, { projects: [{ name: "other", path: dir }] });
   lkOk(env, ["up"]);
   assert.equal(fs.readFileSync(log, "utf8"), "up-other\ndown-other\nup-demo\n");
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(env.root, "home-a", "state.json"), "utf8")), { activeProject: "demo" });
+  const state = JSON.parse(fs.readFileSync(path.join(env.root, "home-a", "state.json"), "utf8"));
+  assert.equal(state.activeProject, "demo");
+  assert.deepEqual(state.workspaces, [{ name: "other", path: dir }], "the machine file's projects are copied into the state");
 });
 
 test("up is refused while the active project has a task claimed from this machine", () => {

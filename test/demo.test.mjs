@@ -46,7 +46,8 @@ test("lk demo refuses a second demo and a folder that is not empty, and --remove
   assert.match(lkOk(env, ["demo", "--remove", dir]), /removed the demo at/);
   assert.equal(fs.existsSync(dir), false);
   const machine = JSON.parse(fs.readFileSync(env.machine, "utf8"));
-  assert.deepEqual([machine.projects, machine.lanes], [[], []]);
+  assert.deepEqual([machine.projects, machine.lanes], [undefined, undefined]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(env.root, "home-a", "state.json"), "utf8")).workspaces, []);
 
   fs.mkdirSync(dir);
   fs.writeFileSync(path.join(dir, "x"), "x");

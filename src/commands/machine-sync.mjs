@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { defaultBranches, expandHome, loadMachine, loadProject, machineFile, oldWorkspaceFile, readObject, STORE_CONFIG, useStoreConfig, workspaceFile } from "../config.mjs";
+import { defaultBranches, expandHome, forgetProject, loadMachine, loadProject, machineFile, oldWorkspaceFile, readObject, saveProject, STORE_CONFIG, useStoreConfig, workspaceFile } from "../config.mjs";
 import { shortHost } from "../detect.mjs";
 import { Refused, UsageError } from "../errors.mjs";
 import { git, gitTry } from "../git.mjs";
@@ -13,7 +13,7 @@ const USAGE = "lk machine sync [--portfolio <remote>] [--branch <branch>] [--roo
 
 export const meta = {
   usage: USAGE,
-  summary: "Set this machine up from the portfolio: a workspace and lanes for each project it assigns here, and the machine file written from it",
+  summary: "Set this machine up from the portfolio: a workspace and lanes for each project it assigns here, recorded as the host's workspaces",
   mode: "none",
   noProject: true,
   options: { portfolio: { type: "string" }, branch: { type: "string" }, root: { type: "string" }, name: { type: "string" } },
@@ -60,9 +60,10 @@ function setUp(ctx, entry, works, root) {
   if (useProfile(loadMachine(), project, store.dir, {}) === null) {
     throw new Refused(`its store has no profile for ${name}: lk config set --machine ${name} lanes <n> in that project, then lk machine sync again`);
   }
+  const record = { name: entry.name, path: dir, priority: works.priority, ...(entry.group ? { group: entry.group } : {}) };
+  saveProject(record);
   edit((json) => {
-    const rest = (Array.isArray(json.projects) ? json.projects : []).filter((p) => p.name !== entry.name);
-    json.projects = [...rest, { name: entry.name, path: dir, priority: works.priority, ...(entry.group ? { group: entry.group } : {}) }];
+    if (Array.isArray(json.projects) && json.projects.some((p) => p.name === entry.name)) json.projects = json.projects.map((p) => (p.name === entry.name ? record : p));
   });
   defaultBranches(project, [project.root]);
   const created = [];
@@ -113,18 +114,16 @@ export function run(ctx) {
       skipped.push({ name: entry.name, why: e.message.split("\n")[0] });
     }
   }
-  // Generated: of the portfolio's projects the machine file lists the ones that are ready
-  // here and no other; a project the portfolio does not name stays as it is.
+  // Generated: of the portfolio's projects the host keeps the ones that are ready here and
+  // no other; a project the portfolio does not name stays as it is.
   const ready = new Set(projects.map((p) => p.name));
   const inPortfolio = new Set(portfolio.projects.map((p) => p.name));
   const left = [];
-  edit((json) => {
-    json.projects = (Array.isArray(json.projects) ? json.projects : []).filter((p) => {
-      if (!inPortfolio.has(p.name) || ready.has(p.name)) return true;
-      if (!skipped.some((s) => s.name === p.name)) left.push(p.name);
-      return false;
-    });
-  });
+  for (const p of loadMachine().projects) {
+    if (!inPortfolio.has(p.name) || ready.has(p.name)) continue;
+    if (!skipped.some((s) => s.name === p.name)) left.push(p.name);
+    forgetProject(p.name);
+  }
   const lines = [
     `${name}: ${projects.length} of ${assigned.length} assigned project(s) ready, from the portfolio at ${remote}`,
     ...projects.map((p) => `  ${p.name}: ${p.path}, lanes ${p.lanes.join(", ") || "none"}${p.created.length ? ` (created ${p.created.join(", ")})` : ""}`),

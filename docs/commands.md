@@ -106,7 +106,7 @@ ok, 1 usage or validation error, 2 operation refused, for example a lost claim r
 | `lk lane list` | List the lanes of this project |
 | `lk lane free` | Print the first free lane: no claim, a clean tree, no unpushed commits |
 | `lk lane remove <name>` | Unregister a lane (the directory stays; a folder under lanes/ is marked ignored) |
-| `lk machine sync [--portfolio <remote>] [--branch <branch>] [--root <dir>] [--name <machine>]` | Set this machine up from the portfolio: a workspace and lanes for each project it assigns here, and the machine file written from it |
+| `lk machine sync [--portfolio <remote>] [--branch <branch>] [--root <dir>] [--name <machine>]` | Set this machine up from the portfolio: a workspace and lanes for each project it assigns here, recorded as the host's workspaces |
 | `lk up [<id>]` | Run services.up and record the active project; with an id, in the lane that holds that task's claim |
 | `lk down [<id>]` | Run services.down and clear the active project; with an id, in the lane that holds that task's claim |
 

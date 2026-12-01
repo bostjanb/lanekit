@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { expandHome, machineFile, oldWorkspaceFile, workspaceFile } from "../config.mjs";
+import { expandHome, machineFile, oldWorkspaceFile, readObject, workspaceFile } from "../config.mjs";
+import { stateFile } from "../machine-state.mjs";
 import { brokenStacks, CLAIM_STALE_HOURS, gapClosures, holders, legacyStamps, longSummaries, REVIEW_STALE_HOURS, staleReviews, SUMMARY_LIMIT, waitingWithoutBlockers } from "../hygiene.mjs";
 import { missingBranches } from "../hints.mjs";
 import { findDefects } from "../items.mjs";
@@ -47,12 +48,23 @@ export function settingsWarnings(ctx) {
   for (const [a, b] of collisions([landBranch, integrationBranch, project.store.branch])) {
     out.push(`the branch names ${a} and ${b} cannot both exist in one repository: git keeps ${b} in a folder named ${a}`);
   }
-  out.push(...workspaceFileWarnings(project, ctx.machine));
+  out.push(...workspaceFileWarnings(project, ctx.machine), ...machineFileWarnings(ctx.home));
   if (project.source === "store") {
     if (project.fileKind === "settings" && project.file !== workspaceFile(project.workspace ?? "")) out.push(`${project.file} is no longer read, the store holds the settings: remove it`);
     const subject = handEdit(store.dir);
     if (subject !== null) out.push(`config/project.json was last changed by "${subject}", not by lk config set`);
   }
+  return out;
+}
+
+// What the machine file holds that lk keeps elsewhere now (SPEC 10.1).
+export function machineFileWarnings(home) {
+  const file = machineFile();
+  if (!fs.existsSync(file)) return [];
+  const json = readObject(file);
+  const out = [];
+  if (json.projects !== undefined) out.push(`${file}: "projects" is no longer needed, lk keeps the workspaces of this machine in ${stateFile(home)}: remove it`);
+  if (Array.isArray(json.lanes) && json.lanes.length === 0) out.push(`${file}: "lanes" is empty and no longer needed: remove it`);
   return out;
 }
 
