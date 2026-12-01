@@ -8,7 +8,7 @@ import { runFiles } from "../journal.mjs";
 import { claimedTasks, laneBusy, machineClaims, ownCheckout, requireKey, workerLane } from "../lanes.mjs";
 import { useProfile } from "../profile.mjs";
 import { bundleLane, bundleTick, laneKind, tick, workerTasks } from "../runner.mjs";
-import { checkPlans, checkProjects, makeScope, plansOf } from "../run-scope.mjs";
+import { checkPlans, checkProjects, lacksOf, makeScope, plansOf } from "../run-scope.mjs";
 import { createStore } from "../store.mjs";
 
 export const meta = {
@@ -133,17 +133,20 @@ function pass(ctx, running, rested, start) {
   const seen = { projects: 0, paused: 0, pollSec: null, notes: [] };
   let active = null;
   const contexts = [];
+  const unserved = [];
   const view = hostView(ctx.machine, ctx.home, { sync: true });
   for (const entry of projectsOf(ctx, view)) {
     try {
       const pctx = contextOf(ctx, entry);
-      if (pctx.project.run && pctx.project.landBranch) contexts.push(pctx);
+      const lacks = lacksOf(pctx.project);
+      if (!lacks) contexts.push(pctx);
+      else if (scope.plans && !scope.checked) unserved.push({ name: entry.name, lacks, plans: plansOf(pctx.store.load({ strict: false })) });
     } catch (e) {
       seen.notes.push(`${entry.name}: ${e.message.split("\n")[0]}`);
     }
   }
   if (scope.plans && !scope.checked) {
-    checkPlans(scope, [...new Set(contexts.flatMap((c) => plansOf(c.store.load({ strict: false }))))]);
+    checkPlans(scope, [...new Set(contexts.flatMap((c) => plansOf(c.store.load({ strict: false }))))], unserved);
     scope.checked = true;
   }
   const claims = () => contexts.reduce((n, c) => n + machineClaims(c.store.load({ strict: false }), c.machine).length, 0);

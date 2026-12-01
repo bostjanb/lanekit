@@ -85,7 +85,7 @@ On your own machine the worker can work off a few queued tasks and stop.
 | --- | --- |
 | `--once` | one pass; waits for the lanes it started |
 | `--until-empty` | exits when no lane is running and none can start, and prints why |
-| `--project <name>`, `--plan <key>` | only those projects and plans; each may repeat |
+| `--project <name>`, `--plan <key>` | only those projects and plans; each may repeat. A plan of a project that has no `run` block or no land branch is refused with that project's name and what it lacks |
 | `--tasks <n>` | at most `n` tasks. A task continued from a journal is not counted |
 | `--for 2h`, `--until 18:30` | a deadline; nothing starts after it and the running tasks end |
 | `--lane <name>` | that lane only; `lk run` inside a lane's folder does the same |

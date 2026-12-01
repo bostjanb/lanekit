@@ -6,6 +6,11 @@ and command behaviour may change between minor versions.
 
 ## [Unreleased]
 
+### Fixed
+
+- `lk run --plan <key>` for a plan of a registered project that is not served (no `run` block or
+  no land branch) names that project and what it lacks, instead of "no such plan".
+
 ### Added
 
 - The workspaces of a machine are lk's own state (`workspaces` in `state.json` of the

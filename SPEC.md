@@ -1039,7 +1039,7 @@ error.
 **Scope.** The options bound one run and never widen what the worker may take.
 `--project <name>` (repeatable, or comma-separated) serves only those projects of the list above; `lk run` takes
 the name here, not the directory that the global `--project <dir>` takes. `--plan <id>` (repeatable) takes only tasks of those plans, and the fallback task of `whenIdle` is not made. A name that no
-served project or store knows is a usage error. `--tasks <n>` stops the worker from taking more than `n` tasks in this run: a
+served project or store knows is a usage error; when it is a plan of a registered project that is not served (no `run` block or no land branch), the error names that project and what it lacks. `--tasks <n>` stops the worker from taking more than `n` tasks in this run: a
 task that the worker continues from a journal does not count, and a tick that takes none gives its slot back. `--for <duration>`
 (`90s`, `45m`, `2h`, `1h30m`, `1d`) and `--until <time>` (`HH:MM`, the next one on the local clock, or `YYYY-MM-DDTHH:MM`; a past
 time is a usage error) set a deadline, and the two exclude each other. At the deadline, at the `--tasks` count and after one

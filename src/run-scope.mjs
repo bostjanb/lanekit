@@ -72,10 +72,20 @@ export function checkProjects(scope, known) {
 }
 
 // The plans that exist in the served projects: a name in none of them is a typo, not an
-// empty queue.
-export function checkPlans(scope, planIds) {
+// empty queue. A plan of a registered project that is not served (no run block or no land
+// branch) is named with that project and what it lacks. `unserved` is [{ name, lacks, plans }].
+export function checkPlans(scope, planIds, unserved = []) {
   const missing = [...(scope.plans ?? [])].filter((p) => !planIds.includes(p));
-  if (missing.length) throw new UsageError(`--plan ${missing.join(", ")}: no such plan; known: ${planIds.join(", ") || "none"}`);
+  if (!missing.length) return;
+  const notes = missing.flatMap((p) => unserved.filter((u) => u.plans.includes(p)).map((u) => `${p} is a plan of ${u.name}, which is not served: it has ${u.lacks}`));
+  if (notes.length) throw new UsageError(`--plan ${missing.join(", ")}: ${notes.join("; ")}`);
+  throw new UsageError(`--plan ${missing.join(", ")}: no such plan; known: ${planIds.join(", ") || "none"}`);
+}
+
+// What a project lacks to be served, or null when it lacks nothing.
+export function lacksOf(project) {
+  const lacks = [!project.run && "no run block", !project.landBranch && "no land branch"].filter(Boolean);
+  return lacks.length ? lacks.join(" and ") : null;
 }
 
 export const plansOf = (state) => state.records.filter((r) => r.fm.kind === "plan").map((r) => r.stem);

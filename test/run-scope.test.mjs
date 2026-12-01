@@ -107,6 +107,26 @@ test("--project and --plan narrow what the worker takes, and a name that is nowh
   assert.equal(state(w, free), "open");
 });
 
+test("--plan of a registered project that is not served names that project and what it lacks", () => {
+  const w = world();
+  const other = secondProject(w);
+  plan(w, "mine");
+  lkOkIn(w.env, other, ["new", "plan", "--id", "theirs", "--title", "theirs", "--phases", "build"]);
+  const file = path.join(other, "lanekit.json");
+  const config = JSON.parse(fs.readFileSync(file, "utf8"));
+  delete config.run;
+  fs.writeFileSync(file, JSON.stringify(config));
+  const json = JSON.parse(fs.readFileSync(w.env.machine, "utf8"));
+  json.projects = [{ name: "demo", path: w.env.proj, priority: 5 }, { name: "other", path: other, priority: 1 }];
+  fs.writeFileSync(w.env.machine, JSON.stringify(json));
+
+  const unserved = lk(w.env, ["run", "--once", "--plan", "theirs"]);
+  assert.equal(unserved.status, 1);
+  assert.match(unserved.stderr, /--plan theirs: theirs is a plan of other, which is not served: it has no run block/);
+  const typo = lk(w.env, ["run", "--once", "--plan", "three"]);
+  assert.match(typo.stderr, /--plan three: no such plan; known: mine/);
+});
+
 test("--tasks stops the worker after that many tasks, and the tasks of a plan are not exceeded", () => {
   const w = world({ steps: [done, done, done, done] });
   const ids = ["one", "two", "three"].map((t) => task(w, t));
