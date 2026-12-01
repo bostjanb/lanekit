@@ -116,8 +116,8 @@ ok, 1 usage or validation error, 2 operation refused, for example a lost claim r
 | --- | --- |
 | `lk config get [--machine <name>] [<key>]` | Print the project settings, or with --machine that machine's profile, or one key of them, and where they are read from |
 | `lk config set [--machine <name>] <key> <value> \| lk config set [--machine <name>] <key> --unset` | Change one project setting in the store by dotted key, or with --machine one key of that machine's profile; the value is JSON, or a plain string |
-| `lk config migrate [--workspace <dir>]` | Move the settings of lanekit.json into the store; write the workspace file that finds the store |
-| `lk workspace sync [--force]` | Write the workspace AGENTS.md from the store's guide, and a CLAUDE.md that imports it |
+| `lk config migrate [--workspace <dir>]` | Move the settings of lanekit.json into the store; write the workspace lanekit.json that finds the store |
+| `lk workspace sync [--force]` | Convert the old .lanekit/workspace.json to lanekit.json; write the workspace AGENTS.md from the store's guide, and a CLAUDE.md that imports it |
 | `lk sync` | Sync the store checkout with its remote; rewrite the workspace guide when it changed |
 | `lk store init` | Create the store layout in an empty remote |
 | `lk agent-guide [--format md] [--hook]` | Print the guide for an agent working in a lane; --hook prints the session hook that shows an agent the status |

@@ -7,7 +7,7 @@ Every setting, where it lives and its default. [SPEC.md](../SPEC.md) sections 1.
 | the store, `config/project.json` | the project settings: gate, branches, agents, the worker | `lk config set <key> <value>` |
 | the store, `config/machines/<machine>.json` | one profile per machine | `lk config set --machine <m> <key> <value>` |
 | the store, `config/agents/` | the guide and the prompts for agents | edit, then `lk workspace sync` |
-| `<workspace>/.lanekit/workspace.json` | which project and which store this folder is | `lk init` writes it |
+| `<workspace>/lanekit.json` | which project and which store this folder is, and the lanes that are not plain dev lanes | `lk init` writes it |
 | `~/.config/lanekit/machine.json` | this machine: its name, lanes, projects | lk writes it; `lk config` does not |
 | a portfolio repository | which host works which project | `lk host ...`, `lk project priority` |
 
@@ -93,11 +93,30 @@ One file per machine in the store: which tiers and roles the machine takes, what
 
 ## The workspace file
 
-`<workspace>/.lanekit/workspace.json` names the project and the store, and optionally `checkout`, the folder of the main checkout (`code` by default). lk finds it by walking up from the folder you are in.
+`lanekit.json` at the root of the workspace names the project and the store, and optionally `checkout`, the folder of the main checkout (`code` by default), and `lanes`, the lanes that differ from a plain dev lane. lk finds it by walking up from the folder you are in. It is local to this folder on this host and belongs in no repository.
+
+```json
+{
+  "project": "demo",
+  "store": { "remote": "git@example.com:demo/demo.git", "branch": "lanekit/store" },
+  "lanes": { "s": { "kind": "server" }, "main": { "own": true, "worker": true } }
+}
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `project` | required | the project name; the store's settings must name the same |
+| `store.remote`, `store.branch` | required, `main` | where the store is |
+| `checkout` | `code` | the folder of the main checkout |
+| `lanes.<name>.kind` | `dev` | `server` for a lane that runs the project's services |
+| `lanes.<name>.own` | `false` | the lane is the project's own checkout, on the work branch |
+| `lanes.<name>.worker` | `false` | the worker may work in that own checkout |
+
+lk 0.10 and earlier wrote `.lanekit/workspace.json` instead. It is still read; `lk check` warns about it and `lk workspace sync` converts it to `lanekit.json`.
 
 The main checkout is optional. Inside a lane, lk works on that lane's files, such as the gap register, so lanes need no `lanekit.json`. Without a main checkout, `lk lane create` clones from a lane, `bundle.after` is skipped with a warning, and commands that write files in the repository ask you to run them inside a lane.
 
-A project set up before workspaces keeps its settings in a file `lanekit.json` in the repository, with the same keys plus `store.remote` and `store.branch` (default `main`). `lk config migrate --workspace <dir>` moves them to the store and writes the workspace file; from then on the store's settings win.
+A project set up before the store held its settings keeps them in a `lanekit.json` in the repository or at the workspace root, with the same keys plus `store.remote` and `store.branch` (default `main`). lk tells it from a workspace file by its keys: a `lanekit.json` with any key other than `project`, `store`, `checkout` and `lanes` holds settings, and settings always name `idPrefix`. `lk config migrate --workspace <dir>` moves them to the store and writes the workspace file; one at the workspace root is rewritten in place to hold the project and the store only. From then on the store's settings win.
 
 ## The machine file
 

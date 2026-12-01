@@ -251,19 +251,34 @@ export function expandHome(p) {
 
 export const STORE_CONFIG = "config/project.json";
 export const AGENTS_DIR = "config/agents";
-const WORKSPACE_FILE = path.join(".lanekit", "workspace.json");
+const OLD_WORKSPACE_FILE = path.join(".lanekit", "workspace.json");
+const WORKSPACE_KEYS = ["project", "store", "checkout", "lanes"];
 
+// The workspace file of a folder: lanekit.json at its root.
 export function workspaceFile(dir) {
-  return path.join(dir, WORKSPACE_FILE);
+  return path.join(dir, "lanekit.json");
 }
 
-// The nearest pointer to the project, walking up: a lanekit.json or a workspace file.
+// The workspace file of lk 0.10 and earlier, still read.
+export function oldWorkspaceFile(dir) {
+  return path.join(dir, OLD_WORKSPACE_FILE);
+}
+
+// A lanekit.json that holds only the keys of the workspace file is one. Any other key makes
+// it the settings of a project, which always name idPrefix, so the two never overlap.
+export const isWorkspaceJson = (json) => Object.keys(json).every((key) => WORKSPACE_KEYS.includes(key));
+
+// The nearest pointer to the project, walking up: a lanekit.json (`kind` "workspace" or
+// "settings"), or the old workspace file (`kind` "old").
 function locate(start) {
   for (let dir = start; ; dir = path.dirname(dir)) {
-    const file = path.join(dir, "lanekit.json");
-    if (fs.existsSync(file)) return { file, dir, workspace: false };
-    const ws = workspaceFile(dir);
-    if (fs.existsSync(ws)) return { file: ws, dir, workspace: true };
+    const file = workspaceFile(dir);
+    if (fs.existsSync(file)) {
+      const json = readObject(file);
+      return { file, dir, json, kind: isWorkspaceJson(json) ? "workspace" : "settings" };
+    }
+    const old = oldWorkspaceFile(dir);
+    if (fs.existsSync(old)) return { file: old, dir, json: readObject(old), kind: "old" };
     if (path.dirname(dir) === dir) return null;
   }
 }
@@ -379,9 +394,29 @@ function parseSettings(file, json, agentsBase, where) {
 
 const insideRepo = (dir) => findUp(dir, ".git") !== null;
 
-// Where the project is: from a lanekit.json, all its settings (source "file"); from a
-// workspace file, only the project name, the store and the folders (source "workspace"),
-// and useStoreConfig reads the settings from the store.
+const LANE_KINDS = ["dev", "server"];
+
+// The lanes of a workspace that differ from a plain dev lane: { <name>: { kind, own, worker } }.
+function parseLocalLanes(file, v) {
+  const lanes = plainObject(file, "lanes", v);
+  const out = {};
+  for (const [name, entry] of Object.entries(lanes)) {
+    if (!/^[a-z0-9]+$/.test(name)) throw new UsageError(`${file}: lane name "${name}" must match ^[a-z0-9]+$`);
+    const at = `lanes.${name}`;
+    const e = plainObject(file, at, entry);
+    onlyKeys(file, at, e, ["kind", "own", "worker"]);
+    const own = bool(file, `${at}.own`, e.own, false);
+    const worker = bool(file, `${at}.worker`, e.worker, false);
+    if (worker && !own) throw new UsageError(`${file}: "${at}.worker" is for the project's own checkout ("own": true)`);
+    out[name] = { kind: oneOf(file, `${at}.kind`, e.kind, LANE_KINDS, "dev"), own, worker };
+  }
+  return out;
+}
+
+// Where the project is: from a lanekit.json with settings, all of them (source "file"); from a
+// workspace file, only the project name, the store, the folders and the lane exceptions
+// (source "workspace"), and useStoreConfig reads the settings from the store. `fileKind` says
+// which file it was: "settings", "workspace" or "old" (.lanekit/workspace.json).
 //   root       the main checkout of the project (a workspace: <workspace>/<checkout>, "code" by
 //              default; the workspace folder when that does not exist)
 //   checkout   where repository paths resolve, such as the gap register: the folder of the
@@ -391,19 +426,19 @@ const insideRepo = (dir) => findUp(dir, ".git") !== null;
 export function loadProject(projectDir, cwd) {
   const start = path.resolve(projectDir ?? cwd);
   const found = locate(start);
-  if (!found) throw new UsageError(`no lanekit.json or ${WORKSPACE_FILE} found from ${start}`);
-  const { file, dir } = found;
-  const json = readObject(file);
-  if (!found.workspace) {
+  if (!found) throw new UsageError(`no lanekit.json or ${OLD_WORKSPACE_FILE} found from ${start}`);
+  const { file, dir, json, kind } = found;
+  if (kind === "settings") {
     const store = parseStore(file, json.store);
-    return { ...parseSettings(file, json, dir), store, root: dir, checkout: dir, workspace: insideRepo(dir) ? null : dir, file, source: "file", agentsDir: null };
+    return { ...parseSettings(file, json, dir), store, root: dir, checkout: dir, workspace: insideRepo(dir) ? null : dir, file, source: "file", fileKind: kind, agentsDir: null, localLanes: {} };
   }
-  onlyKeys(file, "workspace", json, ["project", "store", "checkout"]);
+  onlyKeys(file, "workspace", json, kind === "old" ? ["project", "store", "checkout"] : WORKSPACE_KEYS);
   if (!nonEmptyString(json.project)) throw new UsageError(`${file}: "project" is required`);
   const checkout = optionalString(file, "checkout", json.checkout, "code");
   const main = path.resolve(dir, checkout);
   const has = fs.existsSync(main);
-  return { project: json.project, store: parseStore(file, json.store), root: has ? main : dir, checkout: has ? main : null, workspace: dir, file, source: "workspace", agentsDir: null };
+  const local = { project: json.project, store: parseStore(file, json.store), localLanes: parseLocalLanes(file, json.lanes) };
+  return { ...local, root: has ? main : dir, checkout: has ? main : null, workspace: dir, file, source: "workspace", fileKind: kind, workspaceJson: json, agentsDir: null };
 }
 
 // project.checkout; a project built without it (not by loadProject) uses root.
@@ -447,7 +482,7 @@ export function parseStoreConfig(storeDir, project, text) {
 export function useStoreConfig(project, storeDir) {
   const file = path.join(storeDir, STORE_CONFIG);
   if (!fs.existsSync(file)) {
-    if (project.source === "workspace") throw new UsageError(`${project.file} names the store, but the store holds no ${STORE_CONFIG}: run lk config migrate in a checkout that has lanekit.json`);
+    if (project.source === "workspace") throw new UsageError(`${project.file} names the store, but the store holds no ${STORE_CONFIG}: run lk config migrate where a lanekit.json still holds the settings`);
     return project;
   }
   return Object.assign(project, parseStoreConfig(storeDir, project), { source: "store", configFile: file, agentsDir: path.join(storeDir, AGENTS_DIR) });

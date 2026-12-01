@@ -74,29 +74,40 @@ other items name (`depends_on`) resolve against the file names. `lk id <PREFIX>`
 ### 1.3 Project settings
 
 lk walks up from the working directory (`--project <dir>` starts the walk in another
-directory) and takes the first folder that holds `lanekit.json` or `.lanekit/workspace.json`.
-Finding neither is a usage error.
+directory) and takes the first folder that holds `lanekit.json` or `.lanekit/workspace.json`;
+in one folder `lanekit.json` wins. Finding neither is a usage error.
 
-- `lanekit.json` holds the settings below.
-- **The workspace file** `.lanekit/workspace.json` only finds the store: `project`
-  (required), `store.remote` (required), `store.branch` (default `main`) and `checkout`
-  (the folder of the project's main checkout inside the workspace, default `code`). Any
-  other key is an error. The folder that holds it is the workspace; a folder with a
-  `lanekit.json` that is not inside a git repository is a workspace too.
+- **The workspace file** is the `lanekit.json` at the root of a workspace. It is local to
+  that folder on that host, in no repository, and only finds the store: `project`
+  (required), `store.remote` (required), `store.branch` (default `main`), `checkout` (the
+  folder of the project's main checkout inside the workspace, default `code`) and `lanes`,
+  the lanes that differ from a plain dev lane: `{ "<name>": { "kind": "dev" | "server",
+  "own": true | false, "worker": true | false } }` (defaults `dev`, `false`, `false`; a lane
+  name matches `^[a-z0-9]+$`; `worker` needs `own`). The folder that holds it is the
+  workspace.
+- **A settings file** is a `lanekit.json` with any other top-level key: it holds the
+  settings below, as in a project set up before the store held them. The two never overlap,
+  because the settings always name `idPrefix` and the workspace file never does; a file
+  that mixes them is a settings file with unknown keys, an error. A settings file is read
+  where it is found, in a repository or at a workspace root (then the folder is the
+  workspace too), until `lk config migrate` moves the settings to the store.
+- **The old workspace file** `.lanekit/workspace.json` of lk 0.10 and earlier is read like
+  the workspace file, without `lanes` (any other key is an error). `lk check` warns about it,
+  and `lk workspace sync` converts it.
 
-Two folders follow from what was found. The **main checkout** (`root`) is the folder of the
-`lanekit.json`, or `<workspace>/<checkout>`; a workspace whose checkout folder does not
-exist, and a `lanekit.json` outside a repository, have none, and `root` is then the
+Two folders follow from what was found. The **main checkout** (`root`) is the folder of a
+settings file, or `<workspace>/<checkout>`; a workspace whose checkout folder does not
+exist, and a settings file outside a repository, have none, and `root` is then the
 workspace folder. The **checkout** is where repository paths resolve, such as the gap
 register (12) and the path arguments of `lk gap list`: inside a registered lane (6.2) that
-lane, whether or not it holds a `lanekit.json`; elsewhere the folder of the `lanekit.json`,
+lane, whether or not it holds a `lanekit.json`; elsewhere the folder of a settings file,
 or the main checkout of a workspace. At a workspace root without a main checkout there is
 none: commands that write repository files there refuse and name the free lane (6.4), and
 commands that only read fall back to a lane (12.5). `lk lane add` and the project
 directory of 6.1 keep using the main checkout.
-- **The store's `config/project.json`** holds the same settings as `lanekit.json`, without
+- **The store's `config/project.json`** holds the same settings as a settings file, without
   `store`. Once it exists, lk reads the settings from it after the sync and no longer from
-  `lanekit.json`, so every machine reads the same ones; `project` in it must equal the name
+  the settings file, so every machine reads the same ones; `project` in it must equal the name
   in the file that found the store. A workspace file whose store has no
   `config/project.json` is a usage error. `agent.rules`, `run.implementPrompt` and
   `run.reviewPrompt` are then paths inside `config/agents/` of the store.
@@ -104,24 +115,38 @@ directory of 6.1 keep using the main checkout.
 `lk config get [<key>]` prints the settings in use, or one of them by dotted key (`gate.0`,
 `branches.work`); its JSON names `source` (`file` or `store`) and the file.
 `lk config set <key> <value>` and `lk config set <key> --unset` change one setting of the
-store (exit 2 while the settings are in `lanekit.json`): the value is parsed as JSON and
+store (exit 2 while the settings are in a settings file): the value is parsed as JSON and
 taken as a string when it is not JSON, the result is validated like the file, and the
 commit is `config: set <key> (<actor>)`. An unchanged value makes no commit.
 
-`lk config migrate [--workspace <dir>]` moves the settings of `lanekit.json` into the store
+`lk config migrate [--workspace <dir>]` moves the settings of a settings file into the store
 in one commit, `config: migrate lanekit.json (<actor>)`: `config/project.json`, and the
 files named by `agent.rules`, `run.implementPrompt` and `run.reviewPrompt` copied to
-`config/agents/<base name>` with the keys rewritten. It writes the workspace file in `<dir>`,
-or in the folder of a `lanekit.json` that is outside a repository, and removes that
-`lanekit.json`. A `lanekit.json` inside a repository is left for the owner to remove in a
+`config/agents/<base name>` with the keys rewritten. It writes the workspace file
+`<dir>/lanekit.json`, or the one of the workspace that was found: `project` and `store`,
+keeping `checkout` and `lanes` of a workspace file already there. A settings file at the
+workspace root is that file, so it is rewritten in place. It removes an old workspace file
+in that folder. A settings file inside a repository is left for the owner to remove in a
 commit: an older lk still reads it. Run again, it only writes the workspace file.
 
-`lk workspace sync [--force]` writes `AGENTS.md` in the workspace from
+`lk workspace sync [--force]` first converts an old workspace file: it writes its keys to
+`lanekit.json` in the same folder, unless a workspace file is there already, and removes it
+(and `.lanekit/` when that is empty), printing `converted .lanekit/workspace.json to <file>`;
+next to a settings file it converts nothing and says to run `lk config migrate`. Then it
+writes `AGENTS.md` in the workspace from
 `config/agents/AGENTS.md` of the store, and a `CLAUDE.md` that imports it with `@AGENTS.md`.
 Both start with a line that marks them as written by lk. A file without that line is not
 overwritten (exit 2) unless `--force`. `lk sync` does the same when the store has the
-guide, and prints a refusal as a warning. Outside a workspace, and without the guide,
-`lk workspace sync` is a usage error.
+guide, and prints a refusal as a warning. Outside a workspace, and without the guide and
+nothing to convert, `lk workspace sync` is a usage error; having converted, it says
+`the store has no config/agents/AGENTS.md: no AGENTS.md written` and exits 0.
+
+`lk check` warns about an old workspace file that is read (`<file> is the old workspace
+file: lk workspace sync converts it to <workspace>/lanekit.json`), about one next to a
+workspace file (`... is no longer read, <workspace>/lanekit.json is the workspace file:
+remove it`), and about a settings file at the workspace root once the store holds the
+settings (`<file> holds project settings that are no longer read, the store holds them: lk
+config migrate leaves only the project name and the store in it`).
 
 A top-level key of the settings other than those below is an error naming the key.
 
@@ -338,7 +363,8 @@ dropped or is missing; and, when `gaps` is configured, a task that is not `dropp
 is not on origin`, from the refs of the last fetch in a checkout of the project; nothing
 without a checkout); two names among those branches and `store.branch` of which one is a
 folder of the other (`lanekit` and `lanekit/next`), which one repository cannot hold; a
-`lanekit.json` that is no longer read because the store holds the settings; and a
+settings file in a repository that is no longer read because the store holds the
+settings; the workspace files of 1.3; and a
 `config/project.json` whose last commit is not a `config: ` commit of `lk config set` or
 `lk config migrate`; and a registered lane that is a clone (no `own` flag, 6.4)
 with a Compose file (`compose.yaml`, `compose.yml`, `docker-compose.yaml` or
@@ -1547,11 +1573,11 @@ lines in order, a missing or empty line taking the default.
 `<pm>` is `pnpm`, `yarn` or `bun` when its lockfile exists, else `npm`.
 
 It then clones the remote to `<workspace>/code` unless that checkout exists, writes
-`.lanekit/workspace.json`, runs the `store init` logic, writes `config/project.json` and
+the workspace file `<workspace>/lanekit.json`, runs the `store init` logic, writes `config/project.json` and
 `config/machines/<machine>.json` (key `lanes`) in one store commit, sets `machine` in the
 machine file when it names none, registers the project with the path `<workspace>/code`,
 and creates the lane `a` at `<workspace>/lanes/a` unless the project has a lane `a`. It
-refuses (exit 2) when the workspace file exists, when the project name is registered, and
+refuses (exit 2) when the workspace file or the old one exists, when the project name is registered, and
 when the store already exists; a failure before the store commit removes the workspace
 file again.
 
@@ -1657,7 +1683,8 @@ names a machine that has no name yet (default the short host name); a machine ke
 portfolio assigns to the host, in the host's priority order, it
 
 1. uses the workspace the machine file registers already, or makes `<root>/<name>` with a
-   clone of the repository as `code/` and the workspace file naming the store;
+   clone of the repository as `code/` and the workspace file `lanekit.json` naming the
+   store (unless that folder has a workspace file, old or new);
 2. syncs the store, and skips the project when the store holds no settings or no profile for
    this host, saying which command adds it;
 3. writes the project's entry of `projects` (name, path, the host's priority, group);

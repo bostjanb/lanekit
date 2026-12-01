@@ -62,7 +62,7 @@ flowchart TB
   end
   subgraph machine["Machine, such as laptop: lk and its machine file"]
     subgraph ws["Workspace: one folder per project"]
-      wsfile["workspace file<br>names the project and its store"]
+      wsfile["lanekit.json<br>names the project and its store"]
       plans["plans/<br>plan documents"]
       code["code/<br>main checkout"]
       lanes["lanes/a, lanes/b<br>full clones, one task each"]

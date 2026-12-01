@@ -8,6 +8,14 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- The workspace file is `lanekit.json` at the workspace root: the project, the store, the
+  main checkout folder and `lanes`, the lanes that are not plain dev lanes (`kind`, `own`,
+  `worker`). `lk init`, `lk machine sync` and `lk config migrate` write it. A `lanekit.json`
+  with any other key holds project settings, as before, and keeps working until
+  `lk config migrate` moves them to the store; at the workspace root that file is then
+  rewritten in place. The old `.lanekit/workspace.json` is still read: `lk check` warns
+  about it and `lk workspace sync` converts it.
+
 - A command that names a task runs in the lane that holds its claim. At the workspace root
   `lk land <id>`, `lk precheck <id>`, `lk up <id>`, `lk down <id>`, `lk done <id>`,
   `lk brief <id>` and `lk note <id>` act in that lane, with its actor, so an agent started

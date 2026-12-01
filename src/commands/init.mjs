@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { defaultBranches, DEFAULT_PRIORITY, expandHome, loadMachine, loadProject, machineFile, parseStoreConfig, saveProject, STORE_CONFIG, useStoreConfig, workspaceFile } from "../config.mjs";
+import { defaultBranches, DEFAULT_PRIORITY, expandHome, loadMachine, loadProject, machineFile, oldWorkspaceFile, parseStoreConfig, saveProject, STORE_CONFIG, useStoreConfig, workspaceFile } from "../config.mjs";
 import { detectBranch, detectMachine, detectPrefix, detectRepo, nameOfRemote, shortHost } from "../detect.mjs";
 import { Refused, UsageError } from "../errors.mjs";
 import { git, gitTry } from "../git.mjs";
@@ -88,7 +88,7 @@ export async function run(ctx) {
     const inPlace = inRepo !== null && path.basename(inRepo) === "code";
     const workspace = path.resolve(expandHome(await given("workspace", "workspace folder", inRepo === null ? cwd : inPlace ? path.dirname(inRepo) : `${inRepo}-workspace`)));
     const wsFile = workspaceFile(workspace);
-    if (fs.existsSync(wsFile)) throw new Refused(`${wsFile} already exists: this workspace is set up`);
+    for (const f of [wsFile, oldWorkspaceFile(workspace)]) if (fs.existsSync(f)) throw new Refused(`${f} already exists: this workspace is set up`);
     const code = path.join(workspace, "code");
     const name = await given("project", "project name", nameOfRemote(inRepo && !inPlace ? inRepo : remote));
     if (ctx.machine.projects.some((p) => p.name === name)) throw new Refused(`project ${name} is already registered in ${machineFile()}`);
@@ -105,7 +105,6 @@ export async function run(ctx) {
     const host = detectMachine();
 
     const store = storeOf(storeSpec, remote);
-    fs.mkdirSync(path.dirname(wsFile), { recursive: true });
     fs.writeFileSync(wsFile, `${JSON.stringify({ project: name, store }, null, 2)}\n`);
     let project;
     let st;

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { expandHome } from "../config.mjs";
+import { expandHome, oldWorkspaceFile, workspaceFile } from "../config.mjs";
 import { brokenStacks, CLAIM_STALE_HOURS, gapClosures, holders, legacyStamps, longSummaries, REVIEW_STALE_HOURS, staleReviews, SUMMARY_LIMIT, waitingWithoutBlockers } from "../hygiene.mjs";
 import { missingBranches } from "../hints.mjs";
 import { findDefects } from "../items.mjs";
@@ -47,10 +47,25 @@ export function settingsWarnings(ctx) {
   for (const [a, b] of collisions([landBranch, integrationBranch, project.store.branch])) {
     out.push(`the branch names ${a} and ${b} cannot both exist in one repository: git keeps ${b} in a folder named ${a}`);
   }
+  out.push(...workspaceFileWarnings(project));
   if (project.source === "store") {
-    if (project.file.endsWith("lanekit.json")) out.push(`${project.file} is no longer read, the store holds the settings: remove it`);
+    if (project.fileKind === "settings" && project.file !== workspaceFile(project.workspace ?? "")) out.push(`${project.file} is no longer read, the store holds the settings: remove it`);
     const subject = handEdit(store.dir);
     if (subject !== null) out.push(`config/project.json was last changed by "${subject}", not by lk config set`);
+  }
+  return out;
+}
+
+// The old workspace file, and a workspace lanekit.json that still holds the settings.
+function workspaceFileWarnings(project) {
+  if (!project.workspace) return [];
+  const out = [];
+  const file = workspaceFile(project.workspace);
+  const old = oldWorkspaceFile(project.workspace);
+  if (project.fileKind === "old") out.push(`${old} is the old workspace file: lk workspace sync converts it to ${file}`);
+  else if (fs.existsSync(old)) out.push(`${old} is no longer read, ${file} is the workspace file: remove it`);
+  if (project.source === "store" && project.fileKind === "settings" && project.file === file) {
+    out.push(`${file} holds project settings that are no longer read, the store holds them: lk config migrate leaves only the project name and the store in it`);
   }
   return out;
 }

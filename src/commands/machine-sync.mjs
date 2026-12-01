@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { defaultBranches, expandHome, loadMachine, loadProject, machineFile, readObject, STORE_CONFIG, useStoreConfig, workspaceFile } from "../config.mjs";
+import { defaultBranches, expandHome, loadMachine, loadProject, machineFile, oldWorkspaceFile, readObject, STORE_CONFIG, useStoreConfig, workspaceFile } from "../config.mjs";
 import { shortHost } from "../detect.mjs";
 import { Refused, UsageError } from "../errors.mjs";
 import { git, gitTry } from "../git.mjs";
@@ -41,8 +41,7 @@ function workspaceOf(entry, registered, root) {
     fs.mkdirSync(workspace, { recursive: true });
     git(["clone", "--quiet", entry.repository, code]);
   } else if (gitTry(["rev-parse", "--git-dir"], { cwd: code }).code !== 0) throw new Refused(`${code} exists and is not a checkout`);
-  if (!fs.existsSync(wsFile)) {
-    fs.mkdirSync(path.dirname(wsFile), { recursive: true });
+  if (!fs.existsSync(wsFile) && !fs.existsSync(oldWorkspaceFile(workspace))) {
     fs.writeFileSync(wsFile, `${JSON.stringify({ project: entry.name, store: entry.store }, null, 2)}\n`);
   }
   return code;

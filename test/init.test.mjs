@@ -46,7 +46,8 @@ test("lk init --yes in a fresh repository: workspace, store on a branch of the r
   const { env, origin, repo, workspace } = fresh();
   const out = JSON.parse(lkOkIn(env, repo, ["init", "--yes", "--json"]));
   assert.deepEqual([out.project, out.workspace, out.storeBranch, out.machine, out.lane], ["demo", workspace, "lanekit/store", "m", path.join(workspace, "lanes", "a")]);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(workspace, ".lanekit/workspace.json"), "utf8")), { project: "demo", store: { remote: origin, branch: "lanekit/store" } });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(workspace, "lanekit.json"), "utf8")), { project: "demo", store: { remote: origin, branch: "lanekit/store" } });
+  assert.equal(fs.existsSync(path.join(workspace, ".lanekit")), false);
   assert.deepEqual(storeConfig(origin), { project: "demo", idPrefix: "DEMO", branches: { base: "main" } });
   assert.ok(JSON.parse(git(origin, "show", "lanekit/store:config/machines/m.json")).lanes >= 1);
   assert.equal(git(origin, "show", "lanekit/store:counters.json").trim(), '{\n  "DEMO": 0\n}');
@@ -66,7 +67,7 @@ test("lk init --yes in a fresh repository: workspace, store on a branch of the r
 
   const again = lkIn(env, repo, ["init", "--yes"]);
   assert.equal(again.status, 2);
-  assert.match(again.stderr, /workspace\.json already exists/);
+  assert.match(again.stderr, /lanekit\.json already exists: this workspace is set up/);
 });
 
 test("lk init asks for each value with the detected one as default; a flag answers its question", () => {
@@ -96,7 +97,7 @@ test("lk init --machine joins an existing store from a plain folder and keeps th
   const taken = lkIn(env, workspace, ["init", "--yes", "--repo", origin], "b");
   assert.equal(taken.status, 2);
   assert.match(taken.stderr, /already exists: lk init --machine adds this machine to it/);
-  assert.equal(fs.existsSync(path.join(workspace, ".lanekit/workspace.json")), false);
+  assert.equal(fs.existsSync(path.join(workspace, "lanekit.json")), false);
   assert.match(lkOkIn(env, workspace, ["init", "--yes", "--machine", "--repo", origin], "b"), /^joined demo: /);
   assert.deepEqual(git(origin, "ls-tree", "--name-only", "lanekit/store", "config/machines/").trim().split("\n"), ["config/machines/m.json", "config/machines/second.json"]);
   assert.equal(lkOkIn(env, path.join(workspace, "lanes", "a"), ["new", "task", "--title", "from the second machine"], "b"), "DEMO-0001");

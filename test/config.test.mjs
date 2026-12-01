@@ -42,9 +42,23 @@ test("lane, gate and services entries must be lists of strings", () => {
 
 test("required keys are enforced", () => {
   for (const missing of ["project", "idPrefix", "store"]) {
-    const json = { ...valid };
+    const json = { ...valid, gate: [] };
     delete json[missing];
     assert.throws(() => loadProject(projectDir(json), "/"), UsageError, missing);
+  }
+});
+
+test("a lanekit.json with only the keys of the workspace file is one; any other key makes it settings", () => {
+  const ws = { project: "demo", store: { remote: "/x.git" }, checkout: "code", lanes: { s: { kind: "server" }, m: { own: true, worker: true } } };
+  const p = loadProject(projectDir(ws), "/");
+  assert.deepEqual([p.source, p.fileKind, p.project, p.idPrefix], ["workspace", "workspace", "demo", undefined]);
+  assert.deepEqual(p.localLanes, { s: { kind: "server", own: false, worker: false }, m: { kind: "dev", own: true, worker: true } });
+  assert.equal(loadProject(projectDir({ project: "demo", store: { remote: "/x.git" } }), "/").fileKind, "workspace");
+  assert.equal(loadProject(projectDir(valid), "/").fileKind, "settings");
+  assert.throws(() => loadProject(projectDir({ ...ws, gate: [] }), "/"), (e) => e instanceof UsageError && /unknown top-level key "checkout"/.test(e.message));
+  assert.throws(() => loadProject(projectDir({ project: "demo", store: { remote: "/x.git" }, gate: [] }), "/"), (e) => e instanceof UsageError && /"idPrefix" is required/.test(e.message));
+  for (const [lanes, why] of [[{ s: { kind: "web" } }, /"lanes.s.kind" must be one of dev, server/], [{ s: { colour: 1 } }, /unknown key "lanes.s.colour"/], [{ S: {} }, /lane name "S"/], [{ s: { worker: true } }, /"lanes.s.worker" is for the project's own checkout/], [[], /"lanes" must be an object/]]) {
+    assert.throws(() => loadProject(projectDir({ ...ws, lanes }), "/"), (e) => e instanceof UsageError && why.test(e.message), JSON.stringify(lanes));
   }
 });
 
@@ -127,6 +141,7 @@ test("a workspace file is found by walking up and names the project, the store a
   fs.mkdirSync(path.join(dir, "lanes", "a"), { recursive: true });
   write({ project: "demo", store: { remote: "/x.git" } });
   let p = loadProject(null, path.join(dir, "lanes", "a"));
+  assert.equal(p.fileKind, "old");
   assert.deepEqual([p.project, p.store, p.source, p.workspace, p.root], ["demo", { remote: "/x.git", branch: "main" }, "workspace", dir, dir]);
   fs.mkdirSync(path.join(dir, "release"));
   write({ project: "demo", store: { remote: "/x.git", branch: "lanekit/store" }, checkout: "release" });
@@ -134,6 +149,12 @@ test("a workspace file is found by walking up and names the project, the store a
   assert.deepEqual([p.store.branch, p.root], ["lanekit/store", path.join(dir, "release")]);
   fs.writeFileSync(path.join(dir, "lanes", "a", "lanekit.json"), JSON.stringify(valid));
   assert.equal(loadProject(null, path.join(dir, "lanes", "a")).source, "file", "the nearest file wins");
+  write({ project: "demo", store: { remote: "/x.git" }, lanes: {} });
+  assert.throws(() => loadProject(null, dir), (e) => e instanceof UsageError && /unknown key "workspace.lanes"/.test(e.message), "the old file has no lane exceptions");
+  fs.writeFileSync(path.join(dir, "lanekit.json"), JSON.stringify({ project: "demo", store: { remote: "/y.git" } }));
+  p = loadProject(null, dir);
+  assert.deepEqual([p.fileKind, p.store.remote, p.file], ["workspace", "/y.git", path.join(dir, "lanekit.json")], "lanekit.json wins over the old file in the same folder");
+  fs.rmSync(path.join(dir, "lanekit.json"));
   write({ project: "demo" });
   assert.throws(() => loadProject(null, dir), (e) => e instanceof UsageError && /"store.remote" is required/.test(e.message));
   assert.throws(() => loadProject(null, os.tmpdir() === dir ? "/" : path.parse(dir).root), (e) => e instanceof UsageError && /no lanekit.json or .lanekit\/workspace.json found/.test(e.message));

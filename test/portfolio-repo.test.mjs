@@ -88,6 +88,8 @@ test("lk machine sync makes the workspaces and lanes the portfolio assigns and w
   assert.deepEqual(m1.lanes.map((l) => `${l.project}:${l.name}:${l.kind}`), ["two:a:server", "two:b:server", "one:a:server"]);
   for (const lane of m1.lanes) assert.equal(git(lane.path, "rev-parse", "--abbrev-ref", "HEAD").trim(), "main");
   assert.equal(m1.runner.bin, FAKE);
+  assert.equal(JSON.parse(fs.readFileSync(w.at("m1", "one", "lanekit.json"), "utf8")).project, "one");
+  assert.ok(!fs.existsSync(w.at("m1", "one", ".lanekit")));
   const m2 = w.machine("m2");
   assert.deepEqual(m2.projects.map((p) => p.name), ["one"]);
   assert.ok(!fs.existsSync(w.at("m2", "two")));

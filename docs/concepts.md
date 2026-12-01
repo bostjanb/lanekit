@@ -33,7 +33,7 @@ Every command that reads the store syncs it first, and every change is one commi
 
 ## Workspace
 
-The folder on a machine that holds one project: `.lanekit/workspace.json` (which names the project and the store), the main checkout `code/` and the lanes under `lanes/`. lk finds the workspace by walking up from the folder you are in, so read commands work anywhere inside it.
+The folder on a machine that holds one project: `lanekit.json` (which names the project, the store and the lanes that are not plain dev lanes), the main checkout `code/` and the lanes under `lanes/`. lk finds the workspace by walking up from the folder you are in, so read commands work anywhere inside it.
 
 ## Lane
 

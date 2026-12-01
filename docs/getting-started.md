@@ -98,7 +98,7 @@ What you have now:
 
 ```
 ~/dev/demo-workspace/
-  .lanekit/workspace.json   names the project and the store; lk finds it by walking up
+  lanekit.json              names the project and the store; lk finds it by walking up
   code/                     the project's main checkout
   lanes/a                   the first lane, a clone you work in
 ```

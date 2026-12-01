@@ -8,8 +8,8 @@ import { commitIn, git, lkIn, lkOk, lkOkIn, makeLane, projectRepo, remoteLog, se
 const read = (file) => fs.readFileSync(file, "utf8");
 const storeConfig = (env) => JSON.parse(read(path.join(storeDir(env), "config", "project.json")));
 
-// A workspace folder with no lanekit.json in it: the workspace file names the store, the
-// store holds the settings, and the checkout of the project is <workspace>/code.
+// A workspace folder whose lanekit.json names only the project and the store: the store
+// holds the settings, and the checkout of the project is <workspace>/code.
 function workspace(settings = {}) {
   const env = setup();
   const origin = path.join(env.root, "project.git");
@@ -24,10 +24,10 @@ function workspace(settings = {}) {
   return { env, code, origin };
 }
 
-test("a workspace without lanekit.json reads its settings from the store", () => {
+test("a workspace whose lanekit.json names only the project and the store reads its settings from the store", () => {
   const { env, code } = workspace({ gate: ["true"] });
-  assert.equal(fs.existsSync(path.join(env.proj, "lanekit.json")), false);
-  assert.deepEqual(JSON.parse(read(path.join(env.proj, ".lanekit", "workspace.json"))), { project: "demo", store: env.config.store });
+  assert.deepEqual(JSON.parse(read(path.join(env.proj, "lanekit.json"))), { project: "demo", store: env.config.store });
+  assert.equal(fs.existsSync(path.join(env.proj, ".lanekit")), false);
   const id = lkOk(env, ["new", "task", "--title", "work"]);
   assert.match(id, /^DEMO-0001$/);
   assert.equal(lkOkIn(env, code, ["config", "get", "gate"]), '[\n  "true"\n]');
@@ -238,4 +238,62 @@ test("lk bundle in a workspace without a main checkout skips bundle.after with a
   assert.match(out, /1 task\(s\) landed/);
   assert.match(out, new RegExp(`warning: bundle\\.after: skipped, the project has no main checkout \\(${env.proj} is the workspace folder\\)`));
   assert.equal(fs.existsSync(after), false);
+});
+
+test("a workspace-root lanekit.json with the settings keeps working until lk config migrate leaves the project and the store in it", () => {
+  const env = setup();
+  const file = path.join(env.proj, "lanekit.json");
+  fs.writeFileSync(file, JSON.stringify({ ...env.config, gate: ["true"] }));
+  assert.equal(JSON.parse(lkOk(env, ["config", "get", "--json"])).source, "file");
+  assert.equal(lkOk(env, ["check"]), "ok");
+  const out = lkOk(env, ["config", "migrate"]);
+  assert.match(out, new RegExp(`wrote ${file}: lk finds the store`));
+  assert.doesNotMatch(out, /no longer read|removed/);
+  assert.deepEqual(JSON.parse(read(file)), { project: "demo", store: env.config.store });
+  assert.deepEqual(storeConfig(env), { project: "demo", idPrefix: "DEMO", gate: ["true"] });
+  const got = JSON.parse(lkOk(env, ["config", "get", "--json"]));
+  assert.equal(got.source, "store");
+  assert.deepEqual(got.value.gate, ["true"]);
+  assert.equal(lkOk(env, ["check"]), "ok");
+
+  fs.writeFileSync(file, JSON.stringify({ ...env.config, gate: ["false"] }));
+  assert.equal(lkOk(env, ["config", "get", "gate.0"]), '"true"', "the store wins over a settings file left at the root");
+  assert.match(lkOk(env, ["check"]), new RegExp(`warning: ${file} holds project settings that are no longer read, the store holds them: lk config migrate leaves only the project name and the store in it`));
+  lkOk(env, ["config", "migrate"]);
+  assert.deepEqual(JSON.parse(read(file)), { project: "demo", store: env.config.store });
+});
+
+test("the old .lanekit/workspace.json is still read, lk check warns about it and lk workspace sync converts it", () => {
+  const { env } = workspace();
+  const file = path.join(env.proj, "lanekit.json");
+  const old = path.join(env.proj, ".lanekit", "workspace.json");
+  fs.mkdirSync(path.dirname(old));
+  fs.renameSync(file, old);
+  assert.equal(lkOk(env, ["new", "task", "--title", "work"]), "DEMO-0001");
+  assert.match(lkOk(env, ["check"]), new RegExp(`warning: ${old} is the old workspace file: lk workspace sync converts it to ${file}`));
+  assert.equal(lkOk(env, ["workspace", "sync"]), `converted .lanekit/workspace.json to ${file}\nthe store has no config/agents/AGENTS.md: no AGENTS.md written`);
+  assert.deepEqual(JSON.parse(read(file)), { project: "demo", store: env.config.store });
+  assert.equal(fs.existsSync(path.join(env.proj, ".lanekit")), false);
+  assert.equal(lkOk(env, ["check"]), "ok");
+
+  fs.mkdirSync(path.dirname(old));
+  fs.writeFileSync(old, JSON.stringify({ project: "demo", store: { remote: "/elsewhere.git" } }));
+  assert.match(lkOk(env, ["check"]), new RegExp(`warning: ${old} is no longer read, ${file} is the workspace file: remove it`));
+  assert.match(lkOk(env, ["workspace", "sync"]), /^converted/);
+  assert.deepEqual(JSON.parse(read(file)), { project: "demo", store: env.config.store }, "the lanekit.json in place is kept");
+  assert.equal(lkIn(env, env.proj, ["workspace", "sync"]).status, 1, "nothing to convert and no guide");
+});
+
+test("lk config migrate keeps the lane exceptions of the workspace lanekit.json and removes the old file", () => {
+  const { env } = workspace();
+  const file = path.join(env.proj, "lanekit.json");
+  const lanes = { s: { kind: "server" } };
+  fs.writeFileSync(file, JSON.stringify({ project: "demo", store: env.config.store, lanes }));
+  fs.mkdirSync(path.join(env.proj, ".lanekit"));
+  fs.writeFileSync(path.join(env.proj, ".lanekit", "workspace.json"), JSON.stringify({ project: "demo", store: env.config.store }));
+  const out = lkOk(env, ["config", "migrate"]);
+  assert.match(out, /the store already holds the settings/);
+  assert.match(out, /removed .*\.lanekit\/workspace\.json/);
+  assert.deepEqual(JSON.parse(read(file)), { project: "demo", store: env.config.store, lanes });
+  assert.equal(fs.existsSync(path.join(env.proj, ".lanekit")), false);
 });
