@@ -983,7 +983,7 @@ exit 0, nothing done. Steps, in order:
 1. **Sync** the store. No network: sleep and retry; never work offline.
 2. **Pause**: `control/<machine>.json` has a future `pausedUntil`, or `null` with a `reason`
    (meaning indefinitely): the tick does nothing.
-3. **Resources**: free memory (MemAvailable) or free disk in the lane below the machine
+3. **Resources**: free memory (MemAvailable on Linux; free + inactive + purgeable + speculative pages of `vm_stat` on macOS) or free disk in the lane below the machine
    limits: the tick does nothing and logs it. It never claims while short.
 4. **Reconcile** the journal with the store:
    - the journal names item X and the store has X `claimed` by this lane: continue X at the

@@ -147,7 +147,7 @@ lk config get --machine server
 | `lanes` | no limit | the most tasks the machine holds claimed at once |
 | `heavy` | none | command prefixes that are heavy: gate and precheck commands that start with one take turns under a machine-wide lock |
 | `heavySlots` | 1 | how many heavy commands run at once |
-| `minFreeMemMb` | 1500 | the worker takes no task with less free memory |
+| `minFreeMemMb` | 1500 | the worker takes no task with less free memory (on Linux `MemAvailable`; on macOS free, inactive, purgeable and speculative pages) |
 | `env` | none | environment variables for every command lk runs on this machine |
 | `set` | `full` | the check set: `full`, or the name of a set under `sets` in the project settings |
 | `bundle.after` | none | commands that run on this machine after each bundle, for example a pull in a try-out checkout |

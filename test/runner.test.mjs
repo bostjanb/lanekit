@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { parseVmStat } from "../src/resources.mjs";
 import { git, lk, lkIn, lkOk, lkOkIn, lkSpawn, makeLane, projectRepo, setup, storeDir, waitFor, writeMachine } from "./helpers.mjs";
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-claude.mjs");
@@ -167,6 +168,20 @@ test("short of memory: the tick claims nothing", () => {
   assert.match(tick(w), /tick: resources/);
   assert.equal(state(w), "open");
   assert.equal(calls(w).length, 0);
+});
+
+test("free memory on macOS counts free, inactive, purgeable and speculative pages", () => {
+  const out = [
+    "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+    "Pages free:                                    1000.",
+    "Pages active:                                  5000.",
+    "Pages inactive:                                2000.",
+    "Pages speculative:                              300.",
+    "Pages wired down:                              4000.",
+    "Pages purgeable:                                 40.",
+  ].join("\n");
+  assert.equal(parseVmStat(out), (3340 * 16384) / 1024 / 1024);
+  assert.equal(parseVmStat("garbage"), null);
 });
 
 test("short of disk: the tick claims nothing", () => {

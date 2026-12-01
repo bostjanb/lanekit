@@ -8,6 +8,9 @@ and command behaviour may change between minor versions.
 
 ### Fixed
 
+- On macOS the free-memory check of the worker (`minFreeMemMb`) counts free, inactive,
+  purgeable and speculative pages (from `vm_stat`) instead of only the free pages that
+  `os.freemem()` reports, so the worker starts on a machine with plenty of reclaimable memory.
 - `lk run --plan <key>` for a plan of a registered project that is not served (no `run` block
   or no land branch) names that project and what it lacks, instead of "no such plan". A typo
   given together with such a plan is named too ("no such plan"), with the known plans listed
