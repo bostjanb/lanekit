@@ -535,7 +535,7 @@ is always released on exit, including on failure.
 | `lk plan after <key> [add\|rm <ref>]` | Lists, adds to or removes from the plan's `after` (section 3). JSON `{ id, after }` |
 | `lk plan new --draft <title> [--body <text> \| --edit]` | Creates a plan in state `draft` (id from the title, as `lk new plan`) to be worked out from free text: the body is `--body`, or what `$VISUAL`, `$EDITOR` or `vi` leaves in a temporary file with `--edit`; `--body` and `--edit` exclude each other. Prints the id; commit `plan(<id>): new draft`. The dashboard lists a draft under Plans as `draft <key> <title> needs planning` (the status page as `Draft <key>`); it is not counted as a plan with nothing planned. A paused plan keeps its row with `paused` |
 | `lk park <id> --note <text> [--patch <file>]` | The same change as `lk release`, in the same write, plus a `## Parked` section appended to the body: the note, `Patch: <absolute path>` when `--patch` is given, and `Parked by <claimed_by> at <ISO time>.` The patch must be an existing file; the store records only its path. The commit is `park(<id>): <title>`. A queue parks a task that stopped or failed (`docs/worker.md`). JSON: `{ id, note, patch, claimed_by }` |
-| `lk done <id> [--landed] [--commits <range>] [--result <text>] [--result-file <path>] [--note <text>] [--nothing-to-merge] [--force]` | `claimed` to `review`, or `claimed`/`review` to `landed` with `--landed`; appends a run record. With `--landed` and `gaps` configured it prints `reminder: <id> closes <gap>, which is still open: run lk gap close <gap> and commit it` for each gap the task `closes` that is still open; the JSON holds them as `openGaps`. Inside a lane, with no `--landed` and no `--commits`, `done` checks for work to merge: when the lane has no commit past `origin/<landBranch>` and `origin/review/<id>` does not exist, a task that declares no `paths` goes to `landed` (run record `landed result=no commits past origin/<landBranch> and no review branch — nothing to merge`); a task that declares `paths` is refused with exit 2 and a hint unless `--nothing-to-merge` is given |
+| `lk done <id> [--landed] [--commits <range>] [--result <text>] [--result-file <path>] [--note <text>] [--nothing-to-merge] [--force]` | `claimed` to `review`, or `claimed`/`review` to `landed` with `--landed`; appends a run record. With `--landed` and `gaps` configured it prints `reminder: <id> closes <gap>, which is still open: run lk gap close <gap> and commit it` for each gap the task `closes` that is still open; the JSON holds them as `openGaps`. Inside a lane (or outside every lane for a task a lane of this machine holds, 6.5), with no `--landed` and no `--commits`, `done` checks for work to merge: when the lane has no commit past `origin/<landBranch>` and `origin/review/<id>` does not exist, a task that declares no `paths` goes to `landed` (run record `landed result=no commits past origin/<landBranch> and no review branch — nothing to merge`); a task that declares `paths` is refused with exit 2 and a hint unless `--nothing-to-merge` is given |
 | `lk block <id> --question <text> [--who <name>] [--option <key>=<text>]... [--default <key>]` | `claimed` to `needs-input`, sets `waits_on` (default `user`), appends the question to the body, sets `options` and `recommended` (2.6) |
 | `lk ask --title ... --who <name> [--blocks a,b] [--body ...] [--option <key>=<text>]... [--default <key>]` | Creates a question with `waits_on`, `options` and `recommended`, and adds it to `depends_on` of each `--blocks` item, in one commit |
 | `lk answer <id> <key or text> [--note <text>]` | Question to `answered` with the answer appended and `waits_on` cleared; or a `needs-input` task to `open` with the answer appended and `waits_on` cleared. A bare option key selects that option (2.6). `--note` adds `Note: <text>` under the answer in the same `## Answer` section. JSON: `{ id, state, option, answer }` |
@@ -553,9 +553,9 @@ is always released on exit, including on failure.
 | `lk init ...` | See 10.3 |
 | `lk demo [<dir>] [--remove]` | See 10.5 |
 | `lk lane add\|create\|list\|free\|remove` | See 6.1 |
-| `lk up`, `lk down` | See 6.3 |
+| `lk up [<id>]`, `lk down [<id>]` | See 6.3; with an id, in the lane that holds that task's claim (6.5) |
 | `lk start [<id>] [--stacked]` | See 6.4; at the workspace root it picks the first free lane |
-| `lk land [--no-item] [--to <branch>] [--force]` | See 7 |
+| `lk land [<id>] [--no-item] [--to <branch>] [--force]` | See 7; with an id, in the lane that holds that task's claim (6.5) |
 | `lk reconcile [--into <branch>]... [--apply] [--accept <ids>]` | See 7.2 |
 | `lk bundle [--plan <key>] [--dry-run]` | See 7.3 |
 | `lk run`, `lk pause`, `lk resume`, `lk accept <id> [--force]`, `lk reject` | See 8 |
@@ -641,8 +641,9 @@ lane in the order of the machine file, and prints the lane's path alone on stdou
 `{ id, lane, path, branch }`); `claimed <id> in lane <name>` goes to stderr. With no dev lane
 registered it is a usage error (exit 1); with none free it exits 2 and names each lane and
 why it is not free. `lk lane free` prints the same lane and claims nothing. `lk land`, `lk
-accept` and `lk precheck` outside a lane stay usage errors, and the message names the free
-lane, or says that none is free. Read commands work from the workspace root as anywhere.
+accept` and `lk precheck` outside a lane with no task id stay usage errors, and the message
+names the free lane, or says that none is free. Read commands work from the workspace root
+as anywhere. A command that names a task finds its lane from the claim (6.5).
 
 A lane may be the project's own checkout: its path is the project directory (`code/` of a
 workspace, or the repository that holds `lanekit.json`), registered with `lk lane add <name>
@@ -658,9 +659,38 @@ pushes as for any lane, so a repository that keeps a linear history and signs it
 (`commit.gpgsign`) gets rebased commits signed again by git; lanekit sets no signing option.
 `lk accept` refuses in such a lane, and `lk brief` names `landBranch` as its branch. `lk run` works in it only when the entry holds `"worker": true` (8.3).
 
+### 6.5 A command that names a task
+
+`lk land <id>`, `lk precheck <id>`, `lk up <id>`, `lk down <id>`, `lk done <id>`,
+`lk brief <id>` and `lk note <id>` look up the task. When it is `claimed` and its
+`claimed_by` is the actor of a lane of this project on this machine (6.2):
+
+- outside every lane (the workspace root, or any other directory) the command runs as if
+  started in that lane: its directory, its actor and its checkout (1.3). So an agent at the
+  workspace root claims with `lk start`, works in the printed path and lands with
+  `lk land <id>` without changing folder; the note line and the run record name the lane's
+  actor, `done` checks that lane for work to merge (5) and `brief` names its branch;
+- inside that lane, it works as without the id;
+- inside another lane it is refused with exit 2:
+  `<id> is claimed in lane <name>, not in lane <current>: run this in <path> or at the
+  workspace root`. Nothing is run or written.
+
+A task no lane of this machine holds (open, in review, claimed by another machine or by an
+actor that is not a lane) leaves `done`, `brief` and `note` where they are, as before. The
+commands that need a lane (`land`, `precheck`, `up`, `down`) refuse it with exit 2:
+`<id> is <state>` (`<id> is claimed by <actor>` for a claim), then at the root `, not by a
+lane of this machine: lk <command> runs in the lane that holds the claim` and inside a lane
+`, not in lane <current>`.
+`lk land <id>` with `--no-item` is a usage error. Without an id, `up` and `down` run where
+they did (6.3) and `land` and `precheck` need a lane (6.4).
+
+`lk accept <id>` takes a task in `review`, which holds no claim: inside a lane it runs there,
+and outside every lane in the first free lane (6.4) that is not the project's own
+checkout; with none free it exits 2 and names each lane and why.
+
 ## 7. Landing
 
-`lk land` runs inside a lane. The target branch T is `--to` or `landBranch`.
+`lk land` runs inside a lane, or with the id of a claimed task in that task's lane (6.5). The target branch T is `--to` or `landBranch`.
 
 1. The lane must have exactly one claimed task, unless `--no-item`. A dirty working tree is
    refused.
@@ -2219,7 +2249,8 @@ already held by an ancestor (`LANEKIT_EXCLUSIVE_HELD`), no second lock is taken.
 ### 13.6 `lk precheck`
 
 Project key `precheck` is a list of commands with the placeholders and the `sh -c` rules of
-`gate` (1.3). `lk precheck` runs inside a lane and runs them in order in the lane directory,
+`gate` (1.3). `lk precheck [<id>]` runs inside a lane, or with an id in the lane that holds
+that task's claim (6.5), and runs them in order in the lane directory,
 standard error merged into standard output. It stops at the first failure and exits 2 with
 `precheck failed: <command>` and the last 40 lines of that command's output; nothing else is
 printed. On success it prints `precheck passed at <short commit>` and, when the lane holds a

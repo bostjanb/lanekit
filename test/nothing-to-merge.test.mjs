@@ -58,8 +58,12 @@ test("a review branch on the remote counts as work to merge", () => {
   assert.equal(lkOkIn(env, dir, ["done", id]), `${id} -> review`);
 });
 
-test("outside a lane and with --commits, lk done does not look for work", () => {
-  const { env, id } = started();
+test("outside a lane for a task no lane holds, and with --commits, lk done does not look for work", () => {
+  const env = setup();
+  projectRepo(env);
+  makeLane(env, "a");
+  const id = lkOkIn(env, env.proj, ["new", "task", "--title", "work"]);
+  lkOkIn(env, env.proj, ["claim", id]);
   assert.equal(lkOkIn(env, env.proj, ["done", id]), `${id} -> review`);
   const second = started();
   assert.equal(lkOkIn(second.env, second.dir, ["done", second.id, "--commits", "abc..def"]), `${second.id} -> review`);

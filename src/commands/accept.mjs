@@ -1,19 +1,20 @@
 import { Refused } from "../errors.mjs";
 import { git, gitTry } from "../git.mjs";
 import { getRecord, oneId } from "../items.mjs";
-import { claimedTasks, ownCheckout, refuseIfDirty, requireKey, requireLane } from "../lanes.mjs";
+import { claimedTasks, enterLane, ownCheckout, refuseIfDirty, requireFreeLane, requireKey, requireLane } from "../lanes.mjs";
 import { refuseRed } from "../result.mjs";
 import { landAndMark } from "./land.mjs";
 import { refuseUnintegrated } from "./start.mjs";
 
 export const meta = {
   usage: "lk accept <id> [--force]",
-  summary: "Inside a dev lane: land the work the runner published for review",
+  summary: "Inside a dev lane, or anywhere in the first free one: land the work the runner published for review",
   mode: "read",
   options: { force: { type: "boolean" } },
 };
 
 export function run(ctx) {
+  if (!ctx.lane && ctx.positionals.length) enterLane(ctx, requireFreeLane(ctx, (l) => !ownCheckout(l)));
   const lane = requireLane(ctx, "lk accept");
   const id = oneId(ctx, "lk accept <id> [--force]");
   const target = requireKey(ctx.project.landBranch, "landBranch");

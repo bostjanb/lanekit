@@ -33,7 +33,7 @@ Before you work on a task, run `lk agent-guide` and follow it.
 ## Where to start the session
 
 - **In a lane** (`<workspace>/lanes/a`) to work a task. The lane is the agent's working copy; one lane works one task at a time.
-- **At the workspace root** to plan, to look at the state, or to hand out work. Read commands work there, and `lk start` at the root claims in the first free lane and prints its path.
+- **At the workspace root** to plan, to look at the state, or to hand out work. Read commands work there, and `lk start` at the root claims in the first free lane and prints its path. A session there can also work that task without changing folder: it edits the files under the printed path, and every command that names the task runs in the lane that holds its claim, `lk land DEMO-0008` included. Inside another lane such a command is refused and names the lane that holds the claim.
 
 ## Prompts to copy
 

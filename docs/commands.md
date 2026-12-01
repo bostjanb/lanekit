@@ -34,9 +34,9 @@ ok, 1 usage or validation error, 2 operation refused, for example a lost claim r
 | `lk brief <id> [--budget <chars>] [--format md\|json]` | One document with everything needed to do one task, or to review it |
 | `lk claim <id> [--as <actor>] [--stacked] [--tier <t>]` | Claim an eligible task |
 | `lk note <id> <text>` | Append a dated line under ## Log of an item |
-| `lk precheck` | Inside a lane: run the project's precheck commands and record the pass on the claimed task |
+| `lk precheck [<id>]` | Inside a lane, or with the id of its claimed task anywhere: run the project's precheck commands and record the pass on the claimed task |
 | `lk done <id> [--landed] [--commits <range>] [--result <text>] [--result-file <path>] [--note <text>] [--nothing-to-merge] [--force]` | Move a task to review, or to landed with --landed |
-| `lk land [--no-item] [--to <branch>] [--force]` | Inside a lane: rebase, gate, push, mark the task landed |
+| `lk land [<id>] [--no-item] [--to <branch>] [--force]` | Inside a lane, or with the id of its claimed task anywhere: rebase, gate, push, mark the task landed |
 | `lk release <id>` | Give a claimed task back |
 | `lk park <id> --note <text> [--patch <file>]` | Give a claimed task back with a note that says where its work is |
 | `lk exclusive [--name <lock>] [--wait <seconds>] -- <command...>` | Run a command while holding a machine-wide lock; wait for the other lane's turn |
@@ -74,7 +74,7 @@ ok, 1 usage or validation error, 2 operation refused, for example a lost claim r
 
 | Command | What it does |
 | --- | --- |
-| `lk accept <id> [--force]` | Inside a dev lane: land the work the runner published for review |
+| `lk accept <id> [--force]` | Inside a dev lane, or anywhere in the first free one: land the work the runner published for review |
 | `lk reject <id> --note <text>` | Send a task in review back to open with a note |
 | `lk bundle [--plan <key>] [--dry-run]` | Inside a free dev lane: merge every ready task in review into the work branch as one gated bundle commit |
 | `lk reconcile [--into <branch>]... [--apply] [--accept <ids>]` | Land the tasks in review whose work git shows as merged; a dry run without --apply |
@@ -107,8 +107,8 @@ ok, 1 usage or validation error, 2 operation refused, for example a lost claim r
 | `lk lane free` | Print the first free lane: no claim, a clean tree, no unpushed commits |
 | `lk lane remove <name>` | Unregister a lane (the directory stays) |
 | `lk machine sync [--portfolio <remote>] [--branch <branch>] [--root <dir>] [--name <machine>]` | Set this machine up from the portfolio: a workspace and lanes for each project it assigns here, and the machine file written from it |
-| `lk up` | Run services.up and record the active project |
-| `lk down` | Run services.down and clear the active project |
+| `lk up [<id>]` | Run services.up and record the active project; with an id, in the lane that holds that task's claim |
+| `lk down [<id>]` | Run services.down and clear the active project; with an id, in the lane that holds that task's claim |
 
 ## Settings and the store
 

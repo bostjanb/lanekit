@@ -1,13 +1,13 @@
 import { expandHome, loadProject, useStoreConfig } from "../config.mjs";
 import { Refused, UsageError } from "../errors.mjs";
-import { machineClaims, requireKey } from "../lanes.mjs";
+import { machineClaims, requireKey, requireTaskLane } from "../lanes.mjs";
 import { readActive, writeActive } from "../machine-state.mjs";
 import { runCommands } from "../shell.mjs";
 import { createStore } from "../store.mjs";
 
 export const meta = {
-  usage: "lk up",
-  summary: "Run services.up and record the active project",
+  usage: "lk up [<id>]",
+  summary: "Run services.up and record the active project; with an id, in the lane that holds that task's claim",
   mode: "none",
   options: {},
 };
@@ -35,7 +35,16 @@ export function up(ctx) {
   writeActive(ctx.home, ctx.project.project);
 }
 
+// `lk up <id>` and `lk down <id>` run in the lane that holds the task's claim (SPEC 6.5).
+export function taskLaneOf(ctx, what) {
+  if (ctx.positionals.length > 1) throw new UsageError(`usage: ${what} [<id>]`);
+  if (ctx.positionals.length === 0) return;
+  ctx.store.syncForRead();
+  requireTaskLane(ctx, ctx.positionals[0], what);
+}
+
 export function run(ctx) {
+  taskLaneOf(ctx, "lk up");
   up(ctx);
   return { text: `up ${ctx.project.project}`, json: { activeProject: ctx.project.project } };
 }

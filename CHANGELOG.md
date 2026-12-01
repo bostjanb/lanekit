@@ -8,6 +8,15 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- A command that names a task runs in the lane that holds its claim. At the workspace root
+  `lk land <id>`, `lk precheck <id>`, `lk up <id>`, `lk down <id>`, `lk done <id>`,
+  `lk brief <id>` and `lk note <id>` act in that lane, with its actor, so an agent started
+  at the root claims with `lk start`, works in the printed path and lands without changing
+  folder. Inside the lane that holds the claim nothing changes; inside another lane they
+  are refused and name the lane that holds it. `lk accept <id>` at the root runs in the
+  first free lane. Without an id, `lk land`, `lk accept` and `lk precheck` at the root still
+  refuse and name the free lane.
+
 - README: a diagram of how lanekit is organised (the project repository, the store, the
   optional portfolio, a machine with its workspaces, plan documents, main checkout and
   lanes, sessions and the worker) and a paragraph on how a task moves through them.

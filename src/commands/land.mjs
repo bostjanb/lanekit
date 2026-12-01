@@ -1,6 +1,6 @@
 import { Refused, UsageError } from "../errors.mjs";
 import { git, gitTry } from "../git.mjs";
-import { claimedTasks, machineClaims, ownCheckout, refuseIfDirty, refuseOutsidePaths, requireBranch, requireKey, requireLane } from "../lanes.mjs";
+import { claimedTasks, machineClaims, ownCheckout, refuseIfDirty, refuseOutsidePaths, requireBranch, requireKey, requireTaskLane } from "../lanes.mjs";
 import { takeLock } from "../lock.mjs";
 import { heavyOf } from "../heavy.mjs";
 import { requireFullSet } from "../profile.mjs";
@@ -10,8 +10,8 @@ import { markDone, reminderLines } from "./done.mjs";
 import { down } from "./down.mjs";
 
 export const meta = {
-  usage: "lk land [--no-item] [--to <branch>] [--force]",
-  summary: "Inside a lane: rebase, gate, push, mark the task landed",
+  usage: "lk land [<id>] [--no-item] [--to <branch>] [--force]",
+  summary: "Inside a lane, or with the id of its claimed task anywhere: rebase, gate, push, mark the task landed",
   mode: "read",
   options: { "no-item": { type: "boolean" }, to: { type: "string" }, force: { type: "boolean" } },
 };
@@ -62,7 +62,10 @@ export function landAndMark(ctx, cwd, target, id) {
 }
 
 export function run(ctx) {
-  const lane = requireLane(ctx, "lk land");
+  if (ctx.positionals.length > 1) throw new UsageError(`usage: ${meta.usage}`);
+  const named = ctx.positionals[0];
+  if (named !== undefined && ctx.values["no-item"]) throw new UsageError("--no-item lands no task; it takes no id");
+  const lane = requireTaskLane(ctx, named, "lk land");
   requireFullSet(ctx.project, "lk land");
   const target = ctx.values.to ?? requireKey(ctx.project.landBranch, "landBranch");
   if (target === ctx.project.integrationBranch && ctx.project.landBranch !== target) {
@@ -73,7 +76,7 @@ export function run(ctx) {
   let id = null;
   let task = null;
   if (!ctx.values["no-item"]) {
-    const mine = claimedTasks(ctx.state, (by) => by === ctx.actor);
+    const mine = named !== undefined ? [ctx.state.byId.get(named)] : claimedTasks(ctx.state, (by) => by === ctx.actor);
     if (mine.length !== 1) throw new Refused(`lane ${lane.name} has ${mine.length} claimed tasks; land needs exactly one (or --no-item)`);
     id = mine[0].stem;
     task = mine[0];

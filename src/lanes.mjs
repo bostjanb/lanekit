@@ -37,13 +37,53 @@ export function freeLane(ctx) {
   return laneStates(ctx).find((l) => l.busy === null) ?? null;
 }
 
-// The first free lane, or the refusal that says why there is none.
-export function requireFreeLane(ctx) {
-  const lanes = laneStates(ctx);
+// The first free lane that `fits`, or the refusal that says why there is none.
+export function requireFreeLane(ctx, fits = () => true) {
+  const lanes = laneStates(ctx).filter(fits);
   if (lanes.length === 0) throw new UsageError("no dev lane is registered; see lk lane create");
   const free = lanes.find((l) => l.busy === null);
   if (!free) throw new Refused(`no free lane: ${lanes.map((l) => `${l.name}: ${l.busy}`).join("; ")}`);
   return free;
+}
+
+// The command runs in `lane` as if it had been started there.
+export function enterLane(ctx, lane) {
+  ctx.lane = lane;
+  ctx.actor = laneActor(ctx.machine, lane);
+  ctx.project.checkout = lane.path;
+  return lane;
+}
+
+// The lane of this machine and project whose actor is `actor`, or null.
+export function laneOfActor(ctx, actor) {
+  const lane = ctx.machine.lanes.find((l) => l.project === ctx.project.project && laneActor(ctx.machine, l) === actor);
+  return lane ? { ...lane, path: expandHome(lane.path) } : null;
+}
+
+// A command that names task `id` runs in the lane of this machine that holds its claim
+// (SPEC 6.5). Inside another lane it is refused; at the root it enters that lane. A task no
+// lane of this machine holds leaves the command where it is. Returns the holding lane or null.
+export function useTaskLane(ctx, id) {
+  ctx.state ??= ctx.store.load({ strict: false });
+  const rec = ctx.state.byId.get(id);
+  const holder = rec?.fm.kind === "task" && rec.fm.state === "claimed" ? laneOfActor(ctx, rec.fm.claimed_by ?? "") : null;
+  if (!holder) return null;
+  if (!ctx.lane) return enterLane(ctx, holder);
+  if (ctx.lane.name !== holder.name) throw new Refused(`${id} is claimed in lane ${holder.name}, not in lane ${ctx.lane.name}: run this in ${holder.path} or at the workspace root`);
+  return holder;
+}
+
+// For a command that needs a lane: with an id, the lane that holds that task's claim, and
+// the task must be claimed there; without one, the current lane (requireLane).
+export function requireTaskLane(ctx, id, what) {
+  if (id === undefined) return requireLane(ctx, what);
+  useTaskLane(ctx, id);
+  const rec = ctx.state.byId.get(id);
+  if (!rec || rec.fm.kind !== "task") throw new UsageError(`${id}: no such task`);
+  const by = rec.fm.state === "claimed" ? rec.fm.claimed_by ?? "" : null;
+  if (ctx.lane && by === ctx.actor) return ctx.lane;
+  const held = by === null ? `${id} is ${rec.fm.state}` : `${id} is claimed by ${by || "nobody"}`;
+  throw new Refused(ctx.lane ? `${held}, not in lane ${ctx.lane.name}` : `${held}, not by a lane of this machine: ${what} runs in the lane that holds the claim`);
 }
 
 export function requireLane(ctx, what) {

@@ -11,7 +11,9 @@ only `lk` may change. One task at a time:
    If it says what was dropped, ask for more with `--budget`. `lk brief DEMO-0003 --budget 20000`
 3. Take it: `lk start DEMO-0003` claims the task and cuts the lane branch. Pass your own
    tier, so that you never take work meant for a stronger session. `lk start DEMO-0003 --tier standard`
-   Outside a lane, `lk claim DEMO-0003 --tier standard` only claims.
+   At the workspace root `lk start` takes the first free lane and prints its path: work
+   there. Commands that name the task (`lk precheck DEMO-0003`, `lk done DEMO-0003`) then
+   run in that lane from anywhere.
 4. Work: commit in the lane with conventional messages. Keep to the paths of the task.
 5. Check: if the project has a precheck, run `lk precheck` in the lane. It stops at the first
    failure and prints only that command and the end of its output. Fix it and run it again.

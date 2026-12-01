@@ -3,6 +3,7 @@ import { Refused, UsageError } from "../errors.mjs";
 import { stillOpen } from "../gaps.mjs";
 import { gitTry } from "../git.mjs";
 import { hasPassed } from "../precheck.mjs";
+import { useTaskLane } from "../lanes.mjs";
 import { appendRun, asList, buildEntries, countersText, ensureValid, getRecord, oneId, recordText, replaceSection, updated } from "../items.mjs";
 import { canonical, failing, parseResult, refuseRed, summaryOf } from "../result.mjs";
 
@@ -134,6 +135,7 @@ export function reminderLines(id, openGaps) {
 
 export function run(ctx) {
   const id = oneId(ctx, USAGE);
+  useTaskLane(ctx, id);
   const { values } = ctx;
   const resultDoc = values["result-file"] === undefined ? undefined : readResultFile(values["result-file"]);
   const head = gitTry(["rev-parse", "HEAD"], { cwd: ctx.lane?.path ?? ctx.project.root });
