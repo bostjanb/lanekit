@@ -125,6 +125,9 @@ test("--plan of a registered project that is not served names that project and w
   assert.match(unserved.stderr, /--plan theirs: theirs is a plan of other, which is not served: it has no run block/);
   const typo = lk(w.env, ["run", "--once", "--plan", "three"]);
   assert.match(typo.stderr, /--plan three: no such plan; known: mine/);
+  const both = lk(w.env, ["run", "--once", "--plan", "theirs,typo"]);
+  assert.equal(both.status, 1);
+  assert.match(both.stderr, /--plan theirs, typo: theirs is a plan of other, which is not served: it has no run block; typo: no such plan; known: mine/);
 });
 
 test("--tasks stops the worker after that many tasks, and the tasks of a plan are not exceeded", () => {

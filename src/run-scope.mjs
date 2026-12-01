@@ -77,9 +77,13 @@ export function checkProjects(scope, known) {
 export function checkPlans(scope, planIds, unserved = []) {
   const missing = [...(scope.plans ?? [])].filter((p) => !planIds.includes(p));
   if (!missing.length) return;
-  const notes = missing.flatMap((p) => unserved.filter((u) => u.plans.includes(p)).map((u) => `${p} is a plan of ${u.name}, which is not served: it has ${u.lacks}`));
-  if (notes.length) throw new UsageError(`--plan ${missing.join(", ")}: ${notes.join("; ")}`);
-  throw new UsageError(`--plan ${missing.join(", ")}: no such plan; known: ${planIds.join(", ") || "none"}`);
+  const why = (p) => {
+    const notes = unserved.filter((u) => u.plans.includes(p)).map((u) => `${p} is a plan of ${u.name}, which is not served: it has ${u.lacks}`);
+    return notes.length ? notes.join("; ") : missing.length > 1 ? `${p}: no such plan` : "no such plan";
+  };
+  const unknown = missing.some((p) => !unserved.some((u) => u.plans.includes(p)));
+  const tail = unknown ? `; known: ${planIds.join(", ") || "none"}` : "";
+  throw new UsageError(`--plan ${missing.join(", ")}: ${missing.map(why).join("; ")}${tail}`);
 }
 
 // What a project lacks to be served, or null when it lacks nothing.
