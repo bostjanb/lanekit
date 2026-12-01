@@ -85,7 +85,7 @@ export function createStore(project, home) {
       if (remoteHas && !hasHead()) {
         const r = attempt(["checkout", "--quiet", "-B", branch, remoteRef]);
         if (r.code !== 0) {
-          throw new Refused(`store checkout ${dir} has no commit and could not check out ${branch}: delete that directory and run again (${r.stderr.trim()})`);
+          throw new Refused(`store checkout ${dir} has no commit and could not check out ${branch}: delete that directory and run again (${r.stderr.trim().split("\n")[0]})`);
         }
       }
       if (remoteHas && hasHead()) {

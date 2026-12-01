@@ -193,4 +193,5 @@ test("an unborn store checkout that cannot be repaired is refused with one line 
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /has no commit and could not check out main: delete that directory and run again/);
   assert.doesNotMatch(r.stderr, /rev-list/);
+  assert.equal(r.stderr.trim().split("\n").length, 1, r.stderr);
 });
