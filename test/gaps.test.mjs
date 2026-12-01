@@ -138,7 +138,8 @@ test("gap commands say how to configure a register when the project has none", (
   for (const args of [["gap", "list"], ["gap", "check"], ["gap", "show", "GAP-1"], ["gap", "close", "GAP-1"], ["gap", "verify", "GAP-1"]]) {
     const r = lk(env, args);
     assert.equal(r.status, 1, args.join(" "));
-    assert.match(r.stderr, /no gap register: add "gaps"/);
+    assert.match(r.stderr, /no gap register: set it with lk config set gaps '\{"dir":"docs\/gaps","prefix":"GAP"\}'/);
+    assert.doesNotMatch(r.stderr, /lanekit\.json/);
   }
   const nw = lk(env, ["gap", "new", "--sev", "blocking", "--surface", "src/", "--title", "x"]);
   assert.equal(nw.status, 1);

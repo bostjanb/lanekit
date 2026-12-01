@@ -17,7 +17,7 @@ const FRONT_KEY = /^([A-Za-z_][A-Za-z0-9_-]*):/;
 
 export function requireGaps(project) {
   if (!project.gaps) {
-    throw new UsageError('this project has no gap register: add "gaps": { "dir": "docs/gaps", "prefix": "GAP" } to lanekit.json');
+    throw new UsageError('this project has no gap register: set it with lk config set gaps \'{"dir":"docs/gaps","prefix":"GAP"}\'');
   }
   return project;
 }

@@ -8,7 +8,7 @@ Optional. A gap is a known shortcoming, recorded as a file next to the code it c
 lk config set gaps '{"dir":"docs/gaps","prefix":"GAP"}'
 ```
 
-An open gap is `<dir>/<id>.md`, a closed one `<dir>/closed/<id>.md`. A project without a `gaps` block sees nothing of this page.
+An open gap is `<dir>/<id>.md`, a closed one `<dir>/closed/<id>.md`. The setting lives in the store, so `lk config set` writes it there. A project without a `gaps` block sees nothing of this page, and each gap command refuses with `no gap register: set it with lk config set gaps ...` and the same JSON. A project whose settings are still in `lanekit.json` gets a refusal from `lk config set` instead: run `lk config migrate` first.
 
 ## A gap file
 

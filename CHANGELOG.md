@@ -8,6 +8,9 @@ and command behaviour may change between minor versions.
 
 ### Fixed
 
+- A gap command in a project without a gap register names the store setting
+  (`lk config set gaps '{"dir":"docs/gaps","prefix":"GAP"}'`) instead of `lanekit.json`, which
+  no longer holds the settings of a store project. `docs/gaps.md` says where the setting lives.
 - On macOS the free-memory check of the worker (`minFreeMemMb`) counts free, inactive,
   purgeable and speculative pages (from `vm_stat`) instead of only the free pages that
   `os.freemem()` reports, so the worker starts on a machine with plenty of reclaimable memory.
