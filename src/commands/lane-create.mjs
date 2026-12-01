@@ -5,6 +5,7 @@ import { Refused, UsageError } from "../errors.mjs";
 import { git } from "../git.mjs";
 import { runCommands } from "../shell.mjs";
 import { checkLane, refuseNested, register } from "./lane-add.mjs";
+import { unregister } from "./lane-remove.mjs";
 
 export const meta = {
   usage: "lk lane create <name> [--kind dev|server] [--path <dir>]",
@@ -56,6 +57,7 @@ export function run(ctx) {
   try {
     runCommands(ctx.project.lane.setup, dir, name);
   } catch (e) {
+    unregister(ctx, name);
     throw new Refused(`${e.message}; the clone at ${dir} is not registered`);
   }
   const entry = register(ctx, name, dir, kind);

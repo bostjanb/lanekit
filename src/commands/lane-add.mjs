@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { expandHome, loadMachine, real, samePath, saveLanes } from "../config.mjs";
+import { editWorkspaceLanes, expandHome, laneEntry, loadMachine, real, samePath, saveLanes } from "../config.mjs";
 import { UsageError } from "../errors.mjs";
 
 export const meta = {
@@ -36,9 +36,17 @@ export function refuseNested(ctx, dir) {
   }
 }
 
+// A lane of a workspace with a lanekit.json is recorded there, and only what differs from a
+// dev lane at lanes/<name>; elsewhere in the machine file.
 export function register(ctx, name, dir, kind, own = false, worker = false) {
   const entry = { project: ctx.project.project, name, path: dir, kind, ...(own ? { own: true } : {}), ...(worker ? { worker: true } : {}) };
-  saveLanes([...loadMachine().lanes, entry]);
+  if (ctx.project.fileKind === "workspace") {
+    editWorkspaceLanes(ctx.project, (lanes) => {
+      const e = laneEntry(ctx.project, entry);
+      if (Object.keys(e).length) lanes[name] = e;
+      else delete lanes[name];
+    });
+  } else saveLanes([...loadMachine().fileLanes, entry]);
   return entry;
 }
 

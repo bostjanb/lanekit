@@ -8,6 +8,13 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- Lanes are folders: in a workspace with a `lanekit.json`, every git checkout under
+  `lanes/` is a lane, and the file's `lanes` holds only the exceptions (`kind`, `own`,
+  `worker`, a `path` outside `lanes/`, `ignored`). `lk lane create`, `lk lane add` and
+  `lk lane remove` write there instead of the machine file, and `lk lane list` says where
+  each lane is listed. The machine file's `lanes` is still read; `lk check` warns about it
+  and `lk workspace sync` moves it into `lanekit.json`.
+
 - The workspace file is `lanekit.json` at the workspace root: the project, the store, the
   main checkout folder and `lanes`, the lanes that are not plain dev lanes (`kind`, `own`,
   `worker`). `lk init`, `lk machine sync` and `lk config migrate` write it. A `lanekit.json`

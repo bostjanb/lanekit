@@ -54,7 +54,8 @@ test("lk init --yes in a fresh repository: workspace, store on a branch of the r
   assert.equal(fs.existsSync(path.join(repo, "lanekit.json")), false);
   const machine = JSON.parse(fs.readFileSync(env.machine, "utf8"));
   assert.deepEqual(machine.projects, [{ name: "demo", path: path.join(workspace, "code") }]);
-  assert.deepEqual(machine.lanes, [{ project: "demo", name: "a", path: path.join(workspace, "lanes", "a"), kind: "dev" }]);
+  assert.equal(machine.lanes, undefined);
+  assert.deepEqual(JSON.parse(lkOkIn(env, workspace, ["lane", "list", "--json"])).map((l) => [l.name, l.path, l.kind, l.registered]), [["a", path.join(workspace, "lanes", "a"), "dev", "workspace"]]);
 
   assert.equal(lkOkIn(env, workspace, ["new", "task", "--title", "first"]), "DEMO-0001");
   const lane = path.join(workspace, "lanes", "a");

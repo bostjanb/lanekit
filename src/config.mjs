@@ -396,7 +396,8 @@ const insideRepo = (dir) => findUp(dir, ".git") !== null;
 
 const LANE_KINDS = ["dev", "server"];
 
-// The lanes of a workspace that differ from a plain dev lane: { <name>: { kind, own, worker } }.
+// The lanes of a workspace that differ from a plain dev lane at lanes/<name>:
+// { <name>: { kind, own, worker, path, ignored } }.
 function parseLocalLanes(file, v) {
   const lanes = plainObject(file, "lanes", v);
   const out = {};
@@ -404,11 +405,11 @@ function parseLocalLanes(file, v) {
     if (!/^[a-z0-9]+$/.test(name)) throw new UsageError(`${file}: lane name "${name}" must match ^[a-z0-9]+$`);
     const at = `lanes.${name}`;
     const e = plainObject(file, at, entry);
-    onlyKeys(file, at, e, ["kind", "own", "worker"]);
+    onlyKeys(file, at, e, ["kind", "own", "worker", "path", "ignored"]);
     const own = bool(file, `${at}.own`, e.own, false);
     const worker = bool(file, `${at}.worker`, e.worker, false);
     if (worker && !own) throw new UsageError(`${file}: "${at}.worker" is for the project's own checkout ("own": true)`);
-    out[name] = { kind: oneOf(file, `${at}.kind`, e.kind, LANE_KINDS, "dev"), own, worker };
+    out[name] = { kind: oneOf(file, `${at}.kind`, e.kind, LANE_KINDS, "dev"), own, worker, path: optionalString(file, `${at}.path`, e.path, null), ignored: bool(file, `${at}.ignored`, e.ignored, false) };
   }
   return out;
 }
@@ -451,7 +452,7 @@ export function mainCheckout(project) {
 
 // The checkouts of the project's lanes on this machine that exist, in the order of the machine file.
 export function laneCheckouts(project, machine = loadMachine()) {
-  return machine.lanes.filter((l) => l.project === project.project).map((l) => expandHome(l.path)).filter((dir) => fs.existsSync(dir));
+  return addWorkspaceLanes(machine, project).lanes.filter((l) => l.project === project.project).map((l) => expandHome(l.path)).filter((dir) => fs.existsSync(dir));
 }
 
 // Where the gap register is read (SPEC 12.5): { cwd, ref }. In the checkout (project.checkout),
@@ -529,22 +530,111 @@ function readMachineJson() {
   return json;
 }
 
+// The lanes of a workspace whose file is a workspace lanekit.json (SPEC 6.1): each git
+// checkout lanes/<name>, and each entry of its "lanes" with a path, by name; kind, own and
+// worker from that entry. An entry with "ignored": true is no lane.
+export function workspaceLanes(project) {
+  if (project.fileKind !== "workspace") return [];
+  const local = project.localLanes;
+  const folder = path.join(project.workspace, "lanes");
+  const names = new Set(Object.keys(local).filter((name) => local[name].path !== null));
+  if (fs.existsSync(folder)) {
+    for (const name of fs.readdirSync(folder)) if (/^[a-z0-9]+$/.test(name) && fs.existsSync(path.join(folder, name, ".git"))) names.add(name);
+  }
+  return [...names]
+    .sort()
+    .filter((name) => !local[name]?.ignored)
+    .map((name) => {
+      const e = local[name] ?? { kind: "dev", own: false, worker: false, path: null };
+      const dir = e.path === null ? path.join(folder, name) : path.resolve(project.workspace, expandHome(e.path));
+      return { project: project.project, name, path: dir, kind: e.kind, ...(e.own ? { own: true } : {}), ...(e.worker ? { worker: true } : {}), registered: "workspace" };
+    });
+}
+
+// Adds to machine.lanes the workspace lanes of `project` that the machine file does not name.
+export function addWorkspaceLanes(machine, project) {
+  const named = new Set(machine.lanes.filter((l) => l.project === project.project).map((l) => l.name));
+  machine.lanes.push(...workspaceLanes(project).filter((l) => !named.has(l.name)));
+  return machine;
+}
+
+// The entry of a lane in the workspace lanekit.json: what differs from a dev lane at
+// lanes/<name>, with a path relative to the workspace when it is inside it.
+export function laneEntry(project, { name, path: dir, kind = "dev", own = false, worker = false }) {
+  const e = {};
+  if (!samePath(dir, path.join(project.workspace, "lanes", name))) {
+    const rel = path.relative(real(project.workspace), real(dir));
+    e.path = rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : dir;
+  }
+  if (kind !== "dev") e.kind = kind;
+  if (own) e.own = true;
+  if (worker) e.worker = true;
+  return e;
+}
+
+// Rewrites "lanes" of the workspace lanekit.json with `change(lanes)`, which edits the copy
+// it is given; an empty result removes the key.
+export function editWorkspaceLanes(project, change) {
+  const file = workspaceFile(project.workspace);
+  const json = readObject(file);
+  const lanes = { ...(json.lanes ?? {}) };
+  change(lanes);
+  if (Object.keys(lanes).length) json.lanes = lanes;
+  else delete json.lanes;
+  fs.writeFileSync(file, `${JSON.stringify(json, null, 2)}\n`);
+  project.localLanes = parseLocalLanes(file, json.lanes);
+}
+
+// The machine file's lanes of a project in a workspace with a lanekit.json move into that
+// file (SPEC 6.1). Returns the names moved.
+export function migrateLanes(project) {
+  if (project.fileKind !== "workspace") return [];
+  const all = readMachineJson().lanes;
+  const listed = Array.isArray(all) ? all : [];
+  const mine = listed.filter((l) => l.project === project.project);
+  if (mine.length === 0) return [];
+  editWorkspaceLanes(project, (lanes) => {
+    for (const l of mine) {
+      const e = laneEntry(project, { ...l, path: expandHome(l.path) });
+      if (Object.keys(e).length) lanes[l.name] = e;
+      else delete lanes[l.name];
+    }
+  });
+  saveLanes(listed.filter((l) => l.project !== project.project));
+  return mine.map((l) => l.name);
+}
+
+// The lanes of each project the machine file registers come from its workspace too.
+function withWorkspaces(machine) {
+  for (const entry of machine.projects) {
+    try {
+      const dir = expandHome(entry.path);
+      const project = loadProject(dir, dir);
+      if (project.project === entry.name) addWorkspaceLanes(machine, project);
+    } catch {
+      // a project that cannot be read has only the lanes of the machine file
+    }
+  }
+  return machine;
+}
+
 export function loadMachine() {
   const json = readMachineJson();
   const max = json.maxActiveLanes;
   if (max !== undefined && (!Number.isInteger(max) || max < 1)) {
     throw new UsageError(`${machineFile()}: "maxActiveLanes" must be a positive integer`);
   }
-  return {
+  return withWorkspaces({
     machine: nonEmptyString(json.machine) ? json.machine : os.hostname(),
     actor: nonEmptyString(json.actor) ? json.actor : os.hostname(),
     user: nonEmptyString(json.user) ? json.user : "user",
     maxActiveLanes: max ?? null,
     runner: parseRunner(machineFile(), json.runner),
-    lanes: Array.isArray(json.lanes) ? json.lanes : [],
+    lanes: Array.isArray(json.lanes) ? [...json.lanes] : [],
     projects: parseProjects(machineFile(), json.projects),
     portfolio: parsePortfolioRef(machineFile(), json.portfolio),
-  };
+    fileLanes: Array.isArray(json.lanes) ? json.lanes : [],
+  });
 }
 
 function parsePortfolioRef(file, v) {

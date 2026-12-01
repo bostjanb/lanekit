@@ -56,6 +56,8 @@ function world(hosts) {
   w.profile = (host, name) => w.ok("m0", at("m0", name), ["config", "set", "--machine", host, "lanes", "2"]);
   w.sync = (host) => w.run(host, root, ["machine", "sync", "--portfolio", at("portfolio.git"), "--root", at(host), "--name", host, "--json"]);
   w.machine = (host) => JSON.parse(fs.readFileSync(at(`${host}.json`), "utf8"));
+  // The lanes of every project the host registers, as lk lane list sees them in its workspace.
+  w.lanes = (host) => w.machine(host).projects.flatMap((p) => JSON.parse(w.ok(host, p.path, ["lane", "list", "--json"])).map((l) => ({ project: p.name, ...l })));
   w.task = (name, title) => w.ok("m0", at("m0", name), ["new", "task", "--title", title, "--lane", "server"]);
   w.state = (name, id) => JSON.parse(w.ok("m0", at("m0", name), ["show", id, "--json"])).frontmatter.state;
   w.worker = (host) => w.ok(host, at(host, "one"), ["run", "--until-empty"]).split("\n");
@@ -85,8 +87,11 @@ test("lk machine sync makes the workspaces and lanes the portfolio assigns and w
     { name: "two", path: w.at("m1", "two", "code"), priority: 10, group: "work" },
     { name: "one", path: w.at("m1", "one", "code"), priority: 20, group: "work" },
   ]);
-  assert.deepEqual(m1.lanes.map((l) => `${l.project}:${l.name}:${l.kind}`), ["two:a:server", "two:b:server", "one:a:server"]);
-  for (const lane of m1.lanes) assert.equal(git(lane.path, "rev-parse", "--abbrev-ref", "HEAD").trim(), "main");
+  const lanes = w.lanes("m1");
+  assert.deepEqual(lanes.map((l) => `${l.project}:${l.name}:${l.kind}:${l.registered}`), ["two:a:server:workspace", "two:b:server:workspace", "one:a:server:workspace"]);
+  for (const lane of lanes) assert.equal(git(lane.path, "rev-parse", "--abbrev-ref", "HEAD").trim(), "main");
+  assert.equal(m1.lanes, undefined, "the lanes are folders of the workspaces, not entries of the machine file");
+  assert.deepEqual(JSON.parse(fs.readFileSync(w.at("m1", "two", "lanekit.json"), "utf8")).lanes, { a: { kind: "server" }, b: { kind: "server" } });
   assert.equal(m1.runner.bin, FAKE);
   assert.equal(JSON.parse(fs.readFileSync(w.at("m1", "one", "lanekit.json"), "utf8")).project, "one");
   assert.ok(!fs.existsSync(w.at("m1", "one", ".lanekit")));
@@ -97,7 +102,7 @@ test("lk machine sync makes the workspaces and lanes the portfolio assigns and w
   const again = w.sync("m1");
   assert.equal(again.status, 0);
   assert.deepEqual(JSON.parse(again.stdout).projects.map((p) => p.created), [[], []]);
-  assert.deepEqual(w.machine("m1").lanes, m1.lanes);
+  assert.deepEqual(w.lanes("m1"), lanes);
   assert.match(w.ok("m1", w.root, ["machine", "sync"]), /^m1: 2 of 2 assigned project\(s\) ready/);
 
   // "lanes" is also the most tasks the host holds in the project at once.
@@ -117,7 +122,7 @@ test("a host works a project only when the portfolio assigns it and the store ha
   assert.deepEqual(out.projects.map((p) => p.name), ["one"]);
   assert.match(out.skipped[0].why, /its store has no profile for m1: lk config set --machine m1 lanes <n>/);
   assert.deepEqual(w.machine("m1").projects.map((p) => p.name), ["one"]);
-  assert.ok(!w.machine("m1").lanes.some((l) => l.project === "two"));
+  assert.ok(!w.lanes("m1").some((l) => l.project === "two"));
 
   w.profile("m1", "two");
   assert.equal(w.sync("m1").status, 0);

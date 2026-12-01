@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { expandHome, oldWorkspaceFile, workspaceFile } from "../config.mjs";
+import { expandHome, machineFile, oldWorkspaceFile, workspaceFile } from "../config.mjs";
 import { brokenStacks, CLAIM_STALE_HOURS, gapClosures, holders, legacyStamps, longSummaries, REVIEW_STALE_HOURS, staleReviews, SUMMARY_LIMIT, waitingWithoutBlockers } from "../hygiene.mjs";
 import { missingBranches } from "../hints.mjs";
 import { findDefects } from "../items.mjs";
@@ -47,7 +47,7 @@ export function settingsWarnings(ctx) {
   for (const [a, b] of collisions([landBranch, integrationBranch, project.store.branch])) {
     out.push(`the branch names ${a} and ${b} cannot both exist in one repository: git keeps ${b} in a folder named ${a}`);
   }
-  out.push(...workspaceFileWarnings(project));
+  out.push(...workspaceFileWarnings(project, ctx.machine));
   if (project.source === "store") {
     if (project.fileKind === "settings" && project.file !== workspaceFile(project.workspace ?? "")) out.push(`${project.file} is no longer read, the store holds the settings: remove it`);
     const subject = handEdit(store.dir);
@@ -57,9 +57,11 @@ export function settingsWarnings(ctx) {
 }
 
 // The old workspace file, and a workspace lanekit.json that still holds the settings.
-function workspaceFileWarnings(project) {
+function workspaceFileWarnings(project, machine) {
   if (!project.workspace) return [];
   const out = [];
+  const listed = machine.fileLanes.filter((l) => l.project === project.project).map((l) => l.name);
+  if (listed.length && project.fileKind !== "settings") out.push(`${machineFile()} lists lane${listed.length === 1 ? "" : "s"} ${listed.join(", ")} of this project: lk workspace sync moves ${listed.length === 1 ? "it" : "them"} to ${workspaceFile(project.workspace)}`);
   const file = workspaceFile(project.workspace);
   const old = oldWorkspaceFile(project.workspace);
   if (project.fileKind === "old") out.push(`${old} is the old workspace file: lk workspace sync converts it to ${file}`);

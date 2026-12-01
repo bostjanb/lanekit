@@ -297,3 +297,68 @@ test("lk config migrate keeps the lane exceptions of the workspace lanekit.json 
   assert.deepEqual(JSON.parse(read(file)), { project: "demo", store: env.config.store, lanes });
   assert.equal(fs.existsSync(path.join(env.proj, ".lanekit")), false);
 });
+
+const machineLanes = (env) => JSON.parse(read(env.machine)).lanes;
+const laneRows = (env, cwd) => JSON.parse(lkOkIn(env, cwd, ["lane", "list", "--json"])).map((l) => `${l.name}:${l.kind}:${l.registered}`);
+
+test("in a workspace with a lanekit.json the lanes are the checkouts under lanes/, with no list to keep", () => {
+  const { env, origin } = workspace();
+  writeMachine(env);
+  const a = path.join(env.proj, "lanes", "a");
+  git(env.root, "clone", "-q", origin, a);
+  fs.mkdirSync(path.join(env.proj, "lanes", "notes"));
+  git(env.root, "clone", "-q", origin, path.join(env.proj, "lanes", "Bad"));
+  assert.deepEqual(laneRows(env, env.proj), ["a:dev:workspace"]);
+  const id = lkOk(env, ["new", "task", "--title", "work"]);
+  lkOkIn(env, a, ["start", id]);
+  assert.match(read(path.join(storeDir(env), "items", `${id}.md`)), /claimed_by: m:a/);
+  assert.equal(machineLanes(env), undefined);
+  assert.deepEqual(JSON.parse(read(path.join(env.proj, "lanekit.json"))), { project: "demo", store: env.config.store });
+});
+
+test("kind, own and worker of a workspace lane come from lanekit.json; lane add, create, remove and list keep working", () => {
+  const { env, code } = workspace();
+  writeMachine(env);
+  const file = path.join(env.proj, "lanekit.json");
+  const lanes = () => JSON.parse(read(file)).lanes;
+  lkOk(env, ["lane", "create", "a"]);
+  lkOk(env, ["lane", "create", "s", "--kind", "server"]);
+  lkOk(env, ["lane", "add", "main", "--own", "--worker"]);
+  assert.deepEqual(lanes(), { s: { kind: "server" }, main: { path: "code", own: true, worker: true } });
+  assert.equal(machineLanes(env), undefined);
+  assert.deepEqual(laneRows(env, env.proj), ["main:dev:workspace", "a:dev:workspace", "s:server:workspace"].sort((x, y) => x.localeCompare(y)));
+  assert.equal(lkOk(env, ["lane", "free"]), path.join(env.proj, "lanes", "a"));
+  assert.match(lkOkIn(env, code, ["status", "--brief", "--lane"]), /lane main/);
+
+  assert.match(lkOk(env, ["lane", "remove", "a"]), /removed lane a/);
+  assert.ok(fs.existsSync(path.join(env.proj, "lanes", "a", ".git")), "the directory stays");
+  assert.deepEqual(lanes().a, { ignored: true });
+  assert.deepEqual(laneRows(env, env.proj), ["main:dev:workspace", "s:server:workspace"]);
+  lkOk(env, ["lane", "add", "a", "--path", path.join(env.proj, "lanes", "a")]);
+  assert.equal(lanes().a, undefined);
+  lkOk(env, ["lane", "remove", "main"]);
+  assert.equal(lanes().main, undefined);
+
+  lkOk(env, ["config", "set", "lane.setup", '["false"]']);
+  const failed = lkIn(env, env.proj, ["lane", "create", "c"]);
+  assert.equal(failed.status, 2);
+  assert.match(failed.stderr, /the clone at .* is not registered/);
+  assert.deepEqual(lanes().c, { ignored: true });
+  assert.deepEqual(laneRows(env, env.proj), ["a:dev:workspace", "s:server:workspace"]);
+});
+
+test("a machine file lanes list is still read, lk check names it and lk workspace sync moves it into lanekit.json", () => {
+  const { env, origin } = workspace();
+  const a = path.join(env.proj, "lanes", "a");
+  const far = path.join(env.root, "far");
+  git(env.root, "clone", "-q", origin, a);
+  git(env.root, "clone", "-q", origin, far);
+  writeMachine(env, { lanes: [{ project: "demo", name: "a", path: a, kind: "server" }, { project: "demo", name: "x", path: far, kind: "dev" }, { project: "other", name: "a", path: "/elsewhere", kind: "dev" }] });
+  assert.deepEqual(laneRows(env, env.proj), ["a:server:machine", "x:dev:machine"]);
+  assert.match(lkOk(env, ["check"]), new RegExp(`warning: ${env.machine} lists lanes a, x of this project: lk workspace sync moves them to ${path.join(env.proj, "lanekit.json")}`));
+  assert.match(lkOk(env, ["workspace", "sync"]), new RegExp(`moved lanes a, x from ${env.machine} to ${path.join(env.proj, "lanekit.json")}`));
+  assert.deepEqual(machineLanes(env), [{ project: "other", name: "a", path: "/elsewhere", kind: "dev" }]);
+  assert.deepEqual(JSON.parse(read(path.join(env.proj, "lanekit.json"))).lanes, { a: { kind: "server" }, x: { path: far } });
+  assert.deepEqual(laneRows(env, env.proj), ["a:server:workspace", "x:dev:workspace"]);
+  assert.equal(lkOk(env, ["check"]), "ok");
+});

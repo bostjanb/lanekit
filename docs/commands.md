@@ -105,7 +105,7 @@ ok, 1 usage or validation error, 2 operation refused, for example a lost claim r
 | `lk lane add <name> [--path <dir>] [--kind dev\|server] [--own [--worker]]` | Register an existing checkout as a lane; --own for the project's own checkout, --worker to let lk run work in it |
 | `lk lane list` | List the lanes of this project |
 | `lk lane free` | Print the first free lane: no claim, a clean tree, no unpushed commits |
-| `lk lane remove <name>` | Unregister a lane (the directory stays) |
+| `lk lane remove <name>` | Unregister a lane (the directory stays; a folder under lanes/ is marked ignored) |
 | `lk machine sync [--portfolio <remote>] [--branch <branch>] [--root <dir>] [--name <machine>]` | Set this machine up from the portfolio: a workspace and lanes for each project it assigns here, and the machine file written from it |
 | `lk up [<id>]` | Run services.up and record the active project; with an id, in the lane that holds that task's claim |
 | `lk down [<id>]` | Run services.down and clear the active project; with an id, in the lane that holds that task's claim |
@@ -117,7 +117,7 @@ ok, 1 usage or validation error, 2 operation refused, for example a lost claim r
 | `lk config get [--machine <name>] [<key>]` | Print the project settings, or with --machine that machine's profile, or one key of them, and where they are read from |
 | `lk config set [--machine <name>] <key> <value> \| lk config set [--machine <name>] <key> --unset` | Change one project setting in the store by dotted key, or with --machine one key of that machine's profile; the value is JSON, or a plain string |
 | `lk config migrate [--workspace <dir>]` | Move the settings of lanekit.json into the store; write the workspace lanekit.json that finds the store |
-| `lk workspace sync [--force]` | Convert the old .lanekit/workspace.json to lanekit.json; write the workspace AGENTS.md from the store's guide, and a CLAUDE.md that imports it |
+| `lk workspace sync [--force]` | Convert the old .lanekit/workspace.json to lanekit.json and move the machine file's lanes into it; write the workspace AGENTS.md from the store's guide, and a CLAUDE.md that imports it |
 | `lk sync` | Sync the store checkout with its remote; rewrite the workspace guide when it changed |
 | `lk store init` | Create the store layout in an empty remote |
 | `lk agent-guide [--format md] [--hook]` | Print the guide for an agent working in a lane; --hook prints the session hook that shows an agent the status |

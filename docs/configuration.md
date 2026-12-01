@@ -111,6 +111,10 @@ One file per machine in the store: which tiers and roles the machine takes, what
 | `lanes.<name>.kind` | `dev` | `server` for a lane that runs the project's services |
 | `lanes.<name>.own` | `false` | the lane is the project's own checkout, on the work branch |
 | `lanes.<name>.worker` | `false` | the worker may work in that own checkout |
+| `lanes.<name>.path` | `lanes/<name>` | a lane elsewhere, relative to the workspace or absolute |
+| `lanes.<name>.ignored` | `false` | the checkout under `lanes/` is not a lane |
+
+**Lanes are folders.** Every git checkout under `lanes/` is a lane, a dev lane unless `lanes` says otherwise; clone one there and it is a lane. `lk lane create`, `lk lane add` and `lk lane remove` write only the exceptions: a server lane, the project's own checkout, a lane outside `lanes/`, a folder that is not a lane. The machine file's `lanes` list is still read; `lk check` warns about it and `lk workspace sync` moves it into `lanekit.json`.
 
 lk 0.10 and earlier wrote `.lanekit/workspace.json` instead. It is still read; `lk check` warns about it and `lk workspace sync` converts it to `lanekit.json`.
 
@@ -120,7 +124,7 @@ A project set up before the store held its settings keeps them in a `lanekit.jso
 
 ## The machine file
 
-`~/.config/lanekit/machine.json`. lk writes it when you add or remove a lane or a project, and keeps keys it does not know.
+`~/.config/lanekit/machine.json`. lk writes it when you add or remove a project, or a lane outside a workspace with a `lanekit.json`, and keeps keys it does not know.
 
 ```json
 { "machine": "laptop", "user": "sam",

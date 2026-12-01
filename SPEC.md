@@ -81,10 +81,11 @@ in one folder `lanekit.json` wins. Finding neither is a usage error.
   that folder on that host, in no repository, and only finds the store: `project`
   (required), `store.remote` (required), `store.branch` (default `main`), `checkout` (the
   folder of the project's main checkout inside the workspace, default `code`) and `lanes`,
-  the lanes that differ from a plain dev lane: `{ "<name>": { "kind": "dev" | "server",
-  "own": true | false, "worker": true | false } }` (defaults `dev`, `false`, `false`; a lane
-  name matches `^[a-z0-9]+$`; `worker` needs `own`). The folder that holds it is the
-  workspace.
+  the lanes that differ from a plain dev lane at `lanes/<name>` (6.1): `{ "<name>": {
+  "kind": "dev" | "server", "own": true | false, "worker": true | false, "path": "<dir>",
+  "ignored": true | false } }` (defaults `dev`, `false`, `false`, `lanes/<name>`, `false`; a
+  lane name matches `^[a-z0-9]+$`; `worker` needs `own`; a relative `path` is taken from the
+  workspace). The folder that holds it is the workspace.
 - **A settings file** is a `lanekit.json` with any other top-level key: it holds the
   settings below, as in a project set up before the store held them. The two never overlap,
   because the settings always name `idPrefix` and the workspace file never does; a file
@@ -132,13 +133,15 @@ commit: an older lk still reads it. Run again, it only writes the workspace file
 `lk workspace sync [--force]` first converts an old workspace file: it writes its keys to
 `lanekit.json` in the same folder, unless a workspace file is there already, and removes it
 (and `.lanekit/` when that is empty), printing `converted .lanekit/workspace.json to <file>`;
-next to a settings file it converts nothing and says to run `lk config migrate`. Then it
-writes `AGENTS.md` in the workspace from
+next to a settings file it converts nothing and says to run `lk config migrate`. Next it
+moves the machine file's lanes of the project into the workspace `lanekit.json` (6.1),
+printing `moved lanes <names> from <machine file> to <file>`. Then it writes `AGENTS.md` in
+the workspace from
 `config/agents/AGENTS.md` of the store, and a `CLAUDE.md` that imports it with `@AGENTS.md`.
 Both start with a line that marks them as written by lk. A file without that line is not
 overwritten (exit 2) unless `--force`. `lk sync` does the same when the store has the
 guide, and prints a refusal as a warning. Outside a workspace, and without the guide and
-nothing to convert, `lk workspace sync` is a usage error; having converted, it says
+nothing to convert or move, `lk workspace sync` is a usage error; having done either, it says
 `the store has no config/agents/AGENTS.md: no AGENTS.md written` and exits 0.
 
 `lk check` warns about an old workspace file that is read (`<file> is the old workspace
@@ -610,13 +613,28 @@ recommended }`.
 
 ### 6.1 Lane commands
 
+**Lanes are folders.** In a workspace whose file is a workspace `lanekit.json` (1.3), the
+lanes of the project on this host are the git checkouts `<workspace>/lanes/<name>` whose
+name matches `^[a-z0-9]+$`, and the entries of its `lanes` that give a `path`, in the order
+of their names. Each is a dev lane unless its entry says `kind`, `own` or `worker`; an entry
+with `"ignored": true` is no lane. Nothing else lists them: cloning a folder under `lanes/`
+adds a lane. The machine file's `lanes` (10.1) is still read: an entry of this project wins
+over a folder of the same name and comes first. `lk check` warns while it lists lanes of
+such a workspace (`<machine file> lists lanes a, b of this project: lk workspace sync moves
+them to <workspace>/lanekit.json`), and `lk workspace sync` moves them: each becomes an entry
+of `lanes` holding only what differs from a dev lane at `lanes/<name>` (none for such a
+lane), and the machine file keeps the lanes of other projects. In a workspace found through
+the old workspace file or a settings file, and outside a workspace, the machine file alone
+lists the lanes, as before. The lanes of the other projects the machine file registers are
+read the same way, from their workspaces.
+
 | Command | Does |
 | --- | --- |
-| `lk lane add <name> [--path <dir>] [--kind dev\|server] [--own [--worker]]` | Registers an existing checkout (default: the project directory) as a lane. Refuses a duplicate name or path. `--own` marks the lane as the project's own checkout (6.4) and is a usage error for any other directory; the machine file entry then holds `"own": true`. `--worker` (only with `--own`) adds `"worker": true`, which lets `lk run` work in the lane (8.3) |
-| `lk lane create <name> [--kind ...] [--path <dir>]` | Clones the project's `origin` URL to the path of `lane.pathTemplate` (or `--path`; `<workspace>/lanes/<name>` when a workspace file found the project and the setting is absent), copies each `lane.copy` file from the main checkout if it exists there, runs `lane.setup` in the clone, registers the lane. Without a main checkout (1.3) the `origin` URL and the `lane.copy` files come from the current lane, else from the first lane of the project that exists; with none either, it is a usage error that names `lk lane add`. A failed setup leaves the clone unregistered and says so. Refuses a path inside or around the directory of any registered lane, and clones nothing then |
-| `lk lane list` | Lanes of this project: name, kind, path, branch, claimed item |
+| `lk lane add <name> [--path <dir>] [--kind dev\|server] [--own [--worker]]` | Registers an existing checkout (default: the project directory) as a lane. Refuses a duplicate name or path. `--own` marks the lane as the project's own checkout (6.4) and is a usage error for any other directory; the entry then holds `"own": true`. `--worker` (only with `--own`) adds `"worker": true`, which lets `lk run` work in the lane (8.3). In a workspace with a `lanekit.json` the entry goes into its `lanes`, and only when the lane differs from a dev lane at `lanes/<name>` (a path relative to the workspace when it is inside it); elsewhere into the machine file |
+| `lk lane create <name> [--kind ...] [--path <dir>]` | Clones the project's `origin` URL to the path of `lane.pathTemplate` (or `--path`; `<workspace>/lanes/<name>` when a workspace file found the project and the setting is absent), copies each `lane.copy` file from the main checkout if it exists there, runs `lane.setup` in the clone, registers the lane. Without a main checkout (1.3) the `origin` URL and the `lane.copy` files come from the current lane, else from the first lane of the project that exists; with none either, it is a usage error that names `lk lane add`. A failed setup leaves the clone unregistered and says so; in a workspace with a `lanekit.json` its entry is then `"ignored": true`. A lane is registered as `lk lane add` does. Refuses a path inside or around the directory of any registered lane, and clones nothing then |
+| `lk lane list` | Lanes of this project: name, kind, path, branch, claimed item. JSON rows `{ name, kind, path, registered, branch, item }`, `registered` being `workspace` or `machine` (where the lane is listed) |
 | `lk lane free` | Prints the path of the first free lane (6.4). Exit 2 `no free lane: <lane>: <why>; ...` when there is none, exit 1 when no dev lane is registered. JSON `{ name, kind, path }` |
-| `lk lane remove <name>` | Unregisters, from any lane of the project or the project directory, the lane removed included. Refuses while the lane has a claimed task. Deletes the lane's activity record (8.10); never deletes the directory |
+| `lk lane remove <name>` | Unregisters, from any lane of the project or the project directory, the lane removed included: from the machine file, and from the workspace `lanekit.json`, where a checkout `lanes/<name>` that stays gets `"ignored": true`. Refuses while the lane has a claimed task. Deletes the lane's activity record (8.10); never deletes the directory |
 
 `lane.pathTemplate` placeholders: `{parent}` (the directory that holds the project
 directory), `{dir}` (the project directory's base name), `{project}` (the `project` key)

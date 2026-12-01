@@ -22,6 +22,7 @@ export function run(ctx) {
         name: l.name,
         kind: l.kind ?? "dev",
         path: dir,
+        registered: l.registered ?? "machine",
         branch: head.code === 0 ? head.stdout.trim() : null,
         item: task ? task.stem : null,
       };

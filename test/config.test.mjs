@@ -52,7 +52,8 @@ test("a lanekit.json with only the keys of the workspace file is one; any other 
   const ws = { project: "demo", store: { remote: "/x.git" }, checkout: "code", lanes: { s: { kind: "server" }, m: { own: true, worker: true } } };
   const p = loadProject(projectDir(ws), "/");
   assert.deepEqual([p.source, p.fileKind, p.project, p.idPrefix], ["workspace", "workspace", "demo", undefined]);
-  assert.deepEqual(p.localLanes, { s: { kind: "server", own: false, worker: false }, m: { kind: "dev", own: true, worker: true } });
+  const plain = { path: null, ignored: false };
+  assert.deepEqual(p.localLanes, { s: { kind: "server", own: false, worker: false, ...plain }, m: { kind: "dev", own: true, worker: true, ...plain } });
   assert.equal(loadProject(projectDir({ project: "demo", store: { remote: "/x.git" } }), "/").fileKind, "workspace");
   assert.equal(loadProject(projectDir(valid), "/").fileKind, "settings");
   assert.throws(() => loadProject(projectDir({ ...ws, gate: [] }), "/"), (e) => e instanceof UsageError && /unknown top-level key "checkout"/.test(e.message));
