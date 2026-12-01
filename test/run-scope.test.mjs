@@ -113,9 +113,13 @@ test("--plan of a registered project that is not served names that project and w
   plan(w, "mine");
   lkOkIn(w.env, other, ["new", "plan", "--id", "theirs", "--title", "theirs", "--phases", "build"]);
   const file = path.join(other, "lanekit.json");
-  const config = JSON.parse(fs.readFileSync(file, "utf8"));
-  delete config.run;
-  fs.writeFileSync(file, JSON.stringify(config));
+  const full = JSON.parse(fs.readFileSync(file, "utf8"));
+  const without = (...keys) => {
+    const config = { ...full };
+    for (const k of keys) delete config[k];
+    fs.writeFileSync(file, JSON.stringify(config));
+  };
+  without("run");
   const json = JSON.parse(fs.readFileSync(w.env.machine, "utf8"));
   json.projects = [{ name: "demo", path: w.env.proj, priority: 5 }, { name: "other", path: other, priority: 1 }];
   fs.writeFileSync(w.env.machine, JSON.stringify(json));
@@ -128,6 +132,18 @@ test("--plan of a registered project that is not served names that project and w
   const both = lk(w.env, ["run", "--once", "--plan", "theirs,typo"]);
   assert.equal(both.status, 1);
   assert.match(both.stderr, /--plan theirs, typo: theirs is a plan of other, which is not served: it has no run block; typo: no such plan; known: mine/);
+
+  // No branch in the file, and none for lk to find from origin/HEAD.
+  without("integrationBranch");
+  const lanes = JSON.parse(fs.readFileSync(w.env.machine, "utf8")).lanes ?? [];
+  for (const dir of [other, ...lanes.filter((l) => l.project === "other").map((l) => l.path)]) git(dir, "remote", "set-head", "origin", "-d");
+  const noBranch = lk(w.env, ["run", "--once", "--plan", "theirs"]);
+  assert.equal(noBranch.status, 1);
+  assert.match(noBranch.stderr, /which is not served: it has no land branch$/m);
+  without("run", "integrationBranch");
+  const neither = lk(w.env, ["run", "--once", "--plan", "theirs"]);
+  assert.equal(neither.status, 1);
+  assert.match(neither.stderr, /which is not served: it has no run block and no land branch$/m);
 });
 
 test("--tasks stops the worker after that many tasks, and the tasks of a plan are not exceeded", () => {

@@ -8,9 +8,10 @@ and command behaviour may change between minor versions.
 
 ### Fixed
 
-- `lk run --plan <key>` for a plan of a registered project that is not served (no `run` block or
-  no land branch) names that project and what it lacks, instead of "no such plan". A typo given together with such a plan
-  is named too ("no such plan"), with the known plans listed once.
+- `lk run --plan <key>` for a plan of a registered project that is not served (no `run` block
+  or no land branch) names that project and what it lacks, instead of "no such plan". A typo
+  given together with such a plan is named too ("no such plan"), with the known plans listed
+  once.
 
 ### Added
 
