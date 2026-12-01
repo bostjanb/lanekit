@@ -6,6 +6,12 @@ and command behaviour may change between minor versions.
 
 ## [Unreleased]
 
+### Added
+
+- README: a diagram of how lanekit is organised (the project repository, the store, the
+  optional portfolio, a machine with its workspaces, plan documents, main checkout and
+  lanes, sessions and the worker) and a paragraph on how a task moves through them.
+
 ## [0.10.0] - 2026-11-28
 
 ### Added

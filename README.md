@@ -51,6 +51,41 @@ lk ui                         # the same as a console; a number key answers a qu
 
 `lk demo --remove ~/lanekit-demo` deletes it again.
 
+## How it is organised
+
+```mermaid
+flowchart TB
+  subgraph host["Git host: everything that is shared"]
+    repo[("project repository<br>your code and its gap register<br>branches lane/*, review/*")]
+    store[("store<br>items: tasks and questions<br>plans, project settings, agent rules<br>one profile per machine")]
+    portfolio[("portfolio, optional<br>which machine works which project")]
+  end
+  subgraph machine["Machine, such as laptop: lk and its machine file"]
+    subgraph ws["Workspace: one folder per project"]
+      wsfile["workspace file<br>names the project and its store"]
+      plans["plans/<br>plan documents"]
+      code["code/<br>main checkout"]
+      lanes["lanes/a, lanes/b<br>full clones, one task each"]
+    end
+    session["person or agent session"]
+    worker["worker: lk run"]
+    home["lanekit home<br>store checkout, state, locks"]
+  end
+  other["other machines<br>the same layout"]
+
+  plans -->|"lk plan apply"| store
+  session -->|"lk start, lk land"| lanes
+  worker -->|"takes free lanes"| lanes
+  code & lanes <-->|"clone, push branches"| repo
+  home <-->|"every lk command syncs"| store
+  wsfile -.->|"points at"| store
+  other <-->|"sync"| store
+  other <--> repo
+  portfolio -.->|"assigns projects"| machine
+```
+
+Two git repositories hold everything that is shared: your project and the store, which holds the plan. Each machine runs `lk` and keeps one workspace folder per project. A plan document in `plans/` becomes tasks in the store with `lk plan apply`. A person or an agent session claims a task in a free lane with `lk start`, and every machine sees the claim at its next sync. The work is committed on the lane's branch, and `lk land` runs the gate, pushes and marks the task landed. The worker, `lk run`, does the same by itself in free lanes, within what the machine's profile in the store allows. [Concepts](docs/concepts.md) explains each word in a paragraph.
+
 ## Your own project in five minutes
 
 ```
