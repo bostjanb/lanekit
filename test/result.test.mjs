@@ -42,11 +42,11 @@ test("a result file parses into sections, entries, check counts and question mod
 });
 
 const BAD = [
-  ["an unknown section", "colour: red", /r\.txt:1: unknown section colour; the sections are built, checks/],
+  ["a verdict outside pass, fix, block", "verdict: maybe", /r\.txt:1: verdict "maybe" is not one of pass, fix, block/],
+  ["a second verdict", "verdict: pass\nverdict: fix", /r\.txt:2: duplicate verdict/],
   ["a check that does not parse", "checks: unit 3 of 4", /r\.txt:1: checks entry "unit 3 of 4" is not "<name>: <passed>\/<total>"/],
   ["a check that passes more than its total", "checks: unit: 5/4", /passes more than its total/],
   ["an empty entry", "built: [a, \"\"]", /empty entry in built/],
-  ["a line that is not key: value", "just words", /r\.txt:1: expected "key: value"/],
   ["a gap that is not an id", "gaps: soon", /gaps entry "soon" is not a gap id/],
   ["blocks with no question above", "built: x\nblocks: DEMO-0002", /r\.txt:2: blocks belongs directly after one questions entry/],
   ["blocks after a list of questions", "questions: [a, b]\nblocks: DEMO-0002", /blocks belongs directly after one questions entry/],
@@ -89,13 +89,56 @@ test("each question becomes an open item in the same store commit; blocks adds a
   assert.equal(lkOk(env, ["check"]), "ok");
 });
 
+test("lines outside the grammar are kept as notes with a warning, with verdict and findings", () => {
+  const text = "verdict: fix\nfindings: [a.txt:3 off by one, b.txt missing test]\nbuilt: x\nThe review found two problems.\ncolour: red\n";
+  const { issues, warnings, result } = parseResult(text, "r.txt");
+  assert.deepEqual(issues, []);
+  assert.equal(result.verdict, "fix");
+  assert.deepEqual(result.findings, ["a.txt:3 off by one", "b.txt missing test"]);
+  assert.deepEqual(result.notes, ["The review found two problems.", "colour: red"]);
+  assert.match(warnings[0], /2 line\(s\) outside the result grammar kept as notes$/);
+  const stored = readStored(`## Result\n\n${canonical(result)}\n`);
+  assert.equal(stored.verdict, "fix");
+  assert.deepEqual(stored.notes, result.notes);
+  assert.deepEqual(stored.findings, result.findings);
+});
+
+test("a result of only free text is notes; a bad checks line is still an error", () => {
+  const free = parseResult("Looks fine to me.\n", "r.txt");
+  assert.deepEqual(free.issues, []);
+  assert.deepEqual(free.result.notes, ["Looks fine to me."]);
+  assert.ok(parseResult("Looks fine.\nchecks: all green", "r.txt").issues.length > 0);
+});
+
+test("notes are cut at 4000 characters with a warning", () => {
+  const text = Array.from({ length: 100 }, (_, i) => `free text line ${i} ${"x".repeat(50)}`).join("\n");
+  const { issues, warnings, result } = parseResult(text, "r.txt");
+  assert.deepEqual(issues, []);
+  const used = result.notes.reduce((t, n) => t + n.length + 1, 0);
+  assert.ok(used <= 4001 && used > 3900, String(used));
+  assert.match(warnings[0], /cut to 4000 characters/);
+});
+
+test("lk done stores notes and verdict, warns, and brief and results show the verdict", () => {
+  const { env, write } = claimed();
+  write("verdict: block\nfindings: the guard is missing\nbuilt: x\nSome prose review.\n");
+  const out = lkOk(env, ["done", "DEMO-0001", "--result-file", "result.txt"]);
+  assert.match(out, /warning: .*kept as notes/);
+  assert.match(item(env, "DEMO-0001"), /^verdict: block\nbuilt: x\nfindings: the guard is missing\nnotes: Some prose review\.$/m);
+  const brief = lkOk(env, ["brief", "DEMO-0001"]);
+  assert.match(brief, /Verdict: block/);
+  assert.match(brief, /Findings:\n- the guard is missing/);
+  assert.match(brief, /Notes:\n- Some prose review\./);
+  assert.match(lkOk(env, ["results", "--since", "1d", "--all"]), /verdict block/);
+});
+
 test("a result with an invalid file or an unknown blocks target changes nothing", () => {
   const { env, write } = claimed();
   const before = commits(env);
-  write("colour: red\n");
+  write("checks: all green\n");
   const bad = lk(env, ["done", "DEMO-0001", "--result-file", "result.txt"]);
   assert.equal(bad.status, 1);
-  assert.match(bad.stderr, /unknown section colour/);
+  assert.match(bad.stderr, /checks entry/);
   write("questions: q\nblocks: DEMO-0099\n");
   const unknown = lk(env, ["done", "DEMO-0001", "--result-file", "result.txt"]);
   assert.equal(unknown.status, 1);

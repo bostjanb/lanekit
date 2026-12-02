@@ -6,6 +6,13 @@ and command behaviour may change between minor versions.
 
 ## [Unreleased]
 
+### Added
+
+- A result file takes `verdict` (`pass`, `fix` or `block`) and `findings`. Lines outside the
+  grammar are kept as `notes` (up to 4000 characters, longer text is cut) with a warning
+  instead of a refusal; a bad `checks` line is still an error. `lk brief` and `lk results`
+  show the verdict.
+
 ### Fixed
 
 - A gap command in a project without a gap register names the store setting

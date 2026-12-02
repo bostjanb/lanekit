@@ -2186,10 +2186,19 @@ ignored. A section may repeat; each line, or each element of an inline list, is 
 | `questions` | the question text; a `blocks: <id>` and a `waits_on: <name>` line directly after one `questions` line belong to it |
 | `attack` | what a reviewer should attack first |
 | `unverified` | what was not verified |
+| `verdict` | a reviewer's verdict: `pass`, `fix` or `block`; at most once |
+| `findings` | a reviewer's finding |
 
-An unknown section, a `checks` entry that does not parse, an empty entry, a modifier that
-does not follow a single `questions` line, an unknown or self-referencing `blocks` target and
-an empty file are errors reported as `<file>:<line>: <message>`; nothing is written.
+A line outside this grammar (an unknown section, text that is not `key: value`) is kept as a
+note: stored as `notes: <text>` under `## Result`, in order, up to 4000 characters in all.
+Longer text is cut, and `lk done` prints `warning: <file>: N line(s) outside the result
+grammar kept as notes` (with `, cut to 4000 characters (M given)` when cut); the warning is
+in the JSON `warnings`. A file of notes alone is valid.
+
+A `checks` entry that does not parse, a `verdict` that is not one of the three or is given
+twice, an empty entry, a modifier that does not follow a single `questions` line, an unknown
+or self-referencing `blocks` target and an empty file are errors reported as
+`<file>:<line>: <message>`; nothing is written.
 
 The result is stored under `## Result` in the item body (before `## Runs`), in the same line
 grammar, sections in the order above. A later result replaces the section. Each question
@@ -2207,6 +2216,7 @@ refuse an item with `result_red` (exit 2, `DEMO-0001 has a red result (failing c
 Readers: the dashboard **Now** row of a `review` task shows `red`, the number of open
 questions and `unverified` when the `unverified` section is not empty; the team report adds
 `built` and `checks` to each delivered item; the client report shows nothing from results.
+`lk results` shows `verdict <verdict>` before the checks of a task that has one (JSON: `verdict`).
 
 ### 13.2 `lk brief`
 
@@ -2221,9 +2231,9 @@ order; an empty section is left out:
    (`integrationBranch` when no `landBranch`), or `origin/review/<base>` when the task is
    stacked; an open task whose open dependencies are all in review also names the stacked
    base. A review task shows `origin/review/<id>` and the last recorded commit range.
-3. **Result of the builder**, only for a `review` task: the stored result (13.1) with the
-   `attack` entries first, then `unverified`, `built`, `checks` (failing ones marked `red`),
-   `proven`, `questions` with their current state, `gaps`. Without a structured result:
+3. **Result of the builder**, only for a `review` task: the stored result (13.1) with
+   `Verdict: <verdict>` and `findings` first, then the `attack` entries, then `unverified`, `built`, `checks` (failing ones marked `red`),
+   `proven`, `questions` with their current state, `gaps`, `notes`. Without a structured result:
    `No structured result. Run line: <result=...>`.
 4. **Plan context**: plan id, title, `summary`, `exit`; the task's phase and its position;
    the other tasks of that phase (not dropped, at most 15).

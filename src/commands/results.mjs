@@ -45,12 +45,12 @@ export function resultsModel(state, since, now = new Date()) {
       const stored = readStored(r.body);
       const { needs, facts } = needsAttention(state, r, now);
       const totals = stored && stored.checks.length ? checkTotals(stored) : null;
-      return { id: r.stem, title: r.fm.title, state: r.fm.state, checks: totals, questions: stored?.questions.length ?? 0, gaps: stored?.gaps.length ?? 0, unverified: stored?.unverified.length ?? 0, needs, noResult: !facts.structured };
+      return { id: r.stem, title: r.fm.title, state: r.fm.state, verdict: stored?.verdict ?? null, checks: totals, questions: stored?.questions.length ?? 0, gaps: stored?.gaps.length ?? 0, unverified: stored?.unverified.length ?? 0, needs, noResult: !facts.structured };
     });
 }
 
 const NO_RESULT = "(no result recorded)";
-const factsText = (t) => `checks ${t.checks ? `${t.checks.passed}/${t.checks.total}` : "-"}  questions ${t.questions}  gaps ${t.gaps}  unverified ${t.unverified}`;
+const factsText = (t) => `${t.verdict ? `verdict ${t.verdict}  ` : ""}checks ${t.checks ? `${t.checks.passed}/${t.checks.total}` : "-"}  questions ${t.questions}  gaps ${t.gaps}  unverified ${t.unverified}`;
 
 export function run(ctx) {
   if (ctx.positionals.length) throw new UsageError(`usage: ${USAGE}`);

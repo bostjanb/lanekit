@@ -92,6 +92,8 @@ function resultSection(state, rec) {
   if (!r) return [`No structured result. Run line: ${resultLine(rec)}`];
   const lines = [];
   const list = (head, items) => items.length && lines.push(`${head}:`, ...items.map((i) => `- ${i}`));
+  if (r.verdict) lines.push(`Verdict: ${r.verdict}`);
+  list("Findings", r.findings);
   list("Attack first", r.attack);
   list("Unverified", r.unverified);
   list("Built", r.built);
@@ -99,6 +101,7 @@ function resultSection(state, rec) {
   list("Proven", r.proven);
   list("Questions", r.questions.map((q) => `${q.id} ${state.byId.get(q.id)?.fm.state ?? "?"}: ${q.text}`));
   list("Gaps", r.gaps);
+  list("Notes", r.notes);
   return lines;
 }
 

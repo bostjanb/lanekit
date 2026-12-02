@@ -1,7 +1,9 @@
 import { FrontmatterError, formatLine, parseLine } from "./frontmatter.mjs";
 import { Refused } from "./errors.mjs";
 
-export const SECTIONS = ["built", "checks", "proven", "gaps", "questions", "attack", "unverified"];
+export const SECTIONS = ["built", "checks", "proven", "gaps", "questions", "attack", "unverified", "findings"];
+export const VERDICTS = ["pass", "fix", "block"];
+export const NOTES_LIMIT = 4000;
 const LISTS = SECTIONS.filter((s) => s !== "checks" && s !== "questions");
 const MODIFIERS = ["blocks", "waits_on"];
 const CHECK = /^(.+?): (\d+)\/(\d+)$/;
@@ -11,12 +13,14 @@ const ITEM_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const flat = (s) => s.replace(/\s+/g, " ").trim();
 
 export function emptyResult() {
-  return { built: [], checks: [], proven: [], gaps: [], attack: [], unverified: [], questions: [] };
+  return { verdict: null, built: [], checks: [], proven: [], gaps: [], attack: [], unverified: [], findings: [], questions: [], notes: [] };
 }
 
 export function parseResult(text, file = "<result>") {
   const issues = [];
+  const warnings = [];
   const result = emptyResult();
+  const notes = [];
   let last = null;
   text.split("\n").forEach((raw, i) => {
     if (raw.trim() === "") return;
@@ -27,7 +31,13 @@ export function parseResult(text, file = "<result>") {
       [key, value] = parseLine(raw);
     } catch (e) {
       if (!(e instanceof FrontmatterError)) throw e;
-      err(e.message);
+      last = null;
+      notes.push(flat(raw));
+      return;
+    }
+    if (!MODIFIERS.includes(key) && key !== "verdict" && !SECTIONS.includes(key)) {
+      last = null;
+      notes.push(flat(raw));
       return;
     }
     const values = (Array.isArray(value) ? value : [value]).map(flat);
@@ -43,8 +53,10 @@ export function parseResult(text, file = "<result>") {
       return;
     }
     last = null;
-    if (!SECTIONS.includes(key)) {
-      err(`unknown section ${key}; the sections are ${SECTIONS.join(", ")}`);
+    if (key === "verdict") {
+      if (Array.isArray(value) || !VERDICTS.includes(values[0])) err(`verdict "${values.join(", ")}" is not one of ${VERDICTS.join(", ")}`);
+      else if (result.verdict !== null) err("duplicate verdict");
+      else result.verdict = values[0];
       return;
     }
     for (const v of values) {
@@ -63,19 +75,31 @@ export function parseResult(text, file = "<result>") {
       } else result[key].push(v);
     }
   });
-  if (issues.length === 0 && SECTIONS.every((k) => result[k].length === 0)) issues.push(`${file}: the result has no entries`);
-  return { issues, result };
+  let used = 0;
+  for (const n of notes) {
+    const room = NOTES_LIMIT - used;
+    if (room <= 0) break;
+    const kept = n.length > room ? n.slice(0, room) : n;
+    result.notes.push(kept);
+    used += kept.length + 1;
+  }
+  const total = notes.reduce((t, n) => t + n.length + 1, 0);
+  if (notes.length) warnings.push(`${file}: ${notes.length} line(s) outside the result grammar kept as notes${total > NOTES_LIMIT ? `, cut to ${NOTES_LIMIT} characters (${total} given)` : ""}`);
+  if (issues.length === 0 && result.verdict === null && result.notes.length === 0 && SECTIONS.every((k) => result[k].length === 0)) issues.push(`${file}: the result has no entries`);
+  return { issues, warnings, result };
 }
 
 const entry = (key, v) => (/^[["]/.test(v) || v !== v.trim() ? formatLine(key, v) : `${key}: ${v}`);
 
 export function canonical(result, questionIds = []) {
   const lines = [];
+  if (result.verdict) lines.push(`verdict: ${result.verdict}`);
   for (const key of SECTIONS) {
     if (key === "checks") for (const c of result.checks) lines.push(entry("checks", `${c.name}: ${c.passed}/${c.total}`));
     else if (key === "questions") result.questions.forEach((q, i) => lines.push(entry("questions", `${questionIds[i]} ${q.text}`)));
     else for (const v of result[key]) lines.push(entry(key, v));
   }
+  for (const v of result.notes) lines.push(entry("notes", v));
   return lines.join("\n");
 }
 
@@ -96,7 +120,10 @@ export function readStored(body) {
       continue;
     }
     if (typeof value !== "string") continue;
-    if (key === "checks") {
+    if (key === "verdict") {
+      if (VERDICTS.includes(value)) result.verdict = value;
+    } else if (key === "notes") result.notes.push(value);
+    else if (key === "checks") {
       const c = CHECK.exec(value);
       if (c) result.checks.push({ name: c[1], passed: Number(c[2]), total: Number(c[3]) });
     } else if (key === "questions") {

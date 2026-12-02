@@ -556,10 +556,10 @@ test("the runner stores the agent's result file on the item and its prompt names
 });
 
 test("an invalid result file is a failed attempt and its error is fed to the next prompt", () => {
-  const w = world({ steps: [{ ...done, result: "colour: red\n" }, { outcome: done.outcome, result: "built: ok\n" }] });
+  const w = world({ steps: [{ ...done, result: "checks: all green\n" }, { outcome: done.outcome, result: "built: ok\n" }] });
   tick(w);
   assert.equal(state(w), "claimed");
-  assert.match(journal(w).lastError, /the result file is invalid: .*unknown section colour/);
+  assert.match(journal(w).lastError, /the result file is invalid: .*checks entry/);
   tick(w);
   assert.equal(state(w), "review");
   assert.match(calls(w)[1].prompt, /the previous run failed: the result file is invalid/);

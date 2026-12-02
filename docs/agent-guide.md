@@ -25,7 +25,9 @@ only `lk` may change. One task at a time:
 ## The result file
 
 One `section: value` per line. Sections: `built`, `checks`, `proven`, `gaps`,
-`questions`, `attack`, `unverified`. A section may repeat.
+`questions`, `attack`, `unverified`. A section may repeat. A reviewer also writes
+`verdict: pass`, `fix` or `block` (once) and `findings`. A line that fits no section is kept
+as a note (up to 4000 characters) and `lk done` warns; a bad `checks` line is an error.
 
 ```
 built: the CSV reader and its header check

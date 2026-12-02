@@ -42,7 +42,7 @@ test("the window holds tasks that reached review or landed since the date, once 
   ]);
   assert.deepEqual(resultsModel(s, new Date(NOW.getTime() - 24 * 3600000), NOW).map((t) => t.id), ["DEMO-0001", "DEMO-0002"]);
   const rows = resultsModel(s, new Date(NOW.getTime() - 24 * 3600000), NOW);
-  assert.deepEqual(rows[0], { id: "DEMO-0001", title: "task 1", state: "landed", checks: { passed: 2, total: 2 }, questions: 0, gaps: 0, unverified: 0, needs: [], noResult: false });
+  assert.deepEqual(rows[0], { id: "DEMO-0001", title: "task 1", state: "landed", verdict: null, checks: { passed: 2, total: 2 }, questions: 0, gaps: 0, unverified: 0, needs: [], noResult: false });
 });
 
 test("--since takes dates, date-times and durations and refuses anything else", () => {
