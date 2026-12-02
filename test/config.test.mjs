@@ -181,7 +181,8 @@ test("the settings of the store replace those of the file, and must name the sam
 
 test("the migrations block takes its defaults and is off without it", () => {
   assert.equal(loadProject(projectDir(valid), "/").migrations, null);
-  const m = loadProject(projectDir({ ...valid, migrations: { chains: [{ name: "core", dir: "db/migrations/", ledgers: ["meta/_journal.json", "../schema.rb"] }], chainsCommand: null, workDatabases: null, keep: { paths: null }, commands: { fold: null } } }), "/").migrations;
+  const nulls = { adapter: null, fold: null, squash: null, protect: null, archiveTags: null, keyFormat: null, units: null, squashName: null };
+  const m = loadProject(projectDir({ ...valid, migrations: { chains: [{ name: "core", dir: "db/migrations/", ledgers: ["meta/_journal.json", "../schema.rb"] }], chainsCommand: null, workDatabases: null, keep: { paths: null }, commands: { fold: null, rebaseline: null, rebaselineShared: null }, ...nulls } }), "/").migrations;
   assert.deepEqual(m, {
     chains: [{ name: "core", dir: "db/migrations", group: null, units: null, ledgers: ["meta/_journal.json", "../schema.rb"] }],
     chainsCommand: null,
@@ -197,6 +198,8 @@ test("the migrations block takes its defaults and is off without it", () => {
     archiveTags: true,
     squashName: "pack_{date}",
   });
+  const noLedgers = loadProject(projectDir({ ...valid, migrations: { chains: [{ name: "core", dir: "db", group: null, units: null, ledgers: null }] } }), "/").migrations;
+  assert.deepEqual(noLedgers.chains, [{ name: "core", dir: "db", group: null, units: null, ledgers: [] }]);
   const full = {
     chains: [{ name: "{1}", dir: "modules/*/migrations", group: "app", units: "(?:^|/)(\\d{4})_[^/]*$" }],
     keyFormat: "utc:%Y%m%d%H%M%S",
@@ -225,6 +228,7 @@ test("every error of the migrations block is named", () => {
     [{}, /"migrations" needs "chains" or "chainsCommand"/],
     [{ chains, chainsCommand: "x" }, /"migrations.chains" and "migrations.chainsCommand" exclude each other/],
     [{ chains: [] }, /"migrations.chains" must be a non-empty list/],
+    [{ chains: ["x"] }, /"migrations.chains\[0\]" must be an object/],
     [{ chains: [{ name: "a", dir: "db", colour: 1 }] }, /unknown key "migrations.chains\[0\].colour"/],
     [{ chains: [{ dir: "db" }] }, /"migrations.chains\[0\].name" must be a non-empty string/],
     [{ chains: [{ name: "a" }] }, /"migrations.chains\[0\].dir" must be a non-empty string/],
@@ -255,6 +259,7 @@ test("every error of the migrations block is named", () => {
     [{ chains, fold: "sometimes" }, /"migrations.fold" must be one of off, bundle, always/],
     [{ chains, squash: "daily" }, /"migrations.squash" must be one of off, bundle, pack, manual/],
     [{ chains, workDatabases: "all" }, /"migrations.workDatabases" must be one of lanes, shared/],
+    [{ chains, commands: [] }, /"migrations.commands" must be an object/],
     [{ chains, commands: { colour: 1 } }, /unknown key "migrations.commands.colour"/],
     [{ chains, commands: { verify: "" } }, /"migrations.commands.verify" must be a non-empty string/],
     [{ chains, commands: { rebaseline: "x" } }, /"migrations.commands.rebaseline" must be a list of non-empty strings/],
@@ -281,7 +286,14 @@ test("every error of the migrations block is named", () => {
     if (why === null) load();
     else assert.throws(load, (e) => e instanceof UsageError && why.test(e.message), JSON.stringify(migrations));
   }
-  for (const branches of [{}, { base: "main" }, { base: "main", work: "main" }]) {
+  for (const json of [{ branches: {} }, { branches: { work: "next" } }, { integrationBranch: "main", landBranch: "next" }]) {
+    assert.throws(
+      () => loadProject(projectDir({ ...valid, ...json, migrations: { ...pack, squash: "manual" } }), "/"),
+      (e) => e instanceof UsageError && /"migrations.squash": manual needs "branches.base" set explicitly, under that name/.test(e.message),
+      JSON.stringify(json),
+    );
+  }
+  for (const branches of [{ base: "main" }, { base: "main", work: "main" }]) {
     assert.throws(
       () => loadProject(projectDir({ ...valid, branches, migrations: pack }), "/"),
       (e) => e instanceof UsageError && /"migrations.squash": pack needs a work branch other than the base branch, which is always protected/.test(e.message),

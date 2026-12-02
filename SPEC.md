@@ -967,9 +967,10 @@ without one; a bad `keyFormat` or `squashName`. And what a mode needs:
   than `off` with it needs `commands.squash`;
 - `squash` other than `off` needs `commands.verify`;
 - `squash: bundle` needs `fold` other than `off`;
-- `squash: pack` or `manual` needs `fold: always`, `workDatabases`, and a work branch other
-  than the base branch (the base branch is always protected), and none of the branch
-  entries of `protect` may match the work branch;
+- `squash: pack` or `manual` needs `fold: always`, `workDatabases`, `branches.base` set
+  explicitly under that name (not read from `origin/HEAD`, nor from its old name
+  `integrationBranch`), and a work branch other than the base branch (the base branch is
+  always protected), and none of the branch entries of `protect` may match the work branch;
 - `workDatabases: shared` needs `commands.rebaselineShared`.
 
 Where the chains are resolved (a glob or `chainsCommand`), two chains on one folder, a chain

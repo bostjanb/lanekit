@@ -28,8 +28,10 @@ and command behaviour may change between minor versions.
   project: `chains` (a `*` in `dir` gives one chain per folder, `{1}` names it) or
   `chainsCommand`, the units regex and key format, ledgers, kept units (`keep`), `adapter`,
   `fold`, `squash`, `workDatabases`, `commands`, `protect`, `archiveTags` and `squashName`.
-  Every key is validated, including what each fold and squash mode needs. Nothing acts on
-  the block yet besides `lk migrations list`.
+  Every key is validated, including what each fold and squash mode needs; any key set to
+  `null` is the same as absent. `squash: pack` and `manual` need `branches.base` set
+  explicitly, so the work branch they squash can never be the base branch read from
+  `origin/HEAD`. Nothing acts on the block yet besides `lk migrations list`.
 - `lk migrations list [--all]` prints the chains of the checkout with their ledgers and units
   in key order (numbers, dotted versions, timestamps), and marks each unit kept, protected
   (on the base branch or a ref of `migrations.protect`) or new.

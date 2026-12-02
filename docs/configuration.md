@@ -124,12 +124,13 @@ a lock file or `../schema.rb`. Units order by key: numbers, dotted versions (`1.
 | `commands` | none | `fold`, `squash`, `verify`, and the lists `rebaseline`, `rebaselineShared` |
 | `protect` | `[]` | refs whose units are never touched besides the base branch: `release/*`, `tag:v*` |
 | `archiveTags` | `true` | tag a branch before its units are rewritten |
-| `squashName` | `pack_{date}` | the name of a squashed unit, with `{date}`, `{short}`, `{n}` |
+| `squashName` | `bundle_{short}` with `squash: bundle`, else `pack_{date}` | the name of a squashed unit, with `{date}`, `{short}`, `{n}` |
 
 lk checks the block whenever it reads the settings: a squash mode needs a `verify` command,
 `squash: bundle` needs a `fold`, `squash: pack` and `manual` need `fold: always`,
-`workDatabases` and a work branch of their own that `protect` does not hold, and
-`workDatabases: shared` needs `commands.rebaselineShared`. SPEC.md section 7.4 lists every rule.
+`workDatabases`, `branches.base` set explicitly and a work branch of their own that
+`protect` does not hold, and `workDatabases: shared` needs `commands.rebaselineShared`. A key
+set to `null` is the same as absent. SPEC.md section 7.4 lists every rule.
 
 `lk migrations list` shows what lanekit sees in the checkout: each chain, its ledgers, and the
 units that are new or kept; `--all` shows every unit. A unit on the base branch (or a ref of

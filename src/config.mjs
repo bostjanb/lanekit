@@ -402,7 +402,7 @@ export function parseChains(file, name, v, keys = CHAIN_KEYS) {
     if (stars > 0 && !/\{\d+\}/.test(c.name)) throw new UsageError(`${file}: "${at}.name" must use {1}, the segment * matched, or every match gets the same name`);
     if (dirs.has(dir)) throw new UsageError(`${file}: "${at}.dir" is the dir of ${dirs.get(dir)} too: one chain per directory`);
     dirs.set(dir, at);
-    const ledgers = stringList(file, `${at}.ledgers`, c.ledgers);
+    const ledgers = stringList(file, `${at}.ledgers`, nullable(c.ledgers));
     for (const l of ledgers) {
       if (path.posix.isAbsolute(l) || outsideProject(path.posix.normalize(path.posix.join(dir, l)))) throw new UsageError(`${file}: "${at}.ledgers" names ${l}, which is outside the project`);
     }
@@ -438,19 +438,19 @@ function parseMigrations(file, v, branches) {
     units: regexSource(file, "migrations.units", m.units, MIGRATIONS_UNITS, 1),
     keyFormat,
     keep: { marker: optionalString(file, "migrations.keep.marker", nullable(keep.marker), "lanekit:keep"), paths: regexSource(file, "migrations.keep.paths", keep.paths, null) },
-    adapter: oneOf(file, "migrations.adapter", m.adapter, ["command", "numbered"], "command"),
-    fold: oneOf(file, "migrations.fold", m.fold, ["off", "bundle", "always"], "off"),
-    squash: oneOf(file, "migrations.squash", m.squash, ["off", "bundle", "pack", "manual"], "off"),
+    adapter: oneOf(file, "migrations.adapter", nullable(m.adapter), ["command", "numbered"], "command"),
+    fold: oneOf(file, "migrations.fold", nullable(m.fold), ["off", "bundle", "always"], "off"),
+    squash: oneOf(file, "migrations.squash", nullable(m.squash), ["off", "bundle", "pack", "manual"], "off"),
     workDatabases: oneOf(file, "migrations.workDatabases", nullable(m.workDatabases), ["lanes", "shared"], null),
     commands: {
       fold: command("fold"),
       squash: command("squash"),
       verify: command("verify"),
-      rebaseline: stringList(file, "migrations.commands.rebaseline", commands.rebaseline),
-      rebaselineShared: stringList(file, "migrations.commands.rebaselineShared", commands.rebaselineShared),
+      rebaseline: stringList(file, "migrations.commands.rebaseline", nullable(commands.rebaseline)),
+      rebaselineShared: stringList(file, "migrations.commands.rebaselineShared", nullable(commands.rebaselineShared)),
     },
-    protect: stringList(file, "migrations.protect", m.protect),
-    archiveTags: bool(file, "migrations.archiveTags", m.archiveTags, true),
+    protect: stringList(file, "migrations.protect", nullable(m.protect)),
+    archiveTags: bool(file, "migrations.archiveTags", nullable(m.archiveTags), true),
     squashName: null,
   };
   out.squashName = optionalString(file, "migrations.squashName", nullable(m.squashName), out.squash === "bundle" ? "bundle_{short}" : "pack_{date}");
@@ -468,6 +468,7 @@ function parseMigrations(file, v, branches) {
   if (squash === "pack" || squash === "manual") {
     if (fold !== "always") throw needs("squash", `"migrations.fold": always`);
     if (out.workDatabases === null) throw needs("squash", `"migrations.workDatabases": lanes or shared`);
+    if (branches.keys.base !== "branches.base") throw needs("squash", `"branches.base" set explicitly, under that name (the base branch is always protected)`);
     const work = branches.work;
     if (work === null || work === branches.base) throw needs("squash", `a work branch other than the base branch, which is always protected`);
     const held = out.protect.find((p) => !p.startsWith("tag:") && globRegex(p).test(work));
