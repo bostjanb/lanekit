@@ -150,7 +150,7 @@ lk config get --machine server
 | `minFreeMemMb` | 1500 | the worker takes no task with less free memory (on Linux `MemAvailable`; on macOS free, inactive, purgeable and speculative pages) |
 | `env` | none | environment variables for every command lk runs on this machine |
 | `set` | `full` | the check set: `full`, or the name of a set under `sets` in the project settings |
-| `bundle.after` | none | commands that run on this machine after each bundle, for example a pull in a try-out checkout |
+| `bundle.after` | none | commands that run on this machine after each bundle, in the main checkout, for example a pull in a try-out checkout. Skipped with a warning when the workspace has no main checkout (SPEC 7.3) |
 
 **Lighter check sets.** A machine that cannot run the full gate picks a lighter one:
 
