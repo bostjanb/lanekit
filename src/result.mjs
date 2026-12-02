@@ -32,6 +32,11 @@ export function parseResult(text, file = "<result>") {
     } catch (e) {
       if (!(e instanceof FrontmatterError)) throw e;
       last = null;
+      const named = /^([A-Za-z_][A-Za-z0-9_-]*):/.exec(raw);
+      if (named && (SECTIONS.includes(named[1]) || named[1] === "verdict" || MODIFIERS.includes(named[1]))) {
+        err(e.message);
+        return;
+      }
       notes.push(flat(raw));
       return;
     }

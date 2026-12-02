@@ -2201,7 +2201,9 @@ or self-referencing `blocks` target and an empty file are errors reported as
 `<file>:<line>: <message>`; nothing is written.
 
 The result is stored under `## Result` in the item body (before `## Runs`), in the same line
-grammar, sections in the order above. A later result replaces the section. Each question
+grammar, in this order: `verdict`, then the sections of the table above without `verdict`,
+then `notes`. A line that names a section, `verdict`, `blocks` or `waits_on` but is
+malformed (an unterminated list or quote, a bad escape) is an error, not a note. A later result replaces the section. Each question
 becomes an open question item in the same store commit as the state change; `waits_on`
 defaults to the machine `user`, and with `blocks` the target item gets the question in
 `depends_on`. The stored line is `questions: <id> <text>`. `lk show --json` gains `result`
