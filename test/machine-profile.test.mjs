@@ -18,7 +18,7 @@ const t = (n, fm) => rec(`DEMO-000${n}`, { kind: "task", title: `t${n}`, state: 
 const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "lk-profile-")));
 
 test("a profile is checked against the project's tiers and sets, and refuses unknown keys", () => {
-  assert.deepEqual(profile({}), { tiers: null, roles: null, provides: [], lanes: null, heavy: null, heavySlots: 1, minFreeMemMb: null, env: {}, set: "full", bundle: { after: [] } });
+  assert.deepEqual(profile({}), { tiers: null, roles: null, provides: [], lanes: null, heavy: null, heavySlots: 1, minFreeMemMb: null, env: {}, set: "full", bundle: { after: [] }, whenIdle: null });
   assert.deepEqual(profile({ bundle: { after: ["true"] } }).bundle, { after: ["true"] });
   assert.throws(() => profile({ bundle: { before: [] } }), /bundle/);
   assert.throws(() => profile({ tiers: ["huge"] }), /"tiers" names huge, which is not one of fast, standard, deep/);
@@ -63,6 +63,36 @@ test("the profile of this machine wins over the machine file and picks the check
   const q = project();
   assert.equal(useProfile(other, q, dir, env), null);
   assert.deepEqual([other.maxActiveLanes, q.checkSet, q.gate], [1, "full", ["full gate"]]);
+});
+
+test("a profile's whenIdle.gaps replaces the project's rule on that machine, and max 0 turns the idle gap work off", () => {
+  const gaps = { severities: ["blocking", "deferred", "watch"] };
+  const withGaps = () => ({ ...project(), gaps, run: { maxTurns: 9, whenIdle: { gaps: { max: 2, severity: ["blocking"], paths: ["src"], tier: null } } } });
+  assert.deepEqual(profile({ whenIdle: { gaps: { max: 1, paths: ["lib"], tier: "fast" } } }, withGaps()).whenIdle, { gaps: { max: 1, severity: ["blocking", "deferred", "watch"], paths: ["lib"], tier: "fast" } });
+  assert.equal(profile({ whenIdle: { gaps: { max: 0 } } }).whenIdle.gaps.max, 0, "max 0 needs no gap register");
+  assert.throws(() => profile({ whenIdle: { gaps: { max: 1 } } }), /"whenIdle.gaps" needs a "gaps" register/);
+  for (const [json, message] of [
+    [{ gaps: {} }, /"whenIdle.gaps.max" is required/],
+    [{ gaps: { max: -1 } }, /"whenIdle.gaps.max" must be an integer >= 0/],
+    [{ gaps: { max: 1, severity: ["urgent"] } }, /"whenIdle.gaps.severity" names urgent, which is not in "gaps.severities"/],
+    [{ gaps: { max: 1, tier: "huge" } }, /"whenIdle.gaps.tier" names huge, which is not in "agent.tiers"/],
+    [{ gaps: { max: 1, paths: ["../out"] } }, /"whenIdle.gaps.paths" are paths inside the project/],
+    [{ tasks: {} }, /unknown key "whenIdle.tasks"/],
+  ]) {
+    assert.throws(() => profile({ whenIdle: json }, withGaps()), message, JSON.stringify(json));
+  }
+
+  const dir = tmp();
+  fs.mkdirSync(path.join(dir, "config/machines"), { recursive: true });
+  const use = (json) => {
+    fs.writeFileSync(path.join(dir, "config/machines/m.json"), JSON.stringify(json));
+    const p = withGaps();
+    useProfile({ machine: "m", maxActiveLanes: 1, runner: { heavy: [], minFreeMemMb: 1500 } }, p, dir, {});
+    return p.run;
+  };
+  assert.deepEqual(use({ whenIdle: { gaps: { max: 3, severity: ["watch"] } } }), { maxTurns: 9, whenIdle: { gaps: { max: 3, severity: ["watch"], paths: [], tier: null } } });
+  assert.deepEqual(use({ whenIdle: { gaps: { max: 0 } } }), { maxTurns: 9, whenIdle: null });
+  assert.deepEqual(use({ lanes: 2 }), withGaps().run, "without whenIdle the project's rule stays");
 });
 
 test("a second heavy slot runs a heavy command while the first is held", () => {

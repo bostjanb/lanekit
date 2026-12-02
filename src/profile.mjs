@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { int, number, onlyKeys, plainObject, readObject, stringList } from "./config.mjs";
+import { checkWhenIdle, int, number, onlyKeys, parseWhenIdle, plainObject, readObject, stringList } from "./config.mjs";
 import { Refused, UsageError } from "./errors.mjs";
 import { NEED, needsRefusal } from "./capabilities.mjs";
 import { asList } from "./items.mjs";
@@ -8,7 +8,7 @@ import { agentOf } from "./tiers.mjs";
 
 export const PROFILE_DIR = "config/machines";
 export const FULL_SET = "full";
-const KEYS = ["tiers", "roles", "provides", "lanes", "heavy", "heavySlots", "minFreeMemMb", "env", "set", "bundle"];
+const KEYS = ["tiers", "roles", "provides", "lanes", "heavy", "heavySlots", "minFreeMemMb", "env", "set", "bundle", "whenIdle"];
 
 export const profilePath = (machine) => `${PROFILE_DIR}/${machine}.json`;
 
@@ -39,6 +39,8 @@ export function parseProfile(file, json, project) {
   if (set !== FULL_SET && !Object.hasOwn(project.sets ?? {}, set)) {
     throw new UsageError(`${file}: "set" is ${JSON.stringify(set)}, which is not ${FULL_SET} or one of the project's sets (${Object.keys(project.sets ?? {}).join(", ") || "none"})`);
   }
+  const whenIdle = parseWhenIdle(file, p.whenIdle, "whenIdle", 0);
+  if (whenIdle !== null && whenIdle.gaps.max > 0) checkWhenIdle(file, whenIdle, project.gaps, agentOf(project), "whenIdle");
   return {
     tiers,
     roles: p.roles === undefined ? null : stringList(file, "roles", p.roles),
@@ -50,6 +52,7 @@ export function parseProfile(file, json, project) {
     env,
     set,
     bundle: { after: stringList(file, "bundle.after", bundle.after) },
+    whenIdle,
   };
 }
 
@@ -70,6 +73,7 @@ export function useProfile(machine, project, storeDir, env = process.env) {
   if (profile.heavy !== null) machine.runner.heavy = profile.heavy;
   if (profile.minFreeMemMb !== null) machine.runner.minFreeMemMb = profile.minFreeMemMb;
   Object.assign(env, profile.env);
+  if (profile.whenIdle !== null && project.run) project.run = { ...project.run, whenIdle: profile.whenIdle.gaps.max === 0 ? null : profile.whenIdle };
   if (profile.set !== FULL_SET) {
     const set = project.sets[profile.set];
     project.checkSet = profile.set;

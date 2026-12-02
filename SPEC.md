@@ -240,6 +240,7 @@ any machine. All keys are optional; an unknown key is a usage error.
 | `env` | `{ NAME: "value" }`, set in the environment of `lk` and so of every command it runs |
 | `set` | `full` (default), or the name of a set of the project settings |
 | `bundle.after` | optional list of commands that run on this machine after a bundle (7.3) |
+| `whenIdle` | `{ "gaps": { "max", "severity", "paths", "tier" } }`, checked as `run.whenIdle` (8.12), except that `max` may be 0; replaces the project's `run.whenIdle.gaps` on this machine, and with `max` 0 the machine makes no fallback task (the other keys are then not checked, and no `gaps` register is needed). Absent: the project's rule |
 
 Project settings key `sets`: `{ "<name>": { "gate"?: [...], "precheck"?: [...] } }`, the
 name lowercase and not `full`. On a machine whose profile names a set, the `gate` and the
@@ -1233,7 +1234,8 @@ A tick that ends a task in `needs-input` reports `finished <id> (needs input)`.
 nothing. Keys: `max` (required, integer >= 1), `severity` (list of `gaps.severities`;
 default all), `paths` (list of paths inside the project; default none, meaning anywhere)
 and `tier` (one of `agent.tiers`; default none). It needs a `gaps` register; every name is
-checked when the project file is read.
+checked when the project file is read. A machine profile's `whenIdle.gaps` (1.4) replaces
+the whole rule on that machine, and one with `max` 0 turns it off there.
 
 When a tick finds no eligible task with a model, the runner makes one task itself, if all
 of these hold:

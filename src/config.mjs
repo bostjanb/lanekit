@@ -97,29 +97,31 @@ function parseRun(file, v) {
   };
 }
 
-function parseWhenIdle(file, v) {
+// run.whenIdle of the settings, or whenIdle of a machine profile under `name`, where a max
+// of 0 turns the idle gap work off.
+export function parseWhenIdle(file, v, name = "run.whenIdle", minMax = 1) {
   if (v === undefined) return null;
-  const w = plainObject(file, "run.whenIdle", v);
-  onlyKeys(file, "run.whenIdle", w, ["gaps"]);
+  const w = plainObject(file, name, v);
+  onlyKeys(file, name, w, ["gaps"]);
   if (w.gaps === undefined) return null;
-  const g = plainObject(file, "run.whenIdle.gaps", w.gaps);
-  onlyKeys(file, "run.whenIdle.gaps", g, ["max", "severity", "paths", "tier"]);
-  if (g.max === undefined) throw new UsageError(`${file}: "run.whenIdle.gaps.max" is required`);
-  const severity = g.severity === undefined ? null : stringList(file, "run.whenIdle.gaps.severity", g.severity);
-  if (severity !== null && severity.length === 0) throw new UsageError(`${file}: "run.whenIdle.gaps.severity" must not be empty`);
-  const paths = stringList(file, "run.whenIdle.gaps.paths", g.paths);
-  if (paths.some((p) => path.isAbsolute(p) || p.split("/").includes(".."))) throw new UsageError(`${file}: "run.whenIdle.gaps.paths" are paths inside the project`);
-  return { gaps: { max: int(file, "run.whenIdle.gaps.max", g.max, null, 1), severity, paths, tier: optionalString(file, "run.whenIdle.gaps.tier", g.tier, null) } };
+  const g = plainObject(file, `${name}.gaps`, w.gaps);
+  onlyKeys(file, `${name}.gaps`, g, ["max", "severity", "paths", "tier"]);
+  if (g.max === undefined) throw new UsageError(`${file}: "${name}.gaps.max" is required`);
+  const severity = g.severity === undefined ? null : stringList(file, `${name}.gaps.severity`, g.severity);
+  if (severity !== null && severity.length === 0) throw new UsageError(`${file}: "${name}.gaps.severity" must not be empty`);
+  const paths = stringList(file, `${name}.gaps.paths`, g.paths);
+  if (paths.some((p) => path.isAbsolute(p) || p.split("/").includes(".."))) throw new UsageError(`${file}: "${name}.gaps.paths" are paths inside the project`);
+  return { gaps: { max: int(file, `${name}.gaps.max`, g.max, null, minMax), severity, paths, tier: optionalString(file, `${name}.gaps.tier`, g.tier, null) } };
 }
 
-// The keys of run.whenIdle.gaps that name things of the gap register and the tiers.
-function checkWhenIdle(file, run, gaps, agent) {
-  const rule = run?.whenIdle?.gaps;
+// The keys of a whenIdle.gaps rule that name things of the gap register and the tiers.
+export function checkWhenIdle(file, whenIdle, gaps, agent, name = "run.whenIdle") {
+  const rule = whenIdle?.gaps;
   if (!rule) return;
-  if (!gaps) throw new UsageError(`${file}: "run.whenIdle.gaps" needs a "gaps" register`);
+  if (!gaps) throw new UsageError(`${file}: "${name}.gaps" needs a "gaps" register`);
   rule.severity ??= gaps.severities;
-  for (const sev of rule.severity) if (!gaps.severities.includes(sev)) throw new UsageError(`${file}: "run.whenIdle.gaps.severity" names ${sev}, which is not in "gaps.severities"`);
-  if (rule.tier !== null && !agent.tiers.includes(rule.tier)) throw new UsageError(`${file}: "run.whenIdle.gaps.tier" names ${rule.tier}, which is not in "agent.tiers"`);
+  for (const sev of rule.severity) if (!gaps.severities.includes(sev)) throw new UsageError(`${file}: "${name}.gaps.severity" names ${sev}, which is not in "gaps.severities"`);
+  if (rule.tier !== null && !agent.tiers.includes(rule.tier)) throw new UsageError(`${file}: "${name}.gaps.tier" names ${rule.tier}, which is not in "agent.tiers"`);
 }
 
 function heartbeatSec(file, v) {
@@ -370,7 +372,7 @@ function parseSettings(file, json, agentsBase, where) {
   const services = plainObject(file, "services", json.services);
   const run = parseRun(file, json.run);
   const agent = parseAgent(file, json.agent, agentsBase, where);
-  checkWhenIdle(file, run, gaps, agent);
+  checkWhenIdle(file, run?.whenIdle, gaps, agent);
   return {
     project: json.project,
     minVersion: json.minVersion ?? null,

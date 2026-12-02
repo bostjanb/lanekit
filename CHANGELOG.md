@@ -21,6 +21,9 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- A machine profile may hold `whenIdle.gaps` (`max`, `severity`, `paths`, `tier`), which
+  replaces the project's `run.whenIdle.gaps` on that machine; `max` 0 turns the idle gap work
+  off there. `lk config set --machine <name> whenIdle.gaps.max 0` sets it from any machine.
 - The workspaces of a machine are lk's own state (`workspaces` in `state.json` of the
   lanekit home). lk records a workspace the first time it runs in it, and `lk init`,
   `lk machine sync` and `lk lane create` record theirs; the worker and `lk portfolio` find

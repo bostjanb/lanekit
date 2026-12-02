@@ -91,6 +91,21 @@ test("the gap task carries the configured tier and runs on its model", () => {
   assert.equal(argv[argv.indexOf("--model") + 1], "big");
 });
 
+test("a machine profile's whenIdle.gaps replaces the project's rule, and max 0 makes no gap task", () => {
+  const off = world();
+  lkOk(off.env, ["config", "set", "--machine", "m", "whenIdle.gaps.max", "0"]);
+  assert.equal(tick(off), "tick: idle", "the project's rule is off on this machine");
+  assert.deepEqual(ids(off), [n4(1)]);
+
+  const on = world({ rule: null });
+  lkOk(on.env, ["config", "set", "--machine", "m", "whenIdle", '{"gaps":{"max":1,"severity":["deferred"],"paths":["src"]}}']);
+  assert.match(tick(on), new RegExp(`tick: finished ${n4(2)}$`), "the profile's rule works without a project rule");
+  assert.match(item(on, n4(2)), /^closes: \[GAP-0002\]$/m);
+  const bad = lk(on.env, ["config", "set", "--machine", "m", "whenIdle.gaps.tier", "huge"]);
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /"whenIdle.gaps.tier" names huge, which is not in "agent.tiers"/);
+});
+
 test("run.whenIdle is validated against the gap register and the tiers", () => {
   const env = setup({ gaps: true });
   projectRepo(env);

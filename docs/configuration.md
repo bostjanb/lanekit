@@ -83,7 +83,7 @@ The worker serves a project only when it has a `run` block; `lk config set run '
 | `maxTasksPerDay` | none | the most tasks a lane starts in one day |
 | `stopAfterFailures` | none | pause the machine after this many tasks in a row ended in `needs-input` |
 | `unansweredPolicy` | `next` | `next`: go on with the next task while one waits for an answer. `wait`: start nothing until it is answered |
-| `whenIdle.gaps` | none | `{ "max", "severity", "paths", "tier" }`: with nothing eligible, make one task that closes up to `max` open gaps |
+| `whenIdle.gaps` | none | `{ "max", "severity", "paths", "tier" }`: with nothing eligible, make one task that closes up to `max` open gaps. A machine profile's `whenIdle.gaps` replaces it on that machine; `max` 0 there turns it off |
 | `models` | `{}` | older form, for tasks without a tier. Prefer `agent.models` |
 
 In prompt files `{id}`, `{item}`, `{lane}`, `{target}`, `{outcome}`, `{result}` and `{findings}` are replaced.

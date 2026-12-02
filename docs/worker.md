@@ -73,7 +73,7 @@ Three optional things fill or bound the idle time:
 
 - `run.reconcile: true`: each tick first lands the tasks in review whose work git shows as merged.
 - A `bundle` block in the project settings: a worker on a machine with the full check set lands review work as a bundle, when `bundle.min` tasks are ready, or when some are and nothing else is left. See [The daily loop](daily-loop.md#bundles).
-- `run.whenIdle.gaps`: when no task is eligible, the worker makes one task to close a few open [gaps](gaps.md).
+- `run.whenIdle.gaps`: when no task is eligible, the worker makes one task to close a few open [gaps](gaps.md). A machine profile's `whenIdle.gaps` replaces it on that machine, and `lk config set --machine server whenIdle.gaps.max 0` turns it off there.
 
 For a machine that works alone for days: `run.maxTasksPerDay` caps the tasks a lane starts per day, and `run.stopAfterFailures` pauses the machine after that many tasks in a row ended waiting for input.
 
@@ -150,6 +150,7 @@ lk config get --machine server
 | `minFreeMemMb` | 1500 | the worker takes no task with less free memory (on Linux `MemAvailable`; on macOS free, inactive, purgeable and speculative pages) |
 | `env` | none | environment variables for every command lk runs on this machine |
 | `set` | `full` | the check set: `full`, or the name of a set under `sets` in the project settings |
+| `whenIdle.gaps` | the project's | replaces the project's `run.whenIdle.gaps` on this machine; `{ "max": 0 }` makes no idle gap task here |
 | `bundle.after` | none | commands that run on this machine after each bundle, in the main checkout, for example a pull in a try-out checkout. Skipped with a warning when the workspace has no main checkout (SPEC 7.3) |
 
 **Lighter check sets.** A machine that cannot run the full gate picks a lighter one:
