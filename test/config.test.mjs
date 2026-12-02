@@ -198,6 +198,13 @@ test("the migrations block takes its defaults and is off without it", () => {
     archiveTags: true,
     squashName: "pack_{date}",
   });
+  const core = [{ name: "core", dir: "db" }];
+  for (const block of [{ keep: null }, { keep: { marker: null } }, { commands: null }]) {
+    const got = loadProject(projectDir({ ...valid, migrations: { chains: core, ...block } }), "/").migrations;
+    assert.deepEqual([got.keep, got.commands], [{ marker: "lanekit:keep", paths: null }, { fold: null, squash: null, verify: null, rebaseline: [], rebaselineShared: [] }], JSON.stringify(block));
+  }
+  const viaCommand = loadProject(projectDir({ ...valid, migrations: { chains: null, chainsCommand: "scripts/chains.sh" } }), "/").migrations;
+  assert.deepEqual([viaCommand.chains, viaCommand.chainsCommand], [null, "scripts/chains.sh"]);
   const noLedgers = loadProject(projectDir({ ...valid, migrations: { chains: [{ name: "core", dir: "db", group: null, units: null, ledgers: null }] } }), "/").migrations;
   assert.deepEqual(noLedgers.chains, [{ name: "core", dir: "db", group: null, units: null, ledgers: [] }]);
   const full = {
