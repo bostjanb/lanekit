@@ -30,6 +30,7 @@ src/items.mjs         load, validate, graph helpers
 src/plandoc.mjs       plan documents: parse, check, apply, export (see 11)
 src/gaps.mjs          gap files: parse, validate, query, trend (see 12)
 src/merged.mjs        the merge verdict of a review task, from git (see 7.1)
+src/migrations.mjs    migration chains, units, kept and protected units (see 7.4)
 src/eligibility.mjs   which items a lane may take
 src/progress.mjs      weights, progress, forecast, bars
 src/report.mjs        team and client reports
@@ -175,6 +176,7 @@ A top-level key of the settings other than those below is an error naming the ke
 | `sets` | optional named check sets that a machine profile picks with `set` (1.4) |
 | `serialPaths` | optional list of paths inside the project where two branches cannot both add a file, such as a migration chain (3) |
 | `bundle` | optional `{ min, maxGates }`, positive integers with defaults 3 and 4; with it the worker bundles by itself (7.3) |
+| `migrations` | optional; the migration chains of the project and what lanekit does with them (7.4). Absent means off |
 | `services.up`, `services.down` | optional lists of commands |
 | `run` | optional runner settings (see 8.1) |
 | `agent` | optional; `tiers` (ordered list of lowercase names, last = strongest, default `["fast","standard","deep"]`), `efforts` (default `["low","medium","high"]`), `models` (tier or `default` to model name) and `rules` (path inside the project of the standing rules for agents, printed by `lk brief`). Unknown keys are errors |
@@ -600,6 +602,7 @@ is always released on exit, including on failure.
 | `lk land [<id>] [--no-item] [--to <branch>] [--force]` | See 7; with an id, in the lane that holds that task's claim (6.5) |
 | `lk reconcile [--into <branch>]... [--apply] [--accept <ids>]` | See 7.2 |
 | `lk bundle [--plan <key>] [--dry-run]` | See 7.3 |
+| `lk migrations list [--all]` | See 7.4 |
 | `lk run`, `lk pause`, `lk resume`, `lk accept <id> [--force]`, `lk reject` | See 8 |
 | `lk agent-guide`, `lk brief`, `lk results`, `lk exclusive`, `lk precheck` | See 13 |
 | `lk help`, `lk <command> --help` | Print usage |
@@ -905,6 +908,83 @@ own, when `bundle.min` tasks are ready (default 3), or when at least one is and 
 the project is working or can start a task. A run narrowed with `--plan` does not
 bundle. It does not bundle again until the work
 branch, the base branch or the ready tasks have changed.
+
+### 7.4 Migration chains
+
+A project whose branches add database migrations in parallel describes them in the
+`migrations` block of its settings (1.3). Without the block lanekit treats migration files as
+any other file.
+
+**Terms.**
+
+- A **chain** is a directory of migrations that apply in order (`dir`), with a name. One
+  chain per directory. A `group` names chains that the migration tool handles together.
+- A **unit** is one migration: the files of a chain whose path relative to `dir` matches the
+  units regex, whose one capture group is the unit's **key**. The files of one unit share
+  the key: `0028_x.sql` and `meta/0028_snapshot.json`, or every file of a folder
+  `20260101120000_x/`. Units are ordered by key: keys of digits as numbers, keys of digits
+  and dots (`1.10`) segment by segment, anything else as strings; keys that order the same
+  (`028` and `28`) by their text.
+- A **ledger** is a file the migration tool keeps about the chain as a whole
+  (`meta/_journal.json`, `../schema.rb`, a lock file), named in the chain's `ledgers`. A
+  ledger is never a unit. A file in the chain directory that is neither a unit nor a ledger
+  (a repeatable migration, a README) is an ordinary file.
+- A **kept unit** is one that a squash never merges with others: one of its files has the
+  `keep.marker` in its first 20 lines, or the path of one of its files from the project root
+  matches `keep.paths`.
+- A **protected unit** is one with a file on a protected ref: `origin/<integrationBranch>`
+  always, and each ref that an entry of `protect` matches, as last fetched. A unit on no
+  protected ref is **new**.
+
+**Settings.** Every key is optional unless the rule says otherwise; `null` is the same as
+absent.
+
+| Key | Default | Rule |
+| --- | --- | --- |
+| `chains` | required unless `chainsCommand` | a non-empty list of `{ name, dir, group?, units?, ledgers? }`, in apply order. A `*` in `dir` matches one path segment and gives one chain per matching folder (in path order), and `{1}` in `name` is the segment the first `*` matched (`{2}` the second); a `dir` with a `*` needs a `{n}` in its name. `units` replaces the units regex for the chain. `ledgers` are paths or globs (`*`, `?`) relative to `dir`; `..` is allowed while the path stays inside the project |
+| `chainsCommand` | none | a command, run with `sh -c` in the checkout (`{lane}` and `{base}` expanded as in 1.3), that prints the chains as a JSON list of `{ name, dir, group?, ledgers? }` in apply order, validated like `chains`. Used instead of `chains`; the two exclude each other |
+| `units` | `^(\d+)_` | the units regex, on the path relative to `dir`, with exactly one capture group, the key |
+| `keyFormat` | `%0Nd`, N the width of the widest key | the format of a new key: `%d` or `%0<N>d`, or `utc:<strftime>` with `%Y %m %d %H %M %S` for timestamp keys |
+| `keep` | `{ "marker": "lanekit:keep", "paths": null }` | `marker` a non-empty string, `paths` a regex |
+| `adapter` | `command` | `command` (runs `commands.*`) or `numbered` (built in: plain files, no ledger) |
+| `fold` | `off` | `off`, `bundle` or `always` |
+| `squash` | `off` | `off`, `bundle`, `pack` or `manual` |
+| `workDatabases` | none | `lanes` or `shared`: who applies the units of the work branch |
+| `commands.fold`, `commands.squash`, `commands.verify` | none | commands |
+| `commands.rebaseline`, `commands.rebaselineShared` | `[]` | lists of commands |
+| `protect` | `[]` | further protected refs: branch names or globs of `origin` (`release/*`), or `tag:<glob>` |
+| `archiveTags` | `true` | boolean |
+| `squashName` | `bundle_{short}` with `squash: bundle`, else `pack_{date}` | the name part of a squashed unit; placeholders `{date}`, `{short}`, `{n}`; no `/` |
+
+Errors, each naming the key: an unknown key (of the block, a chain, `keep` or `commands`);
+neither or both of `chains` and `chainsCommand`; a regex that does not compile, and a units
+regex without exactly one capture group; a `dir` that is not a folder inside the project
+(absolute, `.`, or leaving it through `..`); a ledger outside the project; two chains with
+one `dir`; a `name` with a `{n}` that `dir` has no `*` for, or a `dir` with a `*` and a name
+without one; a bad `keyFormat` or `squashName`. And what a mode needs:
+
+- `fold` other than `off` with the `command` adapter needs `commands.fold`; `squash` other
+  than `off` with it needs `commands.squash`;
+- `squash` other than `off` needs `commands.verify`;
+- `squash: bundle` needs `fold` other than `off`;
+- `squash: pack` or `manual` needs `fold: always`, `workDatabases`, and a work branch other
+  than the base branch (the base branch is always protected), and none of the branch
+  entries of `protect` may match the work branch;
+- `workDatabases: shared` needs `commands.rebaselineShared`.
+
+Where the chains are resolved (a glob or `chainsCommand`), two chains on one folder, a chain
+inside another and two chains of one name are errors too; a glob that matches no folder is a
+warning.
+
+`lk migrations list [--all]` resolves the chains in the working tree of the checkout (1.3;
+tracked files and files not ignored) and prints the protected refs, then per chain its name,
+`dir` and group, the count of units, protected, kept and new units with the key of the last
+protected one, its ledgers, and one line per unit that is new or kept (`--all`: every unit):
+`<key>  <new|protected> [kept]  <files relative to dir>`. It does not fetch: protected means
+on the refs as last fetched, and a base branch that is not fetched is a warning. Without a
+`migrations` block it is a usage error. `--json`: `{ refs, warnings, chains: [{ name, dir,
+group, pattern, ledgers, units: [{ key, files, kept, on, protected, new }], other }] }`, with
+paths from the project root and `on` the protected refs that hold a file of the unit.
 
 ## 8. Runner and recovery
 

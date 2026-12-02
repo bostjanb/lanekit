@@ -8,7 +8,7 @@ import { readWorkspaces, stateFile, writeWorkspaces } from "./machine-state.mjs"
 import { DEFAULT_EFFORTS, DEFAULT_TIERS } from "./tiers.mjs";
 import { MIN_VERSION_FORMAT } from "./version.mjs";
 
-const KNOWN = ["project", "idPrefix", "store", "gaps", "branches", "integrationBranch", "landBranch", "lane", "gate", "services", "stamps", "run", "agent", "precheck", "minVersion", "sets", "serialPaths", "bundle"];
+const KNOWN = ["project", "idPrefix", "store", "gaps", "branches", "integrationBranch", "landBranch", "lane", "gate", "services", "stamps", "run", "agent", "precheck", "minVersion", "sets", "serialPaths", "bundle", "migrations"];
 
 function findUp(start, name) {
   for (let dir = start; ; dir = path.dirname(dir)) {
@@ -353,6 +353,130 @@ function parseBundle(file, v) {
   return { min: int(file, "bundle.min", b.min, 3, 1), maxGates: int(file, "bundle.maxGates", b.maxGates, 4, 1) };
 }
 
+function nullable(v) {
+  return v === null ? undefined : v;
+}
+
+// A glob of one path or ref: `*` and `?` stay inside one segment.
+export function globRegex(glob) {
+  const body = glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replaceAll("*", "[^/]*").replaceAll("?", "[^/]");
+  return new RegExp(`^${body}$`);
+}
+
+function regexSource(file, name, v, fallback, groups) {
+  const src = optionalString(file, name, nullable(v), fallback);
+  if (src === null) return null;
+  try {
+    new RegExp(src);
+  } catch (e) {
+    throw new UsageError(`${file}: "${name}" is not a valid regular expression: ${e.message}`);
+  }
+  if (groups !== undefined && new RegExp(`${src}|`).exec("").length - 1 !== groups) {
+    throw new UsageError(`${file}: "${name}" must have exactly one capture group, the order key`);
+  }
+  return src;
+}
+
+const outsideProject = (p) => path.posix.isAbsolute(p) || p === ".." || p.startsWith("../");
+
+export const MIGRATIONS_UNITS = "^(\\d+)_";
+const CHAIN_KEYS = ["name", "dir", "group", "units", "ledgers"];
+
+// The chains of the migrations settings, or of the output of chainsCommand (`keys` then
+// leaves out units). A `*` in dir is one segment; `{n}` in name is the segment of the n-th `*`.
+export function parseChains(file, name, v, keys = CHAIN_KEYS) {
+  if (!Array.isArray(v) || v.length === 0) throw new UsageError(`${file}: "${name}" must be a non-empty list`);
+  const dirs = new Map();
+  return v.map((entry, i) => {
+    const at = `${name}[${i}]`;
+    const c = plainObject(file, at, entry);
+    onlyKeys(file, at, c, keys);
+    if (!nonEmptyString(c.name)) throw new UsageError(`${file}: "${at}.name" must be a non-empty string`);
+    if (!nonEmptyString(c.dir)) throw new UsageError(`${file}: "${at}.dir" must be a non-empty string`);
+    const dir = path.posix.normalize(c.dir).replace(/\/$/, "");
+    if (dir === "." || outsideProject(dir)) throw new UsageError(`${file}: "${at}.dir" must be a folder inside the project`);
+    const stars = dir.split("*").length - 1;
+    for (const [, n] of c.name.matchAll(/\{(\d+)\}/g)) {
+      if (Number(n) < 1 || Number(n) > stars) throw new UsageError(`${file}: "${at}.name" uses {${n}}, but "${at}.dir" has ${stars} *`);
+    }
+    if (stars > 0 && !/\{\d+\}/.test(c.name)) throw new UsageError(`${file}: "${at}.name" must use {1}, the segment * matched, or every match gets the same name`);
+    if (dirs.has(dir)) throw new UsageError(`${file}: "${at}.dir" is the dir of ${dirs.get(dir)} too: one chain per directory`);
+    dirs.set(dir, at);
+    const ledgers = stringList(file, `${at}.ledgers`, c.ledgers);
+    for (const l of ledgers) {
+      if (path.posix.isAbsolute(l) || outsideProject(path.posix.normalize(path.posix.join(dir, l)))) throw new UsageError(`${file}: "${at}.ledgers" names ${l}, which is outside the project`);
+    }
+    return { name: c.name, dir, group: optionalString(file, `${at}.group`, nullable(c.group), null), units: regexSource(file, `${at}.units`, c.units, null, 1), ledgers };
+  });
+}
+
+const KEY_FORMAT = /^%(0[1-9]\d*)?d$/;
+const UTC_FORMAT = /^utc:(?:[^%]|%[YmdHMS%])*%[YmdHMS](?:[^%]|%[YmdHMS%])*$/;
+
+// The `migrations` block (SPEC 7.4), null when absent. `branches` is what parseBranches read:
+// the work branch may be neither the base branch nor protected when the work branch is squashed.
+function parseMigrations(file, v, branches) {
+  if (v === undefined) return null;
+  const m = plainObject(file, "migrations", v);
+  onlyKeys(file, "migrations", m, ["chains", "chainsCommand", "units", "keyFormat", "keep", "adapter", "fold", "squash", "workDatabases", "commands", "protect", "archiveTags", "squashName"]);
+  const chainsCommand = optionalString(file, "migrations.chainsCommand", nullable(m.chainsCommand), null);
+  if (nullable(m.chains) === undefined && chainsCommand === null) throw new UsageError(`${file}: "migrations" needs "chains" or "chainsCommand"`);
+  if (nullable(m.chains) !== undefined && chainsCommand !== null) throw new UsageError(`${file}: "migrations.chains" and "migrations.chainsCommand" exclude each other`);
+  const chains = chainsCommand === null ? parseChains(file, "migrations.chains", m.chains) : null;
+  const keyFormat = optionalString(file, "migrations.keyFormat", nullable(m.keyFormat), null);
+  if (keyFormat !== null && !KEY_FORMAT.test(keyFormat) && !UTC_FORMAT.test(keyFormat)) {
+    throw new UsageError(`${file}: "migrations.keyFormat" must be %d, %0<N>d or utc:<strftime> with %Y %m %d %H %M %S`);
+  }
+  const keep = plainObject(file, "migrations.keep", nullable(m.keep));
+  onlyKeys(file, "migrations.keep", keep, ["marker", "paths"]);
+  const commands = plainObject(file, "migrations.commands", nullable(m.commands));
+  onlyKeys(file, "migrations.commands", commands, ["fold", "squash", "verify", "rebaseline", "rebaselineShared"]);
+  const command = (name) => optionalString(file, `migrations.commands.${name}`, nullable(commands[name]), null);
+  const out = {
+    chains,
+    chainsCommand,
+    units: regexSource(file, "migrations.units", m.units, MIGRATIONS_UNITS, 1),
+    keyFormat,
+    keep: { marker: optionalString(file, "migrations.keep.marker", nullable(keep.marker), "lanekit:keep"), paths: regexSource(file, "migrations.keep.paths", keep.paths, null) },
+    adapter: oneOf(file, "migrations.adapter", m.adapter, ["command", "numbered"], "command"),
+    fold: oneOf(file, "migrations.fold", m.fold, ["off", "bundle", "always"], "off"),
+    squash: oneOf(file, "migrations.squash", m.squash, ["off", "bundle", "pack", "manual"], "off"),
+    workDatabases: oneOf(file, "migrations.workDatabases", nullable(m.workDatabases), ["lanes", "shared"], null),
+    commands: {
+      fold: command("fold"),
+      squash: command("squash"),
+      verify: command("verify"),
+      rebaseline: stringList(file, "migrations.commands.rebaseline", commands.rebaseline),
+      rebaselineShared: stringList(file, "migrations.commands.rebaselineShared", commands.rebaselineShared),
+    },
+    protect: stringList(file, "migrations.protect", m.protect),
+    archiveTags: bool(file, "migrations.archiveTags", m.archiveTags, true),
+    squashName: null,
+  };
+  out.squashName = optionalString(file, "migrations.squashName", nullable(m.squashName), out.squash === "bundle" ? "bundle_{short}" : "pack_{date}");
+  for (const [, name] of out.squashName.matchAll(/\{([^}]*)\}/g)) {
+    if (!["date", "short", "n"].includes(name)) throw new UsageError(`${file}: "migrations.squashName" has an unknown placeholder {${name}}; known: {date}, {short}, {n}`);
+  }
+  if (out.squashName.includes("/")) throw new UsageError(`${file}: "migrations.squashName" is a name, not a path`);
+  for (const p of out.protect) if (p === "tag:") throw new UsageError(`${file}: "migrations.protect" has "tag:" without a glob`);
+  const { fold, squash } = out;
+  const needs = (key, what) => new UsageError(`${file}: "migrations.${key}": ${out[key]} needs ${what}`);
+  if (out.adapter === "command" && fold !== "off" && out.commands.fold === null) throw needs("fold", `"migrations.commands.fold" (the command adapter)`);
+  if (out.adapter === "command" && squash !== "off" && out.commands.squash === null) throw needs("squash", `"migrations.commands.squash" (the command adapter)`);
+  if (squash !== "off" && out.commands.verify === null) throw needs("squash", `"migrations.commands.verify"`);
+  if (squash === "bundle" && fold === "off") throw needs("squash", `"migrations.fold": bundle or always`);
+  if (squash === "pack" || squash === "manual") {
+    if (fold !== "always") throw needs("squash", `"migrations.fold": always`);
+    if (out.workDatabases === null) throw needs("squash", `"migrations.workDatabases": lanes or shared`);
+    const work = branches.work;
+    if (work === null || work === branches.base) throw needs("squash", `a work branch other than the base branch, which is always protected`);
+    const held = out.protect.find((p) => !p.startsWith("tag:") && globRegex(p).test(work));
+    if (held) throw new UsageError(`${file}: "migrations.protect" holds the work branch ${work} (${held}), which "migrations.squash": ${squash} rewrites`);
+  }
+  if (out.workDatabases === "shared" && out.commands.rebaselineShared.length === 0) throw needs("workDatabases", `"migrations.commands.rebaselineShared"`);
+  return out;
+}
+
 // The settings of a project, from the JSON of a lanekit.json or of the store's
 // config/project.json. `agentsBase` is where agent.rules and the prompts are resolved.
 function parseSettings(file, json, agentsBase, where) {
@@ -386,6 +510,7 @@ function parseSettings(file, json, agentsBase, where) {
     sets: parseSets(file, json.sets),
     serialPaths: parseSerialPaths(file, json.serialPaths),
     bundle: parseBundle(file, json.bundle),
+    migrations: parseMigrations(file, json.migrations, branches),
     run,
     agent,
     services: { up: stringList(file, "services.up", services.up), down: stringList(file, "services.down", services.down) },

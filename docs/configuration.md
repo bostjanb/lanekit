@@ -44,6 +44,7 @@ Keep the gate itself in a script of the repository (`"gate": ["scripts/gate.sh"]
 | `sets` | none | named lighter check sets, `{ "<name>": { "gate": [...], "precheck": [...] } }`; a machine profile picks one with `set` |
 | `serialPaths` | none | paths where two branches cannot both add a file; see [The daily loop](daily-loop.md#serial-paths) |
 | `bundle` | none | `{ "min": 3, "maxGates": 4 }`. With this block the worker bundles review work by itself. `maxGates` is the most gate runs one bundle spends on finding a red task |
+| `migrations` | none | the migration chains; see [The migrations block](#the-migrations-block) |
 | `lane.setup` | none | commands that `lk lane create` runs in the new clone |
 | `lane.copy` | none | files that `lk lane create` copies from the main checkout (from a lane when there is none), if they exist |
 | `lane.pathTemplate` | `<workspace>/lanes/<name>` in a workspace | where `lk lane create` puts the clone, with `{parent}`, `{dir}`, `{project}` and `{lane}`. Without a workspace the default is `{parent}/{dir}-lane-{lane}` |
@@ -87,6 +88,52 @@ The worker serves a project only when it has a `run` block; `lk config set run '
 | `models` | `{}` | older form, for tasks without a tier. Prefer `agent.models` |
 
 In prompt files `{id}`, `{item}`, `{lane}`, `{target}`, `{outcome}`, `{result}` and `{findings}` are replaced.
+
+### The migrations block
+
+Tell lanekit where the migrations are, so that parallel lanes can add them without fighting
+over numbers. Without this block lanekit treats migration files as any other file.
+
+```json
+"migrations": {
+  "chains": [
+    { "name": "core", "dir": "db/core/migrations", "ledgers": ["meta/_journal.json"] },
+    { "name": "{1}", "dir": "modules/*/migrations", "ledgers": ["meta/_journal.json"] }
+  ],
+  "units": "(?:^|/)(\\d{4})_[^/]*$"
+}
+```
+
+A **chain** is a folder of migrations that apply in order; a `*` in `dir` gives one chain per
+matching folder, named by `{1}`. A **unit** is one migration: the files whose path from `dir`
+matches `units`, whose capture group is the key (`0028_x.sql` and `meta/0028_snapshot.json`
+are one unit). A **ledger** is a file the tool keeps about the whole chain, such as a journal,
+a lock file or `../schema.rb`. Units order by key: numbers, dotted versions (`1.10` after
+`1.9`) and timestamps all sort the way the tool applies them.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `chains` | required, or `chainsCommand` | `{ name, dir, group?, units?, ledgers? }` in apply order |
+| `chainsCommand` | none | a command that prints the chains as JSON, for chains found at run time |
+| `units` | `^(\d+)_` | the regex of a unit's path from `dir`; its one capture group is the key |
+| `keyFormat` | `%0Nd` | how a new key looks: `%04d`, or `utc:%Y%m%d%H%M%S` for timestamps |
+| `keep` | marker `lanekit:keep` | a unit with the marker in its first 20 lines, or whose path matches `keep.paths`, is never squashed with others |
+| `adapter` | `command` | `command` runs `commands.*`; `numbered` is built in for plain SQL files |
+| `fold`, `squash` | `off` | when units are renumbered onto the tip of another branch, and when they are squashed |
+| `workDatabases` | none | `lanes` or `shared`: which databases apply the units of the work branch |
+| `commands` | none | `fold`, `squash`, `verify`, and the lists `rebaseline`, `rebaselineShared` |
+| `protect` | `[]` | refs whose units are never touched besides the base branch: `release/*`, `tag:v*` |
+| `archiveTags` | `true` | tag a branch before its units are rewritten |
+| `squashName` | `pack_{date}` | the name of a squashed unit, with `{date}`, `{short}`, `{n}` |
+
+lk checks the block whenever it reads the settings: a squash mode needs a `verify` command,
+`squash: bundle` needs a `fold`, `squash: pack` and `manual` need `fold: always`,
+`workDatabases` and a work branch of their own that `protect` does not hold, and
+`workDatabases: shared` needs `commands.rebaselineShared`. SPEC.md section 7.4 lists every rule.
+
+`lk migrations list` shows what lanekit sees in the checkout: each chain, its ledgers, and the
+units that are new or kept; `--all` shows every unit. A unit on the base branch (or a ref of
+`protect`), as last fetched, is protected; the others are new.
 
 ## Machine profiles
 

@@ -13,7 +13,7 @@ function resolveCommand(argv) {
   const [first, second] = argv;
   if (first === undefined || first.startsWith("-")) return ["overview", argv];
   if (first === "plan" && PLAN_STATE_VERBS.includes(second)) return ["plan-state", argv.slice(1)];
-  if (["store", "lane", "plan", "gap", "config", "workspace", "machine", "project"].includes(first)) return [`${first}-${second}`, argv.slice(2)];
+  if (["store", "lane", "plan", "gap", "config", "workspace", "machine", "project", "migrations"].includes(first)) return [`${first}-${second}`, argv.slice(2)];
   return [first, argv.slice(1)];
 }
 

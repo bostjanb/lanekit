@@ -178,3 +178,114 @@ test("the settings of the store replace those of the file, and must name the sam
   write({ project: "demo", idPrefix: "DEMO", agent: { rules: "../rules.md" } });
   assert.throws(() => useStoreConfig(loadProject(dir, "/"), store), (e) => e instanceof UsageError && /"agent.rules" must be a path inside/.test(e.message));
 });
+
+test("the migrations block takes its defaults and is off without it", () => {
+  assert.equal(loadProject(projectDir(valid), "/").migrations, null);
+  const m = loadProject(projectDir({ ...valid, migrations: { chains: [{ name: "core", dir: "db/migrations/", ledgers: ["meta/_journal.json", "../schema.rb"] }], chainsCommand: null, workDatabases: null, keep: { paths: null }, commands: { fold: null } } }), "/").migrations;
+  assert.deepEqual(m, {
+    chains: [{ name: "core", dir: "db/migrations", group: null, units: null, ledgers: ["meta/_journal.json", "../schema.rb"] }],
+    chainsCommand: null,
+    units: "^(\\d+)_",
+    keyFormat: null,
+    keep: { marker: "lanekit:keep", paths: null },
+    adapter: "command",
+    fold: "off",
+    squash: "off",
+    workDatabases: null,
+    commands: { fold: null, squash: null, verify: null, rebaseline: [], rebaselineShared: [] },
+    protect: [],
+    archiveTags: true,
+    squashName: "pack_{date}",
+  });
+  const full = {
+    chains: [{ name: "{1}", dir: "modules/*/migrations", group: "app", units: "(?:^|/)(\\d{4})_[^/]*$" }],
+    keyFormat: "utc:%Y%m%d%H%M%S",
+    adapter: "numbered",
+    fold: "always",
+    squash: "pack",
+    workDatabases: "shared",
+    commands: { verify: "scripts/verify.sh", rebaseline: ["scripts/reset.sh"], rebaselineShared: ["scripts/shared.sh"] },
+    protect: ["release/*", "tag:v*"],
+    archiveTags: false,
+    squashName: "pack_{n}_{date}",
+  };
+  const parsed = loadProject(projectDir({ ...valid, branches: { base: "main", work: "next" }, migrations: full }), "/").migrations;
+  assert.deepEqual([parsed.keyFormat, parsed.squash, parsed.protect, parsed.archiveTags], ["utc:%Y%m%d%H%M%S", "pack", ["release/*", "tag:v*"], false]);
+  const bundle = loadProject(projectDir({ ...valid, migrations: { chainsCommand: "scripts/chains.sh", keyFormat: "%04d", fold: "bundle", squash: "bundle", commands: { fold: "f", squash: "s", verify: "v" } } }), "/").migrations;
+  assert.deepEqual([bundle.chains, bundle.chainsCommand, bundle.squashName], [null, "scripts/chains.sh", "bundle_{short}"]);
+});
+
+test("every error of the migrations block is named", () => {
+  const chains = [{ name: "core", dir: "db/migrations" }];
+  const work = { branches: { base: "main", work: "next" } };
+  const pack = { chains, fold: "always", squash: "pack", workDatabases: "lanes", commands: { fold: "f", squash: "s", verify: "v" } };
+  const cases = [
+    [{ colour: 1 }, /unknown key "migrations.colour"/],
+    [[], /"migrations" must be an object/],
+    [{}, /"migrations" needs "chains" or "chainsCommand"/],
+    [{ chains, chainsCommand: "x" }, /"migrations.chains" and "migrations.chainsCommand" exclude each other/],
+    [{ chains: [] }, /"migrations.chains" must be a non-empty list/],
+    [{ chains: [{ name: "a", dir: "db", colour: 1 }] }, /unknown key "migrations.chains\[0\].colour"/],
+    [{ chains: [{ dir: "db" }] }, /"migrations.chains\[0\].name" must be a non-empty string/],
+    [{ chains: [{ name: "a" }] }, /"migrations.chains\[0\].dir" must be a non-empty string/],
+    [{ chains: [{ name: "a", dir: "../db" }] }, /"migrations.chains\[0\].dir" must be a folder inside the project/],
+    [{ chains: [{ name: "a", dir: "/db" }] }, /"migrations.chains\[0\].dir" must be a folder inside the project/],
+    [{ chains: [{ name: "a", dir: "db/../.." }] }, /"migrations.chains\[0\].dir" must be a folder inside the project/],
+    [{ chains: [{ name: "a", dir: "." }] }, /"migrations.chains\[0\].dir" must be a folder inside the project/],
+    [{ chains: [{ name: "a", dir: "db" }, { name: "b", dir: "db/" }] }, /"migrations.chains\[1\].dir" is the dir of migrations.chains\[0\] too/],
+    [{ chains: [{ name: "a", dir: "db", ledgers: ["../../x"] }] }, /"migrations.chains\[0\].ledgers" names \.\.\/\.\.\/x, which is outside the project/],
+    [{ chains: [{ name: "a", dir: "db", ledgers: ["/x"] }] }, /"migrations.chains\[0\].ledgers" names \/x, which is outside the project/],
+    [{ chains: [{ name: "a", dir: "db", ledgers: "x" }] }, /"migrations.chains\[0\].ledgers" must be a list of non-empty strings/],
+    [{ chains: [{ name: "a", dir: "m/*/db" }] }, /"migrations.chains\[0\].name" must use \{1\}/],
+    [{ chains: [{ name: "{2}", dir: "m/*/db" }] }, /"migrations.chains\[0\].name" uses \{2\}, but "migrations.chains\[0\].dir" has 1 \*/],
+    [{ chains: [{ name: "a", dir: "db", group: 1 }] }, /"migrations.chains\[0\].group" must be a non-empty string/],
+    [{ chains: [{ name: "a", dir: "db", units: "(\\d+" }] }, /"migrations.chains\[0\].units" is not a valid regular expression/],
+    [{ chains: [{ name: "a", dir: "db", units: "(\\d+)_(\\w+)" }] }, /"migrations.chains\[0\].units" must have exactly one capture group/],
+    [{ chains, units: "[" }, /"migrations.units" is not a valid regular expression/],
+    [{ chains, units: "^\\d+_" }, /"migrations.units" must have exactly one capture group/],
+    [{ chains, chainsCommand: "" }, /"migrations.chainsCommand" must be a non-empty string/],
+    [{ chains, keyFormat: "%x" }, /"migrations.keyFormat" must be %d, %0<N>d or utc:<strftime>/],
+    [{ chains, keyFormat: "utc:%Q" }, /"migrations.keyFormat" must be/],
+    [{ chains, keyFormat: "utc:" }, /"migrations.keyFormat" must be/],
+    [{ chains, keep: [] }, /"migrations.keep" must be an object/],
+    [{ chains, keep: { colour: 1 } }, /unknown key "migrations.keep.colour"/],
+    [{ chains, keep: { marker: "" } }, /"migrations.keep.marker" must be a non-empty string/],
+    [{ chains, keep: { paths: "(" } }, /"migrations.keep.paths" is not a valid regular expression/],
+    [{ chains, adapter: "drizzle" }, /"migrations.adapter" must be one of command, numbered/],
+    [{ chains, fold: "sometimes" }, /"migrations.fold" must be one of off, bundle, always/],
+    [{ chains, squash: "daily" }, /"migrations.squash" must be one of off, bundle, pack, manual/],
+    [{ chains, workDatabases: "all" }, /"migrations.workDatabases" must be one of lanes, shared/],
+    [{ chains, commands: { colour: 1 } }, /unknown key "migrations.commands.colour"/],
+    [{ chains, commands: { verify: "" } }, /"migrations.commands.verify" must be a non-empty string/],
+    [{ chains, commands: { rebaseline: "x" } }, /"migrations.commands.rebaseline" must be a list of non-empty strings/],
+    [{ chains, commands: { rebaselineShared: [1] } }, /"migrations.commands.rebaselineShared" must be a list of non-empty strings/],
+    [{ chains, protect: "main" }, /"migrations.protect" must be a list of non-empty strings/],
+    [{ chains, protect: ["tag:"] }, /"migrations.protect" has "tag:" without a glob/],
+    [{ chains, archiveTags: "yes" }, /"migrations.archiveTags" must be true or false/],
+    [{ chains, squashName: "pack_{when}" }, /"migrations.squashName" has an unknown placeholder \{when\}/],
+    [{ chains, squashName: "a/b" }, /"migrations.squashName" is a name, not a path/],
+    [{ chains, fold: "bundle" }, /"migrations.fold": bundle needs "migrations.commands.fold" \(the command adapter\)/],
+    [{ chains, adapter: "numbered", squash: "bundle", fold: "bundle", commands: { verify: "v" } }, null],
+    [{ chains, fold: "bundle", squash: "bundle", commands: { fold: "f", verify: "v" } }, /"migrations.squash": bundle needs "migrations.commands.squash" \(the command adapter\)/],
+    [{ chains, adapter: "numbered", fold: "bundle", squash: "bundle" }, /"migrations.squash": bundle needs "migrations.commands.verify"/],
+    [{ chains, adapter: "numbered", squash: "bundle", commands: { verify: "v" } }, /"migrations.squash": bundle needs "migrations.fold": bundle or always/],
+    [{ ...pack, fold: "bundle" }, /"migrations.squash": pack needs "migrations.fold": always/],
+    [{ ...pack, squash: "manual", workDatabases: null }, /"migrations.squash": manual needs "migrations.workDatabases": lanes or shared/],
+    [{ ...pack, workDatabases: "shared" }, /"migrations.workDatabases": shared needs "migrations.commands.rebaselineShared"/],
+    [{ chains, workDatabases: "shared" }, /"migrations.workDatabases": shared needs "migrations.commands.rebaselineShared"/],
+    [{ ...pack, protect: ["ne*"] }, /"migrations.protect" holds the work branch next \(ne\*\), which "migrations.squash": pack rewrites/],
+    [{ ...pack, protect: ["tag:next", "release/*"] }, null],
+  ];
+  for (const [migrations, why] of cases) {
+    const load = () => loadProject(projectDir({ ...valid, ...work, migrations }), "/");
+    if (why === null) load();
+    else assert.throws(load, (e) => e instanceof UsageError && why.test(e.message), JSON.stringify(migrations));
+  }
+  for (const branches of [{}, { base: "main" }, { base: "main", work: "main" }]) {
+    assert.throws(
+      () => loadProject(projectDir({ ...valid, branches, migrations: pack }), "/"),
+      (e) => e instanceof UsageError && /"migrations.squash": pack needs a work branch other than the base branch, which is always protected/.test(e.message),
+      JSON.stringify(branches),
+    );
+  }
+});

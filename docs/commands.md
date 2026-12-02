@@ -132,3 +132,9 @@ ok, 1 usage or validation error, 2 operation refused, for example a lost claim r
 | `lk gap close <id> [--note <text>]` | Move an open gap to closed/, stamp closed, record what proved it |
 | `lk gap verify <id>` | Set verified to today: you confirmed the gap against the code |
 | `lk gap check` | Validate every gap file of the project register |
+
+## More commands
+
+| Command | What it does |
+| --- | --- |
+| `lk migrations list [--all]` | The migration chains of this checkout: per chain its ledgers and the units that are kept or new (on no protected ref); --all every unit |
