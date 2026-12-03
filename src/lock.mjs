@@ -30,7 +30,7 @@ let boot;
 export function bootId() {
   if (boot === undefined) {
     if (process.platform === "linux") boot = quiet(() => readProc("/proc/sys/kernel/random/boot_id"));
-    else if (process.platform === "darwin") boot = quiet(() => run("sysctl", ["-n", "kern.bootsessionuuid"]));
+    else if (process.platform === "darwin") boot = quiet(() => run("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"]));
     else boot = null;
   }
   return boot;
@@ -44,7 +44,7 @@ export function startOf(pid) {
       return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
     });
   }
-  if (process.platform === "darwin") return quiet(() => run("ps", ["-o", "lstart=", "-p", String(pid)]));
+  if (process.platform === "darwin") return quiet(() => run("/bin/ps", ["-o", "lstart=", "-p", String(pid)]));
   return null;
 }
 
