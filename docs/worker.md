@@ -116,7 +116,7 @@ The service runs the node and the lk that installed it, with the `PATH` of the i
 | `lk worker start` | start it again |
 | `lk worker uninstall` | stop it and remove the unit or the agent |
 
-A plain `systemctl stop` or a reboot ends the agent at once and keeps the journal: the worker resumes the same session when it starts again. A lane's lock from before the reboot is taken over even when its pid now belongs to another process: a lock records the boot and the start time of its holder, and the log gets one line, `lk: took over the stale lock ... of pid <pid>, ...: <reason>`. Always run the worker under a supervisor; a worker killed outside one can leave its agent running.
+A plain `systemctl stop` or a reboot ends the agent at once and keeps the journal: the worker resumes the same session when it starts again. A lane's lock from before the reboot is taken over even when its pid now belongs to another process: a lock records the start time of its holder, and on Linux the boot id, and the log gets one line, `lk: took over the stale lock ... of pid <pid>, ...: <reason>`. Always run the worker under a supervisor; a worker killed outside one can leave its agent running.
 
 ## Pause from anywhere
 
