@@ -109,12 +109,31 @@ test("a lock whose start is earlier than the pid's by more than the slack is sta
   assert.deepEqual(r.lines, [`took over the stale lock demo.lock of pid ${process.pid}, server:a: that pid is now another process`]);
 });
 
-test("on macOS a lock whose boot and start are within the 2 s slack is held", { skip: !darwin && "times are exact on this platform" }, () => {
+test("on macOS a lock whose start is within the 2 s slack is held", { skip: !darwin && "times are exact on this platform" }, () => {
   const dir = home();
-  plant(dir, process.pid, { actor: "server:a", boot: bootId() - 2, start: startOf(process.pid) + 1 });
+  plant(dir, process.pid, { actor: "server:a", start: startOf(process.pid) + 2 });
   const r = attempt(dir);
   assert.equal(r.release, undefined);
   assert.deepEqual(r.lines, []);
+});
+
+test("on macOS a lock whose boot time moved with a clock step is held while its start matches", { skip: !darwin && "the boot id is exact on this platform" }, () => {
+  const dir = home();
+  // The boot time from the wall clock and the uptime, as an older lk recorded it, 30 s before a clock step.
+  const bootBeforeStep = Math.round(Date.now() / 1000 - os.uptime()) - 30;
+  plant(dir, process.pid, { actor: "server:a", boot: bootBeforeStep, start: startOf(process.pid) });
+  const r = attempt(dir);
+  assert.equal(r.release, undefined);
+  assert.deepEqual(r.lines, []);
+});
+
+test("on macOS a lock records no boot time, only the start", { skip: !darwin && "not macOS" }, () => {
+  const dir = home();
+  const r = tryLock(dir, "demo.lock", { actor: "laptop:a" });
+  const info = JSON.parse(fs.readFileSync(lockPath(dir), "utf8").split("\n")[1]);
+  r.release();
+  assert.equal(info.boot, undefined);
+  assert.equal(info.start, startOf(process.pid));
 });
 
 test("a holder that takes its first lock long after it started records the start other processes see", async () => {
