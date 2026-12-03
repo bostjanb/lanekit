@@ -23,6 +23,8 @@ function median(xs) {
   return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
 }
 
+const latest = (isos) => isos.filter(Boolean).sort().at(-1) ?? null;
+
 // Who landed a task: the actor of the last `landed` line of its run log (SPEC 2.4). A lane
 // that gates and lands another lane's review does work that `claimed_by` never shows.
 const LANDED_RUN = /^- (\S+) (\S+) landed(?= |$)/gm;
@@ -82,9 +84,9 @@ function activityRow(a, now) {
   return { text: a.activity, since: a.since, heartbeat: a.heartbeat, heartbeatSec: a.heartbeatSec, ageMs: age(a.since), heartbeatAgeMs: age(a.heartbeat), stale: heartbeatStale(a, now) };
 }
 
-// A lane's row comes from its claims in the store. `activities` are the workers' heartbeat
-// records (SPEC 8.10): they add the worker's phase and heartbeat to a row, and a worker with
-// a record and no task yet still gets a row.
+// An actor is a row only while it is a lane: registered on this machine (`checkouts`), with a
+// heartbeat record in `activities` (SPEC 8.10) or holding a claim. The claims history alone
+// names retired lanes too; their work stays in the figures of their machine.
 export function lanesAndHosts(state, now = new Date(), activities = [], checkouts = []) {
   const tasks = state.records.filter((r) => r.fm.kind === "task" && r.fm.claimed_by);
   const t = now.getTime();
@@ -123,17 +125,18 @@ export function lanesAndHosts(state, now = new Date(), activities = [], checkout
       ...stats(state, mine, now, totalWeight),
       landedForOthers14: others.filter((x) => x >= t - 14 * DAY).length,
     };
-    const m = machines.get(machine) ?? { machine, tasks: [], actors: [] };
+    const m = machines.get(machine) ?? { machine, tasks: [], rows: [] };
     m.tasks.push(...mine);
-    m.actors.push(row);
+    m.rows.push(row);
     machines.set(machine, m);
   }
   return {
-    machines: [...machines.values()].map(({ tasks: all, ...m }) => ({
-      machine: m.machine,
+    machines: [...machines.values()].map(({ machine, tasks: all, rows }) => ({
+      machine,
       ...stats(state, all, now, totalWeight),
-      landedForOthers14: m.actors.reduce((n, a) => n + a.landedForOthers14, 0),
-      actors: m.actors,
+      idleSince: rows.some((a) => a.current) ? null : latest(rows.map((a) => a.idleSince)),
+      landedForOthers14: rows.reduce((n, a) => n + a.landedForOthers14, 0),
+      actors: rows.filter((a) => a.current || disk.has(a.actor) || doing.has(a.actor)),
     })),
   };
 }
@@ -180,9 +183,9 @@ export function profileHosts(storeDir) {
 // `model` (lanesAndHosts): `paused` (host -> pause or null) wins, then a heartbeat that went
 // quiet, then a claim or a busy phase; else the host is idle (SPEC 10.7).
 export function fleetHosts(model, names, now, { paused = () => null, hasProfile = () => true } = {}) {
-  const actors = new Map(model.machines.map((m) => [m.machine, m.actors]));
+  const machines = new Map(model.machines.map((m) => [m.machine, m]));
   return names.map((host) => {
-    const mine = actors.get(host) ?? [];
+    const mine = machines.get(host)?.actors ?? [];
     const claims = mine.filter((a) => a.current);
     const beats = mine.map((a) => a.activity).filter(Boolean);
     const fresh = beats.filter((b) => !b.stale);
@@ -194,7 +197,7 @@ export function fleetHosts(model, names, now, { paused = () => null, hasProfile 
     else if (pause) state = "paused";
     else if (beats.length && !fresh.length) state = "no heartbeat";
     else if (claims.length || busy) state = "working";
-    const idleSince = claims.length ? null : mine.map((a) => a.idleSince).filter(Boolean).sort().at(-1) ?? null;
+    const idleSince = machines.get(host)?.idleSince ?? null;
     return {
       host,
       state,
