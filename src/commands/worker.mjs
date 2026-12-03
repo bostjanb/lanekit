@@ -5,6 +5,7 @@ import { hostView, pauseOf } from "../portfolio.mjs";
 import { makeIo } from "../service/io.mjs";
 import { serviceConfig, serviceFor } from "../service/index.mjs";
 import { ago } from "../term.mjs";
+import { readSleeps } from "./run.mjs";
 
 const ACTIONS = ["install", "uninstall", "start", "stop", "status", "logs"];
 const USAGE = `lk worker ${ACTIONS.join("|")} [--now] [--dry-run] [--lines <n>] [--no-follow]`;
@@ -34,6 +35,13 @@ function lane(l, now) {
   return `${l.lane}: ${l.activity}, heartbeat ${ago(now - Date.parse(l.heartbeat))} ago`;
 }
 
+const SHOW_SLEEPS_MS = 24 * 3600_000;
+
+function slept(s) {
+  const ms = Date.parse(s.to) - Date.parse(s.from);
+  return `the host slept ${s.from} to ${s.to} (${ago(ms)}) while it held ${s.claims.join(", ")}`;
+}
+
 function status(ctx, svc, cfg, io) {
   const { state, pid } = svc.query(cfg, io);
   try {
@@ -49,7 +57,9 @@ function status(ctx, svc, cfg, io) {
   const lines = [`worker: ${worker}${pid ? ` (pid ${pid})` : ""}, ${svc.kind}`];
   if (paused) lines.push(`paused ${paused.pausedUntil ? `until ${paused.pausedUntil}` : "until resumed"}: ${paused.reason}`);
   if (state === "running") lines.push(...lanes.map((l) => lane(l, now.getTime())));
-  const json = { worker, service: state, pid, paused, lanes };
+  const sleeps = readSleeps(ctx.home).filter((s) => now - Date.parse(s.to) < SHOW_SLEEPS_MS);
+  lines.push(...sleeps.map(slept));
+  const json = { worker, service: state, pid, paused, lanes, sleeps };
   return { text: lines.join("\n"), json };
 }
 
