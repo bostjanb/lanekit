@@ -1,4 +1,7 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs";
+import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { defaultBranches, expandHome, laneActor, loadMachine, loadProject, useStoreConfig } from "../config.mjs";
 import { pausedNow } from "../control.mjs";
 import { hostView, notWorked, pauseOf } from "../portfolio.mjs";
@@ -6,7 +9,7 @@ import { UsageError } from "../errors.mjs";
 import { Stopped, installSignals, live, sleep } from "../exec.mjs";
 import { runFiles } from "../journal.mjs";
 import { claimedTasks, laneBusy, machineClaims, ownCheckout, requireKey, workerLane } from "../lanes.mjs";
-import { useProfile } from "../profile.mjs";
+import { readProfile, useProfile } from "../profile.mjs";
 import { bundleLane, bundleTick, laneKind, tick, workerTasks } from "../runner.mjs";
 import { checkPlans, checkProjects, lacksOf, makeScope, plansOf } from "../run-scope.mjs";
 import { createStore } from "../store.mjs";
@@ -56,6 +59,67 @@ function delay(machine, r) {
   return RESTS.includes(r.status) ? idleSleepSec : 0;
 }
 
+// Holds macOS out of idle and system sleep while the worker has claims or work: caffeinate
+// asserts until it is killed, and with -w no longer than this process lives.
+export function keepAwake(env = process.env, spawnFn = spawn) {
+  const darwin = (env.LANEKIT_KEEPAWAKE_PLATFORM ?? process.platform) === "darwin";
+  let child = null;
+  let broken = false;
+  return {
+    set(want) {
+      if (want && darwin && !broken && child === null) {
+        const c = spawnFn(env.LANEKIT_CAFFEINATE ?? "caffeinate", ["-i", "-s", "-w", String(process.pid)], { stdio: "ignore" });
+        c.on("error", () => {
+          broken = true;
+          if (child === c) child = null;
+        });
+        c.on("exit", () => {
+          if (child === c) child = null;
+        });
+        c.unref();
+        child = c;
+      } else if (!want && child !== null) {
+        child.kill();
+        child = null;
+      }
+    },
+    get held() {
+      return child !== null;
+    },
+  };
+}
+
+const SLEPT_MS = 60_000;
+const KEEP_SLEEPS = 20;
+export const sleepsFile = (home) => path.join(home, "host", "sleeps.json");
+
+export function readSleeps(home) {
+  try {
+    const list = JSON.parse(fs.readFileSync(sleepsFile(home), "utf8"));
+    return Array.isArray(list) ? list.filter((s) => typeof s?.from === "string" && typeof s?.to === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+// The monotonic clock stops while the host sleeps (macOS and Linux) and the wall clock does
+// not, so a wall clock that moved a minute further than the monotonic one is a sleep. One that
+// happened while this machine held claims is recorded, with the claims, for lk worker status.
+export function sleepWatch(home, clock = { wall: () => Date.now(), mono: () => performance.now() }) {
+  let last = null;
+  return (claims) => {
+    const now = { wall: clock.wall(), mono: clock.mono() };
+    const slept = last ? now.wall - last.wall - (now.mono - last.mono) : 0;
+    if (slept >= SLEPT_MS && last.claims.length) {
+      const file = sleepsFile(home);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const entry = { from: new Date(now.wall - slept).toISOString(), to: new Date(now.wall).toISOString(), claims: last.claims };
+      fs.writeFileSync(file, `${JSON.stringify([...readSleeps(home), entry].slice(-KEEP_SLEEPS), null, 2)}\n`);
+    }
+    last = { ...now, claims };
+  };
+}
+
 const stopped = () => ({ text: live.parking ? "stopped; the running tasks are parked" : "stopped; the journal is kept", json: { status: "stopped-by-signal" } });
 const ended = (scope) => ({ text: `stopped: ${scope.why()}`, json: { status: "limit", why: scope.why() } });
 
@@ -68,8 +132,17 @@ async function oneLane(ctx) {
     checkPlans(scope, plansOf(ctx.store.load({ strict: false })));
   }
   const rctx = { ...ctx, lane, actor: laneActor(ctx.machine, lane) };
+  const { awake, watch } = ctx;
+  const enabled = readProfile(ctx.store.dir, ctx.machine.machine, ctx.project)?.keepAwake !== false;
+  const look = () => {
+    const state = ctx.store.load({ strict: false });
+    const claims = claimedTasks(state, (by) => by === rctx.actor).map((r) => r.stem);
+    watch(claims);
+    awake.set(enabled && (claims.length > 0 || fs.existsSync(runFiles(ctx.home, ctx.project.project, lane.name).journal) || workerTasks(rctx, state, laneKind(lane)).length > 0));
+  };
   if (ctx.values.once) {
     try {
+      look();
       const r = await tick(rctx);
       return { text: line(r), json: r };
     } catch (e) {
@@ -80,6 +153,7 @@ async function oneLane(ctx) {
   while (!live.stopping && !scope.ending()) {
     let r;
     try {
+      look();
       r = await tick(rctx);
     } catch (e) {
       if (e instanceof Stopped) break;
@@ -87,6 +161,7 @@ async function oneLane(ctx) {
     }
     if (r.status !== "idle") console.log(line(r));
     if (r.status === "finished") scope.taken += 1;
+    if (RESTS.includes(r.status) && !claimedTasks(ctx.store.load({ strict: false }), (by) => by === rctx.actor).length) awake.set(false);
     if (ctx.values["until-empty"] && RESTS.includes(r.status)) return { text: `stopped: ${r.note ?? "nothing is left"}`, json: { status: "empty", last: r } };
     await sleep(scope.wait(delay(ctx.machine, r)));
   }
@@ -130,7 +205,7 @@ function contextOf(ctx, entry) {
 // A started tick runs to its claim before this returns, so the next lane sees it.
 function pass(ctx, running, rested, start) {
   const { scope } = ctx;
-  const seen = { projects: 0, paused: 0, pollSec: null, notes: [] };
+  const seen = { projects: 0, paused: 0, pollSec: null, notes: [], claims: [], keepAwake: true };
   let active = null;
   const contexts = [];
   const unserved = [];
@@ -148,6 +223,10 @@ function pass(ctx, running, rested, start) {
   if (scope.plans && !scope.checked) {
     checkPlans(scope, [...new Set(contexts.flatMap((c) => plansOf(c.store.load({ strict: false }))))], unserved);
     scope.checked = true;
+  }
+  for (const c of contexts) {
+    seen.claims.push(...machineClaims(c.store.load({ strict: false }), c.machine).map((r) => r.stem));
+    if (c.machine.profile?.keepAwake === false) seen.keepAwake = false;
   }
   const claims = () => contexts.reduce((n, c) => n + machineClaims(c.store.load({ strict: false }), c.machine).length, 0);
   for (const pctx of contexts) {
@@ -231,6 +310,8 @@ async function everyProject(ctx) {
   while (!live.stopping && !live.finishing) {
     const seen = pass(ctx, running, rested, start);
     if (seen.projects === 0) throw new UsageError(`lk run needs a project with a "run" block and a land branch${seen.notes.length ? `: ${seen.notes.join("; ")}` : ""}`);
+    ctx.watch(seen.claims);
+    ctx.awake.set(seen.keepAwake && (running.size > 0 || seen.claims.length > 0));
     if (once) break;
     if (running.size === 0) {
       if (scope.ending()) {
@@ -272,6 +353,8 @@ async function everyProject(ctx) {
 export async function run(ctx) {
   if (ctx.positionals.length) throw new UsageError(`usage: ${meta.usage}`);
   ctx.scope = makeScope(ctx.values);
+  ctx.awake = keepAwake();
+  ctx.watch = sleepWatch(ctx.home);
   const off = installSignals();
   try {
     if (ctx.values.lane || (ctx.lane && workerLane(ctx.lane))) {
@@ -281,6 +364,7 @@ export async function run(ctx) {
     }
     return await everyProject(ctx);
   } finally {
+    ctx.awake.set(false);
     off();
   }
 }

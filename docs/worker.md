@@ -109,12 +109,14 @@ The service runs the node and the lk that installed it, with the `PATH` of the i
 
 | Command | What it does |
 | --- | --- |
-| `lk worker status` | `worker: working`, `idle`, `paused`, `stopped` or `not installed`, with the task of each lane and the age of its heartbeat |
+| `lk worker status` | `worker: working`, `idle`, `paused`, `stopped` or `not installed`, with the task of each lane and the age of its heartbeat, and each time in the last day that the host slept while it held claims |
 | `lk worker logs` | follow the log (`--lines 100`, `--no-follow`) |
 | `lk worker stop` | the worker takes nothing new and ends when its running tasks have ended; it stays stopped |
 | `lk worker stop --now` | the running tasks are parked with their work, as after Ctrl-C twice |
 | `lk worker start` | start it again |
 | `lk worker uninstall` | stop it and remove the unit or the agent |
+
+On **macOS** the worker keeps the Mac awake while it has work: it runs `caffeinate -i -s -w <pid>` while the machine holds claims or a task is running, and stops it when there is nothing to do, so the Mac sleeps normally again. A closed lid on battery still sleeps. `lk config set --machine laptop keepAwake false` turns it off. When the host sleeps anyway while it holds claims, `lk worker status` says so, for example `the host slept 2026-01-05T01:10:00.000Z to 2026-01-05T06:40:00.000Z (5h) while it held DEMO-0042`.
 
 A plain `systemctl stop` or a reboot ends the agent at once and keeps the journal: the worker resumes the same session when it starts again. Always run the worker under a supervisor; a worker killed outside one can leave its agent running.
 
@@ -151,6 +153,7 @@ lk config get --machine server
 | `env` | none | environment variables for every command lk runs on this machine |
 | `set` | `full` | the check set: `full`, or the name of a set under `sets` in the project settings |
 | `whenIdle.gaps` | the project's | replaces the project's `run.whenIdle.gaps` on this machine; `{ "max": 0 }` makes no idle gap task here |
+| `keepAwake` | `true` | on macOS, keep the host awake with `caffeinate` while the worker has work; `false` lets it sleep |
 | `bundle.after` | none | commands that run on this machine after each bundle, in the main checkout, for example a pull in a try-out checkout. Skipped with a warning when the workspace has no main checkout (SPEC 7.3) |
 
 **Lighter check sets.** A machine that cannot run the full gate picks a lighter one:

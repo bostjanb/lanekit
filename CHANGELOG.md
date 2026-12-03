@@ -24,6 +24,12 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- On macOS the worker holds `caffeinate -i -s -w <pid>` while the machine holds claims or a
+  task is running, and releases it when idle, so the host no longer idle-sleeps in the middle
+  of a night's work. A machine profile's `keepAwake: false` turns it off. The worker records
+  each time the host slept while it held claims, and `lk worker status` shows those of the
+  last 24 hours.
+
 - A machine profile may hold `whenIdle.gaps` (`max`, `severity`, `paths`, `tier`), which
   replaces the project's `run.whenIdle.gaps` on that machine; `max` 0 turns the idle gap work
   off there. `lk config set --machine <name> whenIdle.gaps.max 0` sets it from any machine.

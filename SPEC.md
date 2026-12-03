@@ -242,6 +242,7 @@ any machine. All keys are optional; an unknown key is a usage error.
 | `set` | `full` (default), or the name of a set of the project settings |
 | `bundle.after` | optional list of commands that run on this machine after a bundle (7.3) |
 | `whenIdle` | `{ "gaps": { "max", "severity", "paths", "tier" } }`, checked as `run.whenIdle` (8.12), except that `max` may be 0; replaces the project's `run.whenIdle.gaps` on this machine, and with `max` 0 the machine makes no fallback task (the other keys are then not checked, and no `gaps` register is needed). Absent: the project's rule |
+| `keepAwake` | `true` or `false`, default `true`: on macOS the worker keeps the host awake while it has work (8.13). `false` in the profile of any project the worker serves turns it off |
 
 Project settings key `sets`: `{ "<name>": { "gate"?: [...], "precheck"?: [...] } }`, the
 name lowercase and not `full`. On a machine whose profile names a set, the `gate` and the
@@ -1287,8 +1288,10 @@ false, `ThrottleInterval` 10).
 - `status` prints `worker: <state>` with the pid and the service kind: `not installed`,
   `stopped`, `restarting`, or, when running, `paused` (the store's control file, with its
   reason and time), `working` or `idle`, then one line per lane of this machine whose
-  activity record is not stale: the activity and the heartbeat age (SPEC 8.10). JSON:
-  `{ worker, service, pid, paused, lanes }`.
+  activity record is not stale: the activity and the heartbeat age (SPEC 8.10), then one line
+  per recorded sleep (below) that ended in the last 24 hours:
+  `the host slept <from> to <to> (<duration>) while it held <ids>`. JSON:
+  `{ worker, service, pid, paused, lanes, sleeps }`.
 - `logs` follows `journalctl --user -u lanekit-worker.service` or `tail -f` of the log file;
   `--lines <n>` (default 50) and `--no-follow` change it.
 - `--dry-run` (install, uninstall, start, stop) runs and writes nothing and prints the
@@ -1296,6 +1299,22 @@ false, `ThrottleInterval` 10).
 
 Every program is run through `src/service/io.mjs`; a test sets `LANEKIT_SERVICE_RUNNER` to a
 script that is run in its place and `LANEKIT_SERVICE_PLATFORM` to `linux` or `darwin`.
+
+**Keeping the host awake.** On macOS, `lk run` (any form) holds one
+`caffeinate -i -s -w <its pid>` (no idle sleep, and no system sleep on AC power) while the
+machine holds claims (any lane of it, any project served) or a tick is running, and kills it
+when a look at the projects finds neither; with one lane (`--lane`, or run in a lane) it holds
+it while that lane holds a claim, has a journal or has a task it may take. With `-w`
+caffeinate also ends with the worker, so a crash leaves no assertion. A profile's
+`keepAwake: false` (1.4) turns this off; on other platforms nothing is run, and a missing
+`caffeinate` is tried once. Tests set `LANEKIT_KEEPAWAKE_PLATFORM` and `LANEKIT_CAFFEINATE`
+(the program run in its place).
+
+**Sleeps during a claim.** At each look the worker compares how far the wall clock and the
+monotonic clock (which stops while the host sleeps, on macOS and Linux) moved since the last
+look. When the wall clock moved at least 60 seconds further and the machine held claims at
+the last look, it appends `{ from, to, claims }` to `$LANEKIT_HOME/host/sleeps.json` (the last
+20 are kept); `to` is the look after the wake, so both ends are late by at most one poll.
 
 ## 9. Progress and forecast, dashboard, reports
 
