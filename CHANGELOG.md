@@ -8,6 +8,10 @@ and command behaviour may change between minor versions.
 
 ### Fixed
 
+- `lk status`, the status page and the team report list a lane only while it is registered on
+  this machine, has a heartbeat record or holds a claim. An actor that only the history of the
+  store names, such as a removed lane or a bare machine name, no longer shows as an idle lane;
+  its work stays in the figures of its machine. In JSON each machine gains `idleSince`.
 - `lk workspace sync` writes the guide text into the workspace `CLAUDE.md` instead of an
   `@AGENTS.md` import. Claude Code started in a lane saw the import as one from outside its
   working directory and asked, for each lane, to allow it, which stopped background workers.

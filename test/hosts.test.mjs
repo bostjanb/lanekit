@@ -7,6 +7,7 @@ import test from "node:test";
 import { fleetHosts, fleetLine, hostsLines, lanesAndHosts, probeLanes, stuckHint, stuckWork } from "../src/hosts.mjs";
 import { buildState } from "../src/items.mjs";
 import { renderHtml, renderMarkdown, reportModel } from "../src/report.mjs";
+import { renderStatusPage } from "../src/status-page.mjs";
 import { ago } from "../src/term.mjs";
 import { NOW, hoursAgo, rec } from "./fixtures.mjs";
 
@@ -16,6 +17,9 @@ const build = (records) => buildState({ config: { idPrefix: "DEMO", project: "de
 const machine = (model, name) => model.machines.find((m) => m.machine === name);
 const actor = (model, name) => model.machines.flatMap((m) => m.actors).find((a) => a.actor === name);
 const H = 3600000;
+const registered = (...actors) => actors.map((a) => ({ actor: a, state: "clean" }));
+const WORLD = registered("laptop:a", "laptop:b", "server:s");
+const worldModel = () => lanesAndHosts(world(), NOW, [], WORLD);
 
 function world() {
   return build([
@@ -32,7 +36,7 @@ function world() {
 }
 
 test("per actor: current item and age, landings in 7 and 14 days, medians and share of landed weight", () => {
-  const model = lanesAndHosts(world(), NOW);
+  const model = worldModel();
   const a = actor(model, "laptop:a");
   assert.equal(a.history, true);
   assert.equal(a.current, null);
@@ -47,18 +51,18 @@ test("per actor: current item and age, landings in 7 and 14 days, medians and sh
 });
 
 test("fewer than three dated items give no history yet, and no number is invented", () => {
-  const s = actor(lanesAndHosts(world(), NOW), "server:s");
+  const s = actor(worldModel(), "server:s");
   assert.equal(s.history, false);
   for (const k of ["landed7", "landed14", "claimToReview", "claimToLanded", "share"]) assert.equal(s[k], null, k);
   assert.equal(s.idleSince, hoursAgo(2));
-  const b = actor(lanesAndHosts(world(), NOW), "laptop:b");
+  const b = actor(worldModel(), "laptop:b");
   assert.equal(b.history, false);
   assert.equal(b.landed7, null);
 });
 
 test("a median needs three samples of its own kind", () => {
   const s = build([landed(1, "m:a", { claimed: 5, review: 4, at: 3 }), landed(2, "m:a", { claimed: 6, review: 5, at: 4 }), landed(3, "m:a", { claimed: 7, at: 5 })]);
-  const a = actor(lanesAndHosts(s, NOW), "m:a");
+  const a = actor(lanesAndHosts(s, NOW, [], registered("m:a")), "m:a");
   assert.equal(a.history, true);
   assert.equal(a.claimToLanded, 2 * H);
   assert.equal(a.claimToReview, null);
@@ -66,7 +70,7 @@ test("a median needs three samples of its own kind", () => {
 
 test("a machine sums its lanes and pools their history", () => {
   const s = build([landed(1, "m:a", { claimed: 5, at: 4 }), landed(2, "m:a", { claimed: 6, at: 4 }), landed(3, "m:b", { claimed: 7, at: 3 }), landed(4, "m:b", { claimed: 8, at: 3 })]);
-  const model = lanesAndHosts(s, NOW);
+  const model = lanesAndHosts(s, NOW, [], registered("m:a", "m:b"));
   assert.equal(actor(model, "m:a").history, false);
   const m = machine(model, "m");
   assert.equal(m.history, true);
@@ -76,7 +80,7 @@ test("a machine sums its lanes and pools their history", () => {
 });
 
 test("shares add up over actors and only landings of the last 14 days count", () => {
-  const model = lanesAndHosts(world(), NOW);
+  const model = worldModel();
   const total = model.machines.flatMap((m) => m.actors).reduce((t, a) => t + (a.share ?? 0), 0);
   assert.ok(total <= 1 + 1e-9);
   assert.equal(actor(model, "laptop:a").landed14, 4);
@@ -84,7 +88,7 @@ test("shares add up over actors and only landings of the last 14 days count", ()
 });
 
 test("the text lines say no history yet, name the idle time and never show a percentage per task", () => {
-  const lines = hostsLines(lanesAndHosts(world(), NOW), { ago });
+  const lines = hostsLines(worldModel(), { ago });
   const laptop = lines.find((l) => l.machine === "laptop");
   assert.match(laptop.summary, /^1 working {2}7d 3 {2}14d 4 {2}claim to review 2h {2}claim to landed 4h {2}share 67%$/);
   assert.deepEqual(laptop.actors.map((a) => [a.actor, a.now]), [["laptop:a", "idle since 2026-06-14 18:00"], ["laptop:b", "DEMO-0007 3h"]]);
@@ -93,7 +97,7 @@ test("the text lines say no history yet, name the idle time and never show a per
 
 test("the team report has a Lanes and hosts section in Markdown, HTML and JSON; the client report has none", () => {
   const s = world();
-  const team = reportModel(s, { audience: "team", since: "2026-06-08", now: NOW });
+  const team = reportModel(s, { audience: "team", since: "2026-06-08", now: NOW, checkouts: WORLD });
   assert.ok(team.lanesAndHosts.machines.length === 2);
   const md = renderMarkdown(team, "demo");
   assert.match(md, /## Lanes and hosts\n\n\| Machine or lane \| Now \| History \|\n\| --- \| --- \| --- \|\n\| \*\*laptop\*\* \| 1 working \| 7d 3 {2}14d 4 /);
@@ -120,7 +124,7 @@ test("a lane that lands another lane's task is credited: a row, the idle time an
     by(landed(4, "server:s", { claimed: 8, at: 6 }), 6, "server:s"),
     { ...rec(n4(5), { kind: "task", title: "review", state: "review", claimed_by: "server:s", claimed_at: hoursAgo(3), review_at: hoursAgo(2) }), body: `## Runs\n\n- ${hoursAgo(50)} laptop:a landed\n` },
   ]);
-  const model = lanesAndHosts(s, NOW);
+  const model = lanesAndHosts(s, NOW, [], registered("laptop:a", "server:s"));
   const a = actor(model, "laptop:a");
   assert.equal(a.landedForOthers14, 2);
   assert.equal(a.history, false);
@@ -134,14 +138,14 @@ test("a lane that lands another lane's task is credited: a row, the idle time an
 
 test("a landing made by reconcile is no lane's work: no row and no credit, the task counts for its claimant", () => {
   const body = `## Runs\n\n- ${hoursAgo(5)} server:s review\n- ${hoursAgo(4)} reconcile landed commits=abc1234 — merged into main; evidence branch abc1234\n`;
-  const model = lanesAndHosts(build([{ ...landed(1, "server:s", { claimed: 9, at: 4 }), body }]), NOW);
+  const model = lanesAndHosts(build([{ ...landed(1, "server:s", { claimed: 9, at: 4 }), body }]), NOW, [], registered("server:s"));
   assert.deepEqual(model.machines.map((m) => m.machine), ["server"]);
   assert.equal(actor(model, "server:s").landedForOthers14, 0);
   assert.equal(actor(model, "server:s").idleSince, hoursAgo(4));
 });
 
 test("a task without a run log, or landed by its own lane, credits nobody else", () => {
-  const model = lanesAndHosts(world(), NOW);
+  const model = worldModel();
   assert.ok(model.machines.flatMap((m) => [m, ...m.actors]).every((x) => x.landedForOthers14 === 0));
   assert.equal(hostsLines(model, { ago }).find((l) => l.machine === "laptop").actors[1].stat, "no history yet");
 });
@@ -197,6 +201,61 @@ test("a lane with a claim is not marked working, unclaimed", () => {
 });
 
 const beat = (machine, lane, activity, minutes, since = 90) => ({ machine, lane, activity, since: new Date(NOW.getTime() - since * 60000).toISOString(), heartbeat: new Date(NOW.getTime() - minutes * 60000).toISOString(), heartbeatSec: 600 });
+
+function retiredWorld() {
+  const body = `## Runs\n\n- ${hoursAgo(1)} laptop:lane-a landed commits=a..b result=ok\n`;
+  return build([
+    landed(1, "laptop:lane-a", { claimed: 30, at: 20 }),
+    landed(2, "laptop:lane-a", { claimed: 20, at: 10 }),
+    landed(3, "laptop", { claimed: 9, at: 2 }),
+    { ...landed(4, "server:s", { claimed: 8, at: 1 }), body },
+    rec(n4(5), { kind: "task", title: "review", state: "review", claimed_by: "old:a", claimed_at: hoursAgo(9), review_at: hoursAgo(7) }),
+  ]);
+}
+
+test("an actor that only history names has no row; its work stays in the figures of its machine", () => {
+  const model = lanesAndHosts(retiredWorld(), NOW, [], registered("laptop:a"));
+  assert.deepEqual(model.machines.map((m) => [m.machine, m.actors.map((a) => a.actor)]), [["laptop", ["laptop:a"]], ["old", []], ["server", []]]);
+  const laptop = machine(model, "laptop");
+  assert.deepEqual([laptop.landed7, laptop.landed14, laptop.landedForOthers14, laptop.idleSince], [3, 3, 1, hoursAgo(1)]);
+  assert.equal(laptop.share, 0.75);
+  assert.equal(machine(model, "old").idleSince, hoursAgo(7));
+  const lines = hostsLines(model, { ago });
+  assert.deepEqual(lines.flatMap((m) => m.actors.map((a) => a.actor)), ["laptop:a"]);
+  assert.match(lines[0].summary, /^0 working {2}7d 3 .* landed for others 14d 1$/);
+  const team = reportModel(retiredWorld(), { audience: "team", since: "2026-06-08", now: NOW, checkouts: registered("laptop:a") });
+  assert.doesNotMatch(renderMarkdown(team, "demo").split("## Lanes and hosts")[1], /laptop:lane-a|\| laptop \||old:a/);
+});
+
+test("a claim or a heartbeat record keeps the row of an actor that is not registered here", () => {
+  const s = build([
+    landed(1, "server:s", { claimed: 9, at: 8 }),
+    landed(2, "server:t", { claimed: 9, at: 8 }),
+    landed(3, "server", { claimed: 9, at: 8 }),
+    rec(n4(4), { kind: "task", title: "now", state: "claimed", claimed_by: "server", claimed_at: hoursAgo(1) }),
+  ]);
+  const model = lanesAndHosts(s, NOW, [beat("server", "t", "idle", 50)]);
+  assert.deepEqual(machine(model, "server").actors.map((a) => a.actor), ["server", "server:t"]);
+  assert.equal(machine(model, "server").idleSince, null);
+});
+
+test("the fleet still dates a host's idle time from the work of lanes that have no row", () => {
+  const model = lanesAndHosts(retiredWorld(), NOW);
+  const [laptop, nas] = fleetHosts(model, ["laptop", "nas"], NOW);
+  assert.deepEqual([laptop.state, laptop.idleSince, laptop.idleMs], ["idle", hoursAgo(1), H]);
+  assert.equal(nas.idleSince, null);
+});
+
+test("the status page lists the lanes of a machine, not the actors history names", () => {
+  const lanes = lanesAndHosts(retiredWorld(), NOW, [], registered("laptop:a"));
+  const page = renderStatusPage({
+    project: "demo", machineName: "laptop", now: NOW, user: "sam", landBranch: null, integrationBranch: null, landAhead: null, landBundles: null,
+    paused: [], working: [], review: [], plans: [], landed: 4, digest: [], waitingOnOthers: [], results: [], gaps: null, nextUp: [], claimedAt: new Map(), lanesAndHosts: lanes,
+  });
+  const section = page.split("## Lanes and hosts")[1];
+  assert.match(section, /- \*\*laptop\*\*: 0 working · 7d 3 .*\n {2}- laptop:a: idle\n- \*\*old\*\*: 0 working · no history yet\n- \*\*server\*\*: /);
+  assert.doesNotMatch(section, /laptop:lane-a|- laptop: |old:a|server:s\b/);
+});
 
 test("a fleet lists every named host, idle ones included, with state, task, idle time and heartbeat age", () => {
   const model = lanesAndHosts(world(), NOW, [beat("laptop", "b", "building DEMO-0007", 2), beat("server", "s", "idle", 4), beat("old", "a", "idle", 50)]);

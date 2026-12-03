@@ -1533,8 +1533,12 @@ A footer states how the forecast is computed.
 
 ### 9.6 Lanes and hosts
 
-For each actor (a `claimed_by` value; the machine is the part before the first `:`) and, summed,
-for each machine:
+An actor is a `claimed_by` value; the machine is the part before the first `:`. An actor has
+a row only while it is a lane of this project registered on this machine (below), has a
+heartbeat record (8.10) or holds a `claimed` task. Any other actor that the history of the
+store names, such as a lane since removed or a bare machine name, has none: its tasks, its
+landings for others and the times they give for `idle since` count for its machine, which is
+listed even when it has no row. For each row and, summed, for each machine:
 
 - when the worker has a heartbeat record (8.10) no older than 20 minutes: `<phase> for <time
   since since>, heartbeat <age> ago`; a claimed item that the phase does not name is shown
@@ -1549,9 +1553,9 @@ for each machine:
 - `landed for others 14d <n>`, shown when n > 0: the landed tasks of the last 14 days whose
   last `landed` run record (2.4) names this actor while `claimed_by` names another. A lane
   that gates and lands the reviews of other lanes has no claims of its own, so this is its
-  work. Such an actor gets a row even without a claimed task, and the time of its latest
-  such landing counts for `idle since`. A landing recorded by the actor `reconcile` (7.2) is
-  nobody's: it gets no row and no credit, and the task counts for `claimed_by`.
+  work, and the time of its latest such landing counts for `idle since`. A landing recorded
+  by the actor `reconcile` (7.2) is nobody's: it gets no row and no credit, and the task
+  counts for `claimed_by`.
 
 - every lane of this project registered in the machine file (1.4) has a row, even without
   claims. Its checkout is probed with `git status --porcelain` and `git rev-list --count HEAD
@@ -1566,8 +1570,9 @@ yet` instead of the counts, medians and share, and a median with fewer than thre
 of its own is `n/a`. A machine's figures pool the tasks of its lanes. The dashboard prints
 the section last; the team report has a table `Machine or lane | Now | History` in Markdown
 and a list in HTML; JSON holds `lanesAndHosts: { machines: [{ machine, working, history,
-landed7, landed14, claimToReview, claimToLanded, share, landedForOthers14, actors: [...] }] }`, durations in
-milliseconds; each actor adds `activity`: `null` or `{ text, since, heartbeat, heartbeatSec,
+landed7, landed14, claimToReview, claimToLanded, share, idleSince, landedForOthers14, actors: [...] }] }`, durations in
+milliseconds; a machine's `idleSince` is `null` while one of its actors holds a claim, else
+the latest `idle since` time of its actors, with or without a row; each actor adds `activity`: `null` or `{ text, since, heartbeat, heartbeatSec,
 ageMs, heartbeatAgeMs, stale }`. The client report has none. No per-task progress percentage is shown anywhere.
 
 ### 9.7 Status page
@@ -1846,7 +1851,7 @@ heartbeat records `activity/<host>/*.json` (8.10).
 
 A row line is `<host>  <state>  <detail>  <heartbeat>`: `working` names the task and its age
 (`+n` for further claims) or the phase; `idle` the time since the host's last review or
-landing (`for 5h`), when known; `paused` the reason; the heartbeat reads `heartbeat 2m ago`,
+landing (`for 5h`), when known, also one of an actor without a row (9.6); `paused` the reason; the heartbeat reads `heartbeat 2m ago`,
 `no heartbeat since <UTC time>` or `no heartbeat`. JSON per host: `{ host, state, current,
 claims, activity, heartbeat, heartbeatAgeMs, idleSince, idleMs, paused }`.
 
