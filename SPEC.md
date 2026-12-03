@@ -583,8 +583,17 @@ Every command module exports `meta.usage` and `meta.summary`. `lk help`, `lk --h
 
 ### 4.4 Locks
 
-A lock file contains a pid. A lock whose pid is not alive is stale and is replaced. A lock
-is always released on exit, including on failure.
+A lock file contains a pid and, on a second line, a JSON object with the holder's `boot` (the
+boot id of the machine: `/proc/sys/kernel/random/boot_id` on Linux, `kern.bootsessionuuid` on
+macOS) and `start` (when the process started: field 22 of `/proc/<pid>/stat` on Linux, `ps -o
+lstart=` on macOS) beside whatever the user of the lock records. A lock is stale and is replaced
+when it names no pid, its pid is not alive, its pid is a thread and not a process (Linux
+accepts a thread id in `kill(pid, 0)`), its `boot` differs from the current boot id, or the
+current start time of its pid differs from `start`. A lock without `boot` or `start` (an older
+lk) is judged on the others. Taking over a stale lock writes one line to standard error, `lk:
+took over the stale lock <name> of pid <pid>, <actor>, <command>, since <time>: <reason>`
+(the parts the lock does not record left out). A lock is always released on exit, including on
+failure.
 
 ## 5. Commands
 
@@ -2452,11 +2461,11 @@ Heavy commands (a full test run, a gate) should not run in two lanes of one mach
 `lk exclusive [--name <lock>] [--wait <seconds>] -- <command...>` runs the command (an argument
 vector, no shell) while it holds the machine-wide lock `$LANEKIT_HOME/locks/<name>` (default
 name `heavy`; lowercase letters, digits, `.`, `_`, `-`). The lock file holds the pid of the
-`lk` process and a JSON line `{ actor, command, since }`. While another live process holds
+`lk` process and a JSON line `{ actor, command, since, boot, start }` (4.4). While another live process holds
 the lock, `lk exclusive` writes one line to standard error, `waiting for <actor> (<command>)
 since <time>`, and polls every 250 ms. The default wait is without end; with `--wait` it
-gives up after that many seconds (exit 2, `gave up after Ns waiting for ...`). A lock whose pid
-is no longer alive is taken over, so a killed holder never blocks anybody (a command it had
+gives up after that many seconds (exit 2, `gave up after Ns waiting for ...`). A stale lock (4.4)
+is taken over, so a killed holder never blocks anybody (a command it had
 started may keep running). The command's standard streams are inherited and its exit code is
 the exit code of `lk exclusive` (127 when it cannot start; 128 plus the signal number when
 killed). The lock is released when the command ends or `lk exclusive` dies. `lk exclusive`

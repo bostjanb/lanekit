@@ -120,7 +120,7 @@ The service runs the node and the lk that installed it, with the `PATH` of the i
 
 On **macOS** the worker keeps the Mac awake while it has work: it runs `caffeinate -i -s -w <pid>` while any lane of the machine holds a claim or a task is running, also while the worker is paused, and stops it when the machine holds no claims and no task is running (a paused worker with nothing claimed included), so the Mac sleeps normally again. A worker for one lane (`--lane`) holds it while that lane holds a claim or has a journal, also while paused, or while it has a task it may take now (not while paused). A closed lid on battery still sleeps. `lk config set --machine laptop keepAwake false` turns it off. When the host sleeps anyway while it holds claims, `lk worker status` says so, for example `the host slept 2026-01-05T01:10:00.000Z to 2026-01-05T06:40:00.000Z (5h) while it held DEMO-0042`.
 
-A plain `systemctl stop` or a reboot ends the agent at once and keeps the journal: the worker resumes the same session when it starts again. Always run the worker under a supervisor; a worker killed outside one can leave its agent running.
+A plain `systemctl stop` or a reboot ends the agent at once and keeps the journal: the worker resumes the same session when it starts again. A lane's lock from before the reboot is taken over even when its pid now belongs to another process: a lock records the boot and the start time of its holder, and the log gets one line, `lk: took over the stale lock ... of pid <pid>, ...: <reason>`. Always run the worker under a supervisor; a worker killed outside one can leave its agent running.
 
 ## Pause from anywhere
 

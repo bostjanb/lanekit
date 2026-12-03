@@ -31,6 +31,11 @@ and command behaviour may change between minor versions.
   checkout behind, instead of falling back to a fetch with a tenth of the limit. ssh gets keepalives and a connect timeout
   (`ServerAliveInterval=15`, `ServerAliveCountMax=4`, `ConnectTimeout=20`) unless
   `~/.ssh/config`, `GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand` chooses them. See SPEC 4.1.
+- A lock records the boot id of the machine and the start time of its holder beside the pid,
+  and is stale when the boot id differs, when its pid is now another process or a thread of
+  one (Linux accepts a thread id in `kill 0`), or when it names no pid. A lane locked by a pid
+  from before a reboot is no longer held until somebody removes the lock by hand. Taking over
+  a stale lock writes one line to standard error that names the old holder and the reason.
 - `lk workspace sync` writes the guide text into the workspace `CLAUDE.md` instead of an
   `@AGENTS.md` import. Claude Code started in a lane saw the import as one from outside its
   working directory and asked, for each lane, to allow it, which stopped background workers.
