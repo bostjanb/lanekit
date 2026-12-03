@@ -13,6 +13,8 @@ and command behaviour may change between minor versions.
   one (Linux accepts a thread id in `kill 0`), or when it names no pid. A lane locked by a pid
   from before a reboot is no longer held until somebody removes the lock by hand. Taking over
   a stale lock writes one line to standard error that names the old holder and the reason.
+  On macOS a process takes its own start time when lk loads, so a worker that takes its first
+  lock days after it started still records the start `ps` reports and is not taken over.
 
 - `lk workspace sync` writes the guide text into the workspace `CLAUDE.md` instead of an
   `@AGENTS.md` import. Claude Code started in a lane saw the import as one from outside its
