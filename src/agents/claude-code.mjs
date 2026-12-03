@@ -26,6 +26,8 @@ export const claudeCode = {
   name: "claude-code",
   defaultBin: "claude",
   costUnit: "usd",
+  // Sourced before each Bash command, after the shell profile (SPEC 13.5).
+  envFile: "CLAUDE_ENV_FILE",
 
   newSession: () => crypto.randomUUID(),
 
