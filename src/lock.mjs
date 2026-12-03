@@ -42,6 +42,10 @@ export function bootId() {
   return boot;
 }
 
+// The own start on macOS, taken while the process is young: process.uptime() runs on the
+// monotonic clock, which drifts from the wall clock by seconds over days.
+const ownStart = darwin ? Math.floor(Date.now() / 1000 - process.uptime()) : null;
+
 // When the process `pid` started, a value that stays the same for its life, or null: clock
 // ticks after boot on Linux, seconds since the epoch on macOS.
 export function startOf(pid) {
@@ -52,7 +56,7 @@ export function startOf(pid) {
     });
   }
   if (darwin) {
-    if (pid === process.pid) return Math.floor(Date.now() / 1000 - process.uptime());
+    if (pid === process.pid) return ownStart;
     return quiet(() => {
       const lstart = execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LC_ALL: "C" } });
       return Date.parse(lstart.trim()) / 1000;

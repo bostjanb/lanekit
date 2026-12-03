@@ -556,7 +556,9 @@ A lock file contains a pid and, on a second line, a JSON object with the holder'
 `start` beside whatever the user of the lock records. On Linux `boot` is
 `/proc/sys/kernel/random/boot_id` and `start` field 22 of `/proc/<pid>/stat`, compared exactly.
 On macOS both are seconds since the epoch, the boot time from the uptime and the start of
-another process from `ps -o lstart=`, and match within 2 seconds. Taking a lock spawns no
+another process from `ps -o lstart=`, and match within 2 seconds. A process takes its own start
+when lk loads, from its uptime, and not when it takes its first lock: the uptime runs on the
+monotonic clock, which drifts seconds from the wall clock over days. Taking a lock spawns no
 process; judging a live holder on macOS runs one `ps`. A lock is stale and is replaced
 when it names no pid, its pid is not alive, its pid is a thread and not a process (Linux
 accepts a thread id in `kill(pid, 0)`), its `boot` differs from the current boot id, or the

@@ -91,6 +91,52 @@ test("a lock whose pid is now another process is stale", { skip: !startOf(proces
   assert.deepEqual(r.lines, [`took over the stale lock demo.lock of pid ${process.pid}, server:a: that pid is now another process`]);
 });
 
+const darwin = process.platform === "darwin";
+
+test("a lock taken in a boot whose time differs by more than the slack is stale", { skip: !bootId() && "no boot id on this platform" }, () => {
+  const dir = home();
+  plant(dir, process.pid, { actor: "server:a", boot: bootId() + 10, start: startOf(process.pid) ?? undefined });
+  const r = attempt(dir);
+  assert.equal(typeof r.release, "function");
+  assert.deepEqual(r.lines, [`took over the stale lock demo.lock of pid ${process.pid}, server:a: it was taken before the last boot`]);
+});
+
+test("a lock whose start is earlier than the pid's by more than the slack is stale", { skip: !startOf(process.pid) && "no process start time on this platform" }, () => {
+  const dir = home();
+  plant(dir, process.pid, { actor: "server:a", boot: bootId() ?? undefined, start: startOf(process.pid) - 10 });
+  const r = attempt(dir);
+  assert.equal(typeof r.release, "function");
+  assert.deepEqual(r.lines, [`took over the stale lock demo.lock of pid ${process.pid}, server:a: that pid is now another process`]);
+});
+
+test("on macOS a lock whose boot and start are within the 2 s slack is held", { skip: !darwin && "times are exact on this platform" }, () => {
+  const dir = home();
+  plant(dir, process.pid, { actor: "server:a", boot: bootId() - 2, start: startOf(process.pid) + 1 });
+  const r = attempt(dir);
+  assert.equal(r.release, undefined);
+  assert.deepEqual(r.lines, []);
+});
+
+test("a holder that takes its first lock long after it started records the start other processes see", async () => {
+  const dir = home();
+  const lock = new URL("../src/lock.mjs", import.meta.url).href;
+  // The monotonic clock behind process.uptime() falls 5 s behind the wall clock before the lock is taken.
+  const script = `const { tryLock } = await import(${JSON.stringify(lock)}); const uptime = process.uptime; process.uptime = () => uptime() - 5; tryLock(${JSON.stringify(dir)}, "demo.lock", { actor: "server:b" }); process.stdout.write("held"); setTimeout(() => {}, 30000);`;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "inherit"] });
+  try {
+    await new Promise((resolve) => child.stdout.once("data", resolve));
+    const info = JSON.parse(fs.readFileSync(lockPath(dir), "utf8").split("\n")[1]);
+    const seen = startOf(child.pid);
+    if (seen) assert.ok(Math.abs(info.start - seen) <= (darwin ? 2 : 0), `recorded start ${info.start}, seen ${seen}`);
+    const r = attempt(dir);
+    assert.equal(r.release, undefined);
+    assert.equal(r.holder.pid, child.pid);
+    assert.deepEqual(r.lines, []);
+  } finally {
+    child.kill("SIGKILL");
+  }
+});
+
 const threadId = () => {
   if (process.platform !== "linux") return null;
   return fs.readdirSync("/proc/self/task").map(Number).find((tid) => tid !== process.pid) ?? null;
