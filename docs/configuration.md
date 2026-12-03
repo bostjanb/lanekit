@@ -255,4 +255,5 @@ With a portfolio, `lk pause --machine server` pauses that host for all its proje
 | `LANEKIT_MACHINE` | `~/.config/lanekit/machine.json` | the path of the machine file |
 | `LANEKIT_FRESH_SEC` | 30 | a read command skips the fetch when the last sync is younger; 0 always fetches |
 | `LANEKIT_SLOW_SYNC_SEC` | 5 | a slower sync prints which git step was slowest |
+| `LANEKIT_GIT_TIMEOUT_SEC` | 120 | a fetch, push, pull, ls-remote or clone that runs longer fails with one line naming the remote; 0 turns the limit off |
 | `NO_COLOR` | unset | turns colour off |

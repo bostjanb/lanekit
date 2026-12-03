@@ -278,8 +278,9 @@ All under `$LANEKIT_HOME`:
   appended log (see 8.2).
 
 Tests set `LANEKIT_HOME` and `LANEKIT_MACHINE` to temporary paths and use local bare
-repositories as remotes. `LANEKIT_FRESH_SEC` (default 30, 4.1) and `LANEKIT_SLOW_SYNC_SEC`
-(default 5, 4.1) tune the sync; tests set the first to 0.
+repositories as remotes. `LANEKIT_FRESH_SEC` (default 30, 4.1), `LANEKIT_SLOW_SYNC_SEC`
+(default 5, 4.1) and `LANEKIT_GIT_TIMEOUT_SEC` (default 120, 4.1) tune the sync; tests set the
+first to 0.
 
 ## 2. Item model and states
 
@@ -514,6 +515,21 @@ Write commands, `lk sync`, `lk portfolio`, `lk up` and the runner always sync in
 A sync that takes longer than `LANEKIT_SLOW_SYNC_SEC` seconds (default 5) prints one line
 to stderr, `lk: sync took 7.2 s; slowest step: git fetch 6.1 s`, naming the git subcommand
 that took longest.
+
+A network git command (`fetch`, `push`, `pull`, `ls-remote`, `clone`), in the sync and
+everywhere else lk runs git, has a time limit of `LANEKIT_GIT_TIMEOUT_SEC` seconds (default
+120; 0 turns it off). Git is stopped at the limit and the command fails with one line that
+names the remote, `git fetch gave up after 120 s without an answer from origin (<url>)`; a
+sync that fails this way prints no slow-sync line. The worker notes the line for that project
+and goes on with the others. A store write whose push runs out of time resets the checkout to
+the fetched branch and adds `; the change may not have been published, check and run again`:
+the push may have arrived, and the next sync fetches it back if it did. A caller that runs
+the command without needing it to succeed treats a timeout as a failed command.
+
+Network git commands run ssh with `-o ServerAliveInterval=15 -o ServerAliveCountMax=4
+-o ConnectTimeout=20` in `GIT_SSH_COMMAND`, so a connection that dies in sleep ends in about a
+minute. An option that `~/.ssh/config` names anywhere is left out, and nothing is added when
+`GIT_SSH_COMMAND` or `GIT_SSH` is set or git has `core.sshCommand`.
 
 The settings of the store (1.3) are read after the sync. A command that does not sync reads
 them from the checkout as it is, and clones the store first when a workspace file found it.
