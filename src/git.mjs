@@ -38,9 +38,13 @@ function quiet(args, cwd) {
 
 // The keepalive options the user's ssh setup does not already choose. Options on the ssh
 // command line win over ~/.ssh/config, so an option the config names is left out.
+const ownSsh = new Map();
+
 function sshEnv(cwd) {
   if (process.env.GIT_SSH_COMMAND || process.env.GIT_SSH) return {};
-  if (quiet(["config", "--get", "core.sshCommand"], cwd)) return {};
+  const key = cwd ?? "";
+  if (!ownSsh.has(key)) ownSsh.set(key, quiet(["config", "--get", "core.sshCommand"], cwd) !== "");
+  if (ownSsh.get(key)) return {};
   let config = "";
   try {
     config = fs.readFileSync(path.join(os.homedir(), ".ssh", "config"), "utf8");
