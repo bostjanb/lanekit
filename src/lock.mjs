@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { Refused } from "./errors.mjs";
@@ -13,6 +14,73 @@ function alive(pid) {
   }
 }
 
+function quiet(fn) {
+  try {
+    return fn() || null;
+  } catch {
+    return null;
+  }
+}
+
+const readProc = (p) => fs.readFileSync(p, "utf8").trim();
+const run = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LC_ALL: "C" } }).trim();
+
+let boot;
+// An id that changes with every boot of the machine, or null where none is known.
+export function bootId() {
+  if (boot === undefined) {
+    if (process.platform === "linux") boot = quiet(() => readProc("/proc/sys/kernel/random/boot_id"));
+    else if (process.platform === "darwin") boot = quiet(() => run("sysctl", ["-n", "kern.bootsessionuuid"]));
+    else boot = null;
+  }
+  return boot;
+}
+
+// When the process `pid` started, as an opaque string that stays the same for its life, or null.
+export function startOf(pid) {
+  if (process.platform === "linux") {
+    return quiet(() => {
+      const stat = readProc(`/proc/${pid}/stat`);
+      return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+    });
+  }
+  if (process.platform === "darwin") return quiet(() => run("ps", ["-o", "lstart=", "-p", String(pid)]));
+  return null;
+}
+
+// The process a Linux thread id belongs to, when `pid` is a thread and not a process.
+function threadOf(pid) {
+  if (process.platform !== "linux") return null;
+  const tgid = quiet(() => Number(/^Tgid:\s*(\d+)$/m.exec(readProc(`/proc/${pid}/status`))[1]));
+  return tgid && tgid !== pid ? tgid : null;
+}
+
+let self;
+const selfIdentity = () => (self ??= Object.fromEntries(Object.entries({ boot: bootId(), start: startOf(process.pid) }).filter(([, v]) => v)));
+
+// Why the lock of `holder` is stale, or null while its holder still runs.
+function staleness(holder) {
+  const { pid, info } = holder;
+  if (!Number.isInteger(pid) || pid <= 0) return "it names no pid";
+  if (!alive(pid)) return "that pid is not running";
+  const thread = threadOf(pid);
+  if (thread) return `that pid is now a thread of pid ${thread}`;
+  const now = bootId();
+  if (info?.boot && now && info.boot !== now) return "it was taken before the last boot";
+  if (info?.start) {
+    const start = startOf(pid);
+    if (start && start !== info.start) return "that pid is now another process";
+  }
+  return null;
+}
+
+const holderName = ({ pid, info }) =>
+  [`pid ${Number.isInteger(pid) && pid > 0 ? pid : "?"}`, info?.actor, info?.command, info?.since && `since ${info.since}`].filter(Boolean).join(", ");
+
+export const takeoverLine = (name, holder, why) => `took over the stale lock ${name} of ${holderName(holder)}: ${why}`;
+
+const logLine = (line) => process.stderr.write(`lk: ${line}\n`);
+
 const file = (home, name) => path.join(home, "locks", name);
 
 function parse(text) {
@@ -24,12 +92,14 @@ function parse(text) {
   return { pid: Number(first.trim()), info };
 }
 
-export function tryLock(home, name, info = null) {
+export function tryLock(home, name, info = null, { log = logLine } = {}) {
   const target = file(home, name);
   fs.mkdirSync(path.dirname(target), { recursive: true });
+  const record = { ...info, ...selfIdentity() };
+  const body = Object.keys(record).length ? `${process.pid}\n${JSON.stringify(record)}\n` : String(process.pid);
   for (;;) {
     try {
-      fs.writeFileSync(target, info ? `${process.pid}\n${JSON.stringify(info)}\n` : String(process.pid), { flag: "wx" });
+      fs.writeFileSync(target, body, { flag: "wx" });
       return { release: () => fs.rmSync(target, { force: true }) };
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
@@ -42,9 +112,13 @@ export function tryLock(home, name, info = null) {
       throw e;
     }
     const holder = parse(text);
-    if (Number.isInteger(holder.pid) && holder.pid > 0 && alive(holder.pid)) return { holder };
+    const why = staleness(holder);
+    if (!why) return { holder };
     try {
-      if (fs.readFileSync(target, "utf8") === text) fs.rmSync(target, { force: true });
+      if (fs.readFileSync(target, "utf8") === text) {
+        fs.rmSync(target, { force: true });
+        log(takeoverLine(name, holder, why));
+      }
     } catch {}
   }
 }
