@@ -26,7 +26,7 @@ Merge it into your user settings, `~/.claude/settings.json`, not the project's. 
 Before you work on a task, run `lk agent-guide` and follow it.
 ```
 
-**The workspace guide.** Rules of your project that every session should know go into `config/agents/AGENTS.md` of the store. `lk workspace sync` writes them to `AGENTS.md` at the workspace root with a `CLAUDE.md` that imports it, and `lk sync` keeps both current on every machine. See [Configuration](configuration.md#settings-in-the-store).
+**The workspace guide.** Rules of your project that every session should know go into `config/agents/AGENTS.md` of the store. `lk workspace sync` writes them to `AGENTS.md` at the workspace root and the same text to `CLAUDE.md`, and `lk sync` keeps both current on every machine. See [Configuration](configuration.md#settings-in-the-store).
 
 **One document per task.** `lk brief <id>` prints everything about one task: the text, the exit criterion, the branch to start from, the plan context, what its dependencies delivered, open questions and the project's rules for agents. The agent reads this and not the whole plan.
 

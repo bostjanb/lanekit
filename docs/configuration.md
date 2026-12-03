@@ -27,7 +27,7 @@ Each change is one store commit that names the key and the actor. A value is JSO
 
 Keep the gate itself in a script of the repository (`"gate": ["scripts/gate.sh"]`), so that a branch can change what its gate runs and such a change goes through review.
 
-**The guide for agent sessions** is `config/agents/AGENTS.md` in the store. `lk workspace sync` writes it to `AGENTS.md` at the workspace root with a `CLAUDE.md` that imports it, and `lk sync` keeps both current. Neither overwrites a file that lk did not write, unless you pass `--force`.
+**The guide for agent sessions** is `config/agents/AGENTS.md` in the store. `lk workspace sync` writes it to `AGENTS.md` at the workspace root and the same text to `CLAUDE.md`, and `lk sync` keeps both current. Neither overwrites a file that lk did not write, unless you pass `--force`.
 
 ## Project settings
 

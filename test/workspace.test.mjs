@@ -112,7 +112,7 @@ test("lk check reports a configured branch that origin lacks and names that cann
   assert.deepEqual(collisions(["lanekit", "lanekit/store", "lanekit/next", "dev", null]), [["lanekit", "lanekit/store"], ["lanekit", "lanekit/next"]]);
 });
 
-test("lk workspace sync writes AGENTS.md from the store and a CLAUDE.md that imports it", () => {
+test("lk workspace sync writes AGENTS.md from the store and CLAUDE.md with the same text", () => {
   const { env, code } = workspace();
   assert.match(lkIn(env, code, ["workspace", "sync"]).stderr, /the store has no config\/agents\/AGENTS\.md/);
   const guide = path.join(storeDir(env), "config", "agents", "AGENTS.md");
@@ -120,11 +120,11 @@ test("lk workspace sync writes AGENTS.md from the store and a CLAUDE.md that imp
   fs.writeFileSync(guide, "# demo workspace\n\nWork in lanes.\n");
   assert.equal(lkOkIn(env, code, ["workspace", "sync"]), `wrote AGENTS.md, CLAUDE.md in ${env.proj}`);
   assert.equal(read(path.join(env.proj, "AGENTS.md")), `${MARK}\n\n# demo workspace\n\nWork in lanes.\n`);
-  assert.equal(read(path.join(env.proj, "CLAUDE.md")), `${MARK}\n@AGENTS.md\n`);
+  assert.equal(read(path.join(env.proj, "CLAUDE.md")), `${MARK}\n\n# demo workspace\n\nWork in lanes.\n`);
   assert.equal(lkOkIn(env, code, ["workspace", "sync"]), "unchanged");
 
   fs.writeFileSync(guide, "# demo workspace\n\nOne task per lane.\n");
-  assert.equal(lkOkIn(env, code, ["sync"]), `synced\nwrote AGENTS.md in ${env.proj}`);
+  assert.equal(lkOkIn(env, code, ["sync"]), `synced\nwrote AGENTS.md, CLAUDE.md in ${env.proj}`);
   assert.equal(lkOkIn(env, code, ["sync"]), "synced");
 
   fs.writeFileSync(path.join(env.proj, "CLAUDE.md"), "my own notes\n");

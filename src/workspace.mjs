@@ -11,10 +11,13 @@ export const MARK = `<!-- Written by lk workspace sync from ${GUIDE} of the stor
 function generated(storeDir) {
   const source = path.join(storeDir, GUIDE);
   if (!fs.existsSync(source)) return null;
-  return { "AGENTS.md": `${MARK}\n\n${fs.readFileSync(source, "utf8")}`, "CLAUDE.md": `${MARK}\n@AGENTS.md\n` };
+  // CLAUDE.md holds the same text rather than importing AGENTS.md: Claude Code started in a
+  // lane would ask, per directory, to allow an import from outside it.
+  const text = `${MARK}\n\n${fs.readFileSync(source, "utf8")}`;
+  return { "AGENTS.md": text, "CLAUDE.md": text };
 }
 
-// Writes the workspace AGENTS.md and a CLAUDE.md that imports it. A file that lk did not
+// Writes the workspace AGENTS.md and a CLAUDE.md with the same text. A file that lk did not
 // write is kept unless `force`. Returns the names written; null when the store has no guide.
 export function syncWorkspace(project, storeDir, { force = false } = {}) {
   if (!project.workspace) throw new UsageError("this checkout is not in a workspace folder: lk config migrate --workspace <dir> makes one");

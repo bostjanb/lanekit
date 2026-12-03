@@ -8,6 +8,9 @@ and command behaviour may change between minor versions.
 
 ### Fixed
 
+- `lk workspace sync` writes the guide text into the workspace `CLAUDE.md` instead of an
+  `@AGENTS.md` import. Claude Code started in a lane saw the import as one from outside its
+  working directory and asked, for each lane, to allow it, which stopped background workers.
 - A gap command in a project without a gap register names the store setting
   (`lk config set gaps '{"dir":"docs/gaps","prefix":"GAP"}'`) instead of `lanekit.json`, which
   no longer holds the settings of a store project. `docs/gaps.md` says where the setting lives.

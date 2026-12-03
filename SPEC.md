@@ -137,7 +137,8 @@ next to a settings file it converts nothing and says to run `lk config migrate`.
 moves the machine file's lanes of the project into the workspace `lanekit.json` (6.1),
 printing `moved lanes <names> from <machine file> to <file>`. Then it writes `AGENTS.md` in
 the workspace from
-`config/agents/AGENTS.md` of the store, and a `CLAUDE.md` that imports it with `@AGENTS.md`.
+`config/agents/AGENTS.md` of the store, and `CLAUDE.md` with the same text
+(not an `@AGENTS.md` import, which Claude Code started in a lane asks to allow).
 Both start with a line that marks them as written by lk. A file without that line is not
 overwritten (exit 2) unless `--force`. `lk sync` does the same when the store has the
 guide, and prints a refusal as a warning. Outside a workspace, and without the guide and

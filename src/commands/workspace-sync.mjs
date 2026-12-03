@@ -7,7 +7,7 @@ import { removeOld } from "./config-migrate.mjs";
 
 export const meta = {
   usage: "lk workspace sync [--force]",
-  summary: "Convert the old .lanekit/workspace.json to lanekit.json and move the machine file's lanes into it; write the workspace AGENTS.md from the store's guide, and a CLAUDE.md that imports it",
+  summary: "Convert the old .lanekit/workspace.json to lanekit.json and move the machine file's lanes into it; write the workspace AGENTS.md from the store's guide, and a CLAUDE.md with the same text",
   mode: "read",
   options: { force: { type: "boolean" } },
 };
