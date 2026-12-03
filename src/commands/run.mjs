@@ -96,7 +96,7 @@ export const sleepsFile = (home) => path.join(home, "host", "sleeps.json");
 export function readSleeps(home) {
   try {
     const list = JSON.parse(fs.readFileSync(sleepsFile(home), "utf8"));
-    return Array.isArray(list) ? list.filter((s) => typeof s?.from === "string" && typeof s?.to === "string") : [];
+    return Array.isArray(list) ? list.filter((s) => typeof s?.from === "string" && typeof s?.to === "string" && Array.isArray(s.claims)) : [];
   } catch {
     return [];
   }
@@ -134,11 +134,19 @@ async function oneLane(ctx) {
   const rctx = { ...ctx, lane, actor: laneActor(ctx.machine, lane) };
   const { awake, watch } = ctx;
   const enabled = readProfile(ctx.store.dir, ctx.machine.machine, ctx.project)?.keepAwake !== false;
+  // Work this lane may take now: not while the machine or project is paused or a dev lane is
+  // busy, which the tick would only rest on, so the host is not held awake once per poll.
+  const ready = (state) => {
+    const view = hostView(ctx.machine, ctx.home);
+    if (pausedNow(pauseOf(ctx.machine, ctx.home, ctx.store.dir, view)) || notWorked(view, ctx.machine, ctx.project.project)) return false;
+    if (laneKind(lane) === "dev" && laneBusy({ ...rctx, state }, lane)) return false;
+    return workerTasks(rctx, state, laneKind(lane)).length > 0;
+  };
   const look = () => {
     const state = ctx.store.load({ strict: false });
     const claims = claimedTasks(state, (by) => by === rctx.actor).map((r) => r.stem);
     watch(claims);
-    awake.set(enabled && (claims.length > 0 || fs.existsSync(runFiles(ctx.home, ctx.project.project, lane.name).journal) || workerTasks(rctx, state, laneKind(lane)).length > 0));
+    awake.set(enabled && (claims.length > 0 || fs.existsSync(runFiles(ctx.home, ctx.project.project, lane.name).journal) || ready(state)));
   };
   if (ctx.values.once) {
     try {

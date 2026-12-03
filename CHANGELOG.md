@@ -26,7 +26,9 @@ and command behaviour may change between minor versions.
 
 - On macOS the worker holds `caffeinate -i -s -w <pid>` while the machine holds claims or a
   task is running, and releases it when idle, so the host no longer idle-sleeps in the middle
-  of a night's work. A machine profile's `keepAwake: false` turns it off. The worker records
+  of a night's work; with `--lane` it holds it while that lane has a claim, a journal or a
+  task it may take now, not while paused. A machine profile's `keepAwake: false` turns it
+  off. The worker records
   each time the host slept while it held claims, and `lk worker status` shows those of the
   last 24 hours.
 

@@ -86,7 +86,7 @@ test("sleepWatch records a sleep of a minute or more while claims were held, wit
   assert.deepEqual(readSleeps(home), [{ from: new Date(clock.wall - 5 * 3600_000).toISOString(), to: new Date(clock.wall).toISOString(), claims: ["DEMO-0001"] }]);
 });
 
-test("lk worker status says when the host slept during a claim in the last day", () => {
+test("lk worker status says when the host slept during a claim in the last day, and skips an entry without claims", () => {
   const env = setup();
   projectRepo(env, { run: { models: { default: "m1" } } });
   const home = path.join(env.root, "home-a");
@@ -95,6 +95,7 @@ test("lk worker status says when the host slept during a claim in the last day",
   const sleeps = [
     { from: at(40), to: at(30), claims: ["DEMO-0009"] },
     { from: at(8), to: at(3), claims: ["DEMO-0001", "DEMO-0002"] },
+    { from: at(2), to: at(1) },
   ];
   fs.writeFileSync(path.join(home, "host", "sleeps.json"), JSON.stringify(sleeps));
   const log = path.join(env.root, "service.log");
@@ -124,8 +125,8 @@ setInterval(() => { try { process.kill(pid, 0); } catch { fs.appendFileSync(${JS
   const bin = path.join(env.root, "caffeinate");
   fs.writeFileSync(bin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fake)} "$@"\n`);
   fs.chmodSync(bin, 0o755);
-  const run = (platform = "darwin") => {
-    const r = lkIn(env, env.proj, ["run", "--once"], "a", { FAKE_SCENARIO: scenario, LANEKIT_CAFFEINATE: bin, LANEKIT_KEEPAWAKE_PLATFORM: platform });
+  const run = (platform = "darwin", args = ["--once"]) => {
+    const r = lkIn(env, env.proj, ["run", ...args], "a", { FAKE_SCENARIO: scenario, LANEKIT_CAFFEINATE: bin, LANEKIT_KEEPAWAKE_PLATFORM: platform });
     assert.equal(r.status, 0, r.stderr);
     return r.stdout.trim();
   };
@@ -157,4 +158,27 @@ test("off macOS the worker runs no caffeinate", () => {
   lkOk(w.env, ["new", "task", "--title", "work", "--lane", "server"]);
   assert.match(w.run("linux"), /^demo:s tick: finished DEMO-0001$/);
   assert.deepEqual(w.calls(), []);
+});
+
+test("one lane: the worker holds caffeinate while the lane claims and releases it after; a pause or keepAwake false does not hold it", () => {
+  const w = world();
+  const lane = (args = []) => w.run("darwin", ["--until-empty", "--lane", "s", ...args]);
+  assert.match(lane(), /^stopped: /);
+  assert.deepEqual(w.calls(), [], "nothing to do: the host may sleep");
+
+  lkOk(w.env, ["new", "task", "--title", "work", "--lane", "server"]);
+  assert.match(lane(), /tick: finished DEMO-0001/);
+  const [held, released] = w.calls();
+  assert.match(held, /^-i -s -w \d+$/);
+  assert.equal(released, "released", "released once the lane has nothing left, before the worker stops");
+
+  lkOk(w.env, ["new", "task", "--title", "later", "--lane", "server"]);
+  lkOk(w.env, ["pause", "--reason", "away"]);
+  assert.match(lane(), /stopped: away$/);
+  assert.equal(w.calls().length, 2, "a paused lane with a task it cannot take does not hold the host awake");
+  lkOk(w.env, ["resume"]);
+
+  lkOk(w.env, ["config", "set", "--machine", "m", "keepAwake", "false"]);
+  assert.match(lane(), /tick: finished DEMO-0002/);
+  assert.equal(w.calls().length, 2, "the profile turned it off");
 });
