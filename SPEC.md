@@ -935,6 +935,10 @@ any other file.
 - A **protected unit** is one with a file on a protected ref: `origin/<integrationBranch>`
   always, and each ref that an entry of `protect` matches, as last fetched. A unit on no
   protected ref is **new**.
+- A protected unit with a file on no protected ref **collides**: the checkout added a
+  migration under a key that a protected ref already uses (two lanes took the same next
+  key, and one landed first). It stays one unit, protected, and its files on no protected
+  ref are its **new files**.
 
 **Settings.** Every key is optional unless the rule says otherwise; `null` is the same as
 absent.
@@ -980,12 +984,15 @@ warning.
 `lk migrations list [--all]` resolves the chains in the working tree of the checkout (1.3;
 tracked files and files not ignored) and prints the protected refs, then per chain its name,
 `dir` and group, the count of units, protected, kept and new units with the key of the last
-protected one, its ledgers, and one line per unit that is new or kept (`--all`: every unit):
-`<key>  <new|protected> [kept]  <files relative to dir>`. It does not fetch: protected means
+protected one, the count of colliding units, its ledgers, and one line per unit that is new,
+kept or colliding (`--all`: every unit): `<key>  <new|protected> [collides] [kept]  <files
+relative to dir>`, followed for a colliding unit by `(new: <its new files>)`. A file that a
+merge or rebase conflict leaves unmerged counts once. It does not fetch: protected means
 on the refs as last fetched, and a base branch that is not fetched is a warning. Without a
 `migrations` block it is a usage error. `--json`: `{ refs, warnings, chains: [{ name, dir,
-group, pattern, ledgers, units: [{ key, files, kept, on, protected, new }], other }] }`, with
-paths from the project root and `on` the protected refs that hold a file of the unit.
+group, pattern, ledgers, units: [{ key, files, kept, on, newFiles, protected, new, collides }], other }] }`,
+with paths from the project root, `on` the protected refs that hold a file of the unit and
+`newFiles` its files on none of them.
 
 ## 8. Runner and recovery
 

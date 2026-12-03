@@ -133,8 +133,11 @@ lk checks the block whenever it reads the settings: a squash mode needs a `verif
 set to `null` is the same as absent. SPEC.md section 7.4 lists every rule.
 
 `lk migrations list` shows what lanekit sees in the checkout: each chain, its ledgers, and the
-units that are new or kept; `--all` shows every unit. A unit on the base branch (or a ref of
-`protect`), as last fetched, is protected; the others are new.
+units that are new, kept or colliding; `--all` shows every unit. A unit on the base branch (or
+a ref of `protect`), as last fetched, is protected; the others are new. When the checkout adds
+a migration under a key the base branch already uses (another lane landed the same number
+first), the unit is protected and `collides`; the list shows it with its new files, so you can
+renumber yours.
 
 ## Machine profiles
 

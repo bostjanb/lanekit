@@ -233,6 +233,7 @@ test("every error of the migrations block is named", () => {
     [{ colour: 1 }, /unknown key "migrations.colour"/],
     [[], /"migrations" must be an object/],
     [{}, /"migrations" needs "chains" or "chainsCommand"/],
+    [{ chains: null }, /"migrations" needs "chains" or "chainsCommand"/],
     [{ chains, chainsCommand: "x" }, /"migrations.chains" and "migrations.chainsCommand" exclude each other/],
     [{ chains: [] }, /"migrations.chains" must be a non-empty list/],
     [{ chains: ["x"] }, /"migrations.chains\[0\]" must be an object/],

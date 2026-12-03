@@ -31,11 +31,11 @@ export function requireMigrations(project) {
   return project.migrations;
 }
 
-// The files of the working tree of a checkout, tracked or not ignored, as paths from its root.
+// The files of the working tree of a checkout, tracked or not ignored, as paths from its root,
+// each once: during a merge or rebase conflict ls-files lists an unmerged path once per stage.
 export function worktreeFiles(cwd) {
-  return git(["ls-files", "-z", "-co", "--exclude-standard"], { cwd })
-    .split("\0")
-    .filter((f) => f !== "" && fs.existsSync(path.join(cwd, f)));
+  const listed = git(["ls-files", "-z", "-co", "--exclude-standard"], { cwd }).split("\0");
+  return [...new Set(listed)].filter((f) => f !== "" && fs.existsSync(path.join(cwd, f)));
 }
 
 // The files under `dirs` at a ref; none for a ref that names no tree (a tag of a blob).
@@ -152,7 +152,9 @@ export function protectedRefs(project, cwd) {
 
 // The migration chains of a checkout's working tree (SPEC 7.4): each chain with its ledgers and
 // units in order, every unit marked kept, protected (`on`: the protected refs that hold one of
-// its files) or new (on no protected ref).
+// its files) or new (on no protected ref). `newFiles` are the files of a unit on no protected
+// ref; a protected unit with some is colliding: the checkout added a unit under a key that a
+// protected ref already uses.
 export function migrationsModel(project, cwd, laneName = null) {
   const m = requireMigrations(project);
   const files = worktreeFiles(cwd);
@@ -172,8 +174,10 @@ export function migrationsModel(project, cwd, laneName = null) {
     const chain = chainUnits(m, c, files, (f) => headLines(path.join(cwd, f)));
     for (const u of chain.units) {
       u.on = [...new Set(u.files.flatMap((f) => on.get(f) ?? []))];
+      u.newFiles = u.files.filter((f) => !on.has(f));
       u.protected = u.on.length > 0;
       u.new = !u.protected;
+      u.collides = u.protected && u.newFiles.length > 0;
     }
     return chain;
   });

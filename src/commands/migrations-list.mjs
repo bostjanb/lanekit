@@ -5,13 +5,13 @@ import { migrationsModel } from "../migrations.mjs";
 
 export const meta = {
   usage: "lk migrations list [--all]",
-  summary: "The migration chains of this checkout: per chain its ledgers and the units that are kept or new (on no protected ref); --all every unit",
+  summary: "The migration chains of this checkout: per chain its ledgers and the units that are kept, new (on no protected ref) or colliding (a new file under a protected key); --all every unit",
   mode: "read",
   options: { all: { type: "boolean" } },
 };
 
 function marks(u) {
-  return [u.new ? "new" : "protected", ...(u.kept ? ["kept"] : [])].join(" ");
+  return [u.new ? "new" : "protected", ...(u.collides ? ["collides"] : []), ...(u.kept ? ["kept"] : [])].join(" ");
 }
 
 export function run(ctx) {
@@ -27,11 +27,11 @@ export function run(ctx) {
     lines.push(
       "",
       `${c.name}  ${c.dir}${c.group ? `  group ${c.group}` : ""}`,
-      `  ${c.units.length} unit${c.units.length === 1 ? "" : "s"}: ${count((u) => u.protected)} protected, ${count((u) => u.kept)} kept, ${count((u) => u.new)} new${lastProtected ? `; last protected ${lastProtected.key}` : ""}`,
+      `  ${c.units.length} unit${c.units.length === 1 ? "" : "s"}: ${count((u) => u.protected)} protected, ${count((u) => u.kept)} kept, ${count((u) => u.new)} new, ${count((u) => u.collides)} colliding${lastProtected ? `; last protected ${lastProtected.key}` : ""}`,
     );
     if (c.ledgers.length) lines.push(`  ledgers: ${c.ledgers.map(rel).join(", ")}`);
     for (const u of c.units) {
-      if (ctx.values.all || u.new || u.kept) lines.push(`  ${u.key}  ${marks(u)}  ${u.files.map(rel).join(", ")}`);
+      if (ctx.values.all || u.new || u.kept || u.collides) lines.push(`  ${u.key}  ${marks(u)}  ${u.files.map(rel).join(", ")}${u.collides ? `  (new: ${u.newFiles.map(rel).join(", ")})` : ""}`);
     }
   }
   if (model.chains.length === 0) lines.push("", "no chains");

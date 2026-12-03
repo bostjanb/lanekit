@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -33,7 +34,7 @@ function settle(env, migrations) {
 }
 
 const list = (env, args = []) => JSON.parse(lkOk(env, ["migrations", "list", "--json", ...args]));
-const units = (chain) => chain.units.map((u) => `${u.key}${u.protected ? " protected" : ""}${u.new ? " new" : ""}${u.kept ? " kept" : ""}`);
+const units = (chain) => chain.units.map((u) => `${u.key}${u.protected ? " protected" : ""}${u.new ? " new" : ""}${u.collides ? " collides" : ""}${u.kept ? " kept" : ""}`);
 
 test("keys of digits order as numbers, dotted keys segment by segment, others as strings", () => {
   const sort = (keys) => [...keys].sort(compareKeys);
@@ -64,11 +65,50 @@ test("a chain's units are grouped by key, a ledger outside its dir is found, and
   assert.deepEqual(core.units[0].on, ["origin/main"]);
   const text = lkOk(env, ["migrations", "list"]);
   assert.match(text, /^protected: origin\/main$/m);
-  assert.match(text, /^ {2}2 units: 1 protected, 0 kept, 1 new; last protected 0001$/m);
+  assert.match(text, /^ {2}2 units: 1 protected, 0 kept, 1 new, 0 colliding; last protected 0001$/m);
   assert.match(text, /^ {2}ledgers: meta\/_journal\.json, \.\.\/schema\.rb$/m);
   assert.match(text, /^ {2}0002 {2}new {2}0002_more\.sql, meta\/0002_snapshot\.json$/m);
   assert.doesNotMatch(text, /0001_init/);
   assert.match(lkOk(env, ["migrations", "list", "--all"]), /^ {2}0001 {2}protected {2}0001_init\.sql, meta\/0001_snapshot\.json$/m);
+});
+
+test("a key that the base branch and the checkout both use is one protected unit that collides, listed with its new files", () => {
+  const env = project({ chains: [{ name: "core", dir: "db" }], adapter: "numbered" }, { "db/0001_a.sql": "a\n", "db/0002_main.sql": "main\n" });
+  git(env.proj, "checkout", "-q", "-b", "lane", "HEAD~1");
+  write(env.proj, { "db/0002_lane.sql": "lane\n" });
+  commitAll(env.proj, "lane");
+  git(env.proj, "rebase", "-q", "origin/main");
+  const [core] = list(env).chains;
+  assert.deepEqual(units(core), ["0001 protected", "0002 protected collides"]);
+  assert.deepEqual(core.units[1].files, ["db/0002_lane.sql", "db/0002_main.sql"]);
+  assert.deepEqual(core.units[1].newFiles, ["db/0002_lane.sql"]);
+  assert.deepEqual(core.units[0].newFiles, []);
+  const text = lkOk(env, ["migrations", "list"]);
+  assert.match(text, /^ {2}2 units: 2 protected, 0 kept, 0 new, 1 colliding; last protected 0002$/m);
+  assert.match(text, /^ {2}0002 {2}protected collides {2}0002_lane\.sql, 0002_main\.sql {2}\(new: 0002_lane\.sql\)$/m);
+  assert.doesNotMatch(text, /0001_a/);
+});
+
+test("a checkout in the middle of a rebase conflict lists each conflicted file once", () => {
+  const env = project(
+    { chains: [{ name: "core", dir: "db", units: "(?:^|/)(\\d{4})_[^/]*$", ledgers: ["meta/_journal.json"] }] },
+    { "db/0001_a.sql": "a\n", "db/meta/_journal.json": "1\n" },
+  );
+  git(env.proj, "checkout", "-q", "-b", "lane");
+  write(env.proj, { "db/0002_lane.sql": "lane\n", "db/meta/0002_snapshot.json": "lane\n", "db/meta/_journal.json": "1\nlane\n" });
+  commitAll(env.proj, "lane");
+  git(env.proj, "checkout", "-q", "main");
+  write(env.proj, { "db/0002_main.sql": "main\n", "db/meta/0002_snapshot.json": "main\n", "db/meta/_journal.json": "1\nmain\n" });
+  commitAll(env.proj, "main");
+  git(env.proj, "push", "-q", "origin", "main");
+  git(env.proj, "checkout", "-q", "lane");
+  const r = spawnSync("git", ["rebase", "-q", "origin/main"], { cwd: env.proj, encoding: "utf8" });
+  assert.notEqual(r.status, 0, "the rebase stops on the conflict");
+  assert.match(git(env.proj, "ls-files", "-u"), /_journal\.json/);
+  const [core] = list(env).chains;
+  assert.deepEqual(core.ledgers, ["db/meta/_journal.json"]);
+  assert.deepEqual(core.units[1].files, ["db/0002_lane.sql", "db/0002_main.sql", "db/meta/0002_snapshot.json"]);
+  assert.match(lkOk(env, ["migrations", "list"]), /^ {2}ledgers: meta\/_journal\.json$/m);
 });
 
 test("a glob dir gives one chain per folder, named by the segment, and keys order as numbers", () => {
