@@ -1,6 +1,5 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { Refused } from "./errors.mjs";
 
@@ -31,14 +30,12 @@ const SLACK = darwin ? 2 : 0;
 const same = (a, b) => (typeof a === "number" && typeof b === "number" ? Math.abs(a - b) <= SLACK : a === b);
 
 let boot;
-// What tells this boot of the machine from the others: the boot id on Linux, the boot time in
-// seconds on macOS (no process to spawn), null elsewhere.
+// What tells this boot of the machine from the others: the boot id on Linux, null elsewhere.
+// macOS has no boot id: its boot time (kern.boottime) moves when the wall clock is stepped, as
+// after a wake, so a live holder would look like one from an earlier boot. There the start time
+// alone decides; `ps` reports it in absolute time, which a step does not move.
 export function bootId() {
-  if (boot === undefined) {
-    if (linux) boot = quiet(() => readProc("/proc/sys/kernel/random/boot_id"));
-    else if (darwin) boot = Math.round(Date.now() / 1000 - os.uptime());
-    else boot = null;
-  }
+  if (boot === undefined) boot = linux ? quiet(() => readProc("/proc/sys/kernel/random/boot_id")) : null;
   return boot;
 }
 

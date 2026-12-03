@@ -555,8 +555,11 @@ Every command module exports `meta.usage` and `meta.summary`. `lk help`, `lk --h
 A lock file contains a pid and, on a second line, a JSON object with the holder's `boot` and
 `start` beside whatever the user of the lock records. On Linux `boot` is
 `/proc/sys/kernel/random/boot_id` and `start` field 22 of `/proc/<pid>/stat`, compared exactly.
-On macOS both are seconds since the epoch, the boot time from the uptime and the start of
-another process from `ps -o lstart=`, and match within 2 seconds. A process takes its own start
+On macOS a lock records no `boot`: the boot time moves when the wall clock is stepped, as
+after a wake, and would make a live holder look like one from an earlier boot. There `start`
+alone decides; it is seconds since the epoch, for another process from `ps -o lstart=`, which a
+clock step does not move, and matches within 2 seconds. A `boot` recorded by an older lk is
+ignored on macOS. A process takes its own start
 when lk loads, from its uptime, and not when it takes its first lock: the uptime runs on the
 monotonic clock, which drifts seconds from the wall clock over days. Taking a lock spawns no
 process; judging a live holder on macOS runs one `ps`. A lock is stale and is replaced
