@@ -583,10 +583,12 @@ Every command module exports `meta.usage` and `meta.summary`. `lk help`, `lk --h
 
 ### 4.4 Locks
 
-A lock file contains a pid and, on a second line, a JSON object with the holder's `boot` (the
-boot id of the machine: `/proc/sys/kernel/random/boot_id` on Linux, `kern.bootsessionuuid` on
-macOS) and `start` (when the process started: field 22 of `/proc/<pid>/stat` on Linux, `ps -o
-lstart=` on macOS) beside whatever the user of the lock records. A lock is stale and is replaced
+A lock file contains a pid and, on a second line, a JSON object with the holder's `boot` and
+`start` beside whatever the user of the lock records. On Linux `boot` is
+`/proc/sys/kernel/random/boot_id` and `start` field 22 of `/proc/<pid>/stat`, compared exactly.
+On macOS both are seconds since the epoch, the boot time from the uptime and the start of
+another process from `ps -o lstart=`, and match within 2 seconds. Taking a lock spawns no
+process; judging a live holder on macOS runs one `ps`. A lock is stale and is replaced
 when it names no pid, its pid is not alive, its pid is a thread and not a process (Linux
 accepts a thread id in `kill(pid, 0)`), its `boot` differs from the current boot id, or the
 current start time of its pid differs from `start`. A lock without `boot` or `start` (an older

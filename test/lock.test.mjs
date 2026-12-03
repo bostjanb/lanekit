@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -42,6 +42,21 @@ test("a lock of a running holder from this boot is held", () => {
   assert.equal(r.release, undefined);
   assert.equal(r.holder.pid, process.pid);
   assert.deepEqual(r.lines, []);
+});
+
+test("a lock another running process took is held", async () => {
+  const dir = home();
+  const lock = new URL("../src/lock.mjs", import.meta.url).href;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", `const { tryLock } = await import(${JSON.stringify(lock)}); tryLock(${JSON.stringify(dir)}, "demo.lock", { actor: "server:b" }); process.stdout.write("held"); setTimeout(() => {}, 30000);`], { stdio: ["ignore", "pipe", "inherit"] });
+  try {
+    await new Promise((resolve) => child.stdout.once("data", resolve));
+    const r = attempt(dir);
+    assert.equal(r.release, undefined);
+    assert.equal(r.holder.pid, child.pid);
+    assert.deepEqual(r.lines, []);
+  } finally {
+    child.kill("SIGKILL");
+  }
 });
 
 test("a lock holding only a live pid is held as before", () => {

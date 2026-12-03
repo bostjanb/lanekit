@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { Refused } from "./errors.mjs";
 
@@ -23,34 +24,46 @@ function quiet(fn) {
 }
 
 const readProc = (p) => fs.readFileSync(p, "utf8").trim();
-const run = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LC_ALL: "C" } }).trim();
+const linux = process.platform === "linux";
+const darwin = process.platform === "darwin";
+// macOS gives times in whole seconds only, so they match within this many seconds.
+const SLACK = darwin ? 2 : 0;
+const same = (a, b) => (typeof a === "number" && typeof b === "number" ? Math.abs(a - b) <= SLACK : a === b);
 
 let boot;
-// An id that changes with every boot of the machine, or null where none is known.
+// What tells this boot of the machine from the others: the boot id on Linux, the boot time in
+// seconds on macOS (no process to spawn), null elsewhere.
 export function bootId() {
   if (boot === undefined) {
-    if (process.platform === "linux") boot = quiet(() => readProc("/proc/sys/kernel/random/boot_id"));
-    else if (process.platform === "darwin") boot = quiet(() => run("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"]));
+    if (linux) boot = quiet(() => readProc("/proc/sys/kernel/random/boot_id"));
+    else if (darwin) boot = Math.round(Date.now() / 1000 - os.uptime());
     else boot = null;
   }
   return boot;
 }
 
-// When the process `pid` started, as an opaque string that stays the same for its life, or null.
+// When the process `pid` started, a value that stays the same for its life, or null: clock
+// ticks after boot on Linux, seconds since the epoch on macOS.
 export function startOf(pid) {
-  if (process.platform === "linux") {
+  if (linux) {
     return quiet(() => {
       const stat = readProc(`/proc/${pid}/stat`);
-      return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+      return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]);
     });
   }
-  if (process.platform === "darwin") return quiet(() => run("/bin/ps", ["-o", "lstart=", "-p", String(pid)]));
+  if (darwin) {
+    if (pid === process.pid) return Math.floor(Date.now() / 1000 - process.uptime());
+    return quiet(() => {
+      const lstart = execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LC_ALL: "C" } });
+      return Date.parse(lstart.trim()) / 1000;
+    });
+  }
   return null;
 }
 
 // The process a Linux thread id belongs to, when `pid` is a thread and not a process.
 function threadOf(pid) {
-  if (process.platform !== "linux") return null;
+  if (!linux) return null;
   const tgid = quiet(() => Number(/^Tgid:\s*(\d+)$/m.exec(readProc(`/proc/${pid}/status`))[1]));
   return tgid && tgid !== pid ? tgid : null;
 }
@@ -66,10 +79,10 @@ function staleness(holder) {
   const thread = threadOf(pid);
   if (thread) return `that pid is now a thread of pid ${thread}`;
   const now = bootId();
-  if (info?.boot && now && info.boot !== now) return "it was taken before the last boot";
+  if (info?.boot && now && !same(info.boot, now)) return "it was taken before the last boot";
   if (info?.start) {
     const start = startOf(pid);
-    if (start && start !== info.start) return "that pid is now another process";
+    if (start && !same(start, info.start)) return "that pid is now another process";
   }
   return null;
 }
