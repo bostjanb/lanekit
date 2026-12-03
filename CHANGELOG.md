@@ -12,6 +12,12 @@ and command behaviour may change between minor versions.
   this machine, has a heartbeat record or holds a claim. An actor that only the history of the
   store names, such as a removed lane or a bare machine name, no longer shows as an idle lane;
   its work stays in the figures of its machine. In JSON each machine gains `idleSince`.
+- A lock records the boot id of the machine and the start time of its holder beside the pid,
+  and is stale when the boot id differs, when its pid is now another process or a thread of
+  one (Linux accepts a thread id in `kill 0`), or when it names no pid. A lane locked by a pid
+  from before a reboot is no longer held until somebody removes the lock by hand. Taking over
+  a stale lock writes one line to standard error that names the old holder and the reason.
+
 - `lk workspace sync` writes the guide text into the workspace `CLAUDE.md` instead of an
   `@AGENTS.md` import. Claude Code started in a lane saw the import as one from outside its
   working directory and asked, for each lane, to allow it, which stopped background workers.
