@@ -65,7 +65,7 @@ test("a profile's keepAwake is true or false, and absent unless set", () => {
   assert.throws(() => parse({ keepAwake: "yes" }), /"keepAwake" must be true or false/);
 });
 
-test("sleepWatch records a sleep of a minute or more while claims were held, with those claims", () => {
+test("sleepWatch records a sleep of a minute or more while claims were held, with those claims, and none without", () => {
   const env = setup({ init: false });
   const home = path.join(env.root, "home");
   const clock = { wall: 1_800_000_000_000, mono: 0 };
@@ -76,8 +76,9 @@ test("sleepWatch records a sleep of a minute or more while claims were held, wit
   };
   watch([]);
   step(30_000, 3 * 3600_000);
+  watch([]);
+  assert.deepEqual(readSleeps(home), [], "nothing was claimed before or after it slept");
   watch(["DEMO-0001"]);
-  assert.deepEqual(readSleeps(home), [], "nothing was claimed when it slept");
   step(30_000, 50_000);
   watch(["DEMO-0001"]);
   assert.deepEqual(readSleeps(home), [], "under a minute is clock drift, not sleep");
@@ -104,15 +105,28 @@ test("lk worker status says when the host slept during a claim in the last day, 
   assert.equal(r.stdout.trim(), `worker: idle (pid 99), launchd agent\nthe host slept ${sleeps[1].from} to ${sleeps[1].to} (5h) while it held DEMO-0001, DEMO-0002`);
 });
 
+test("sleepWatch records a sleep when only the look after it held claims, with the claims of both looks", () => {
+  const env = setup({ init: false });
+  const home = path.join(env.root, "home");
+  const clock = { wall: 1_800_000_000_000, mono: 0 };
+  const watch = sleepWatch(home, { wall: () => clock.wall, mono: () => clock.mono });
+  watch(["DEMO-0002"]);
+  clock.mono += 2 * 3600_000;
+  clock.wall += 7 * 3600_000;
+  watch(["DEMO-0001", "DEMO-0002"]);
+  assert.deepEqual(readSleeps(home).map((s) => s.claims), [["DEMO-0002", "DEMO-0001"]]);
+});
+
 // A project with one lane and a fake agent; caffeinate is a script that logs its arguments
 // and "released" when it is stopped.
-function world() {
+function world(stepOf = () => ({})) {
   const env = setup();
   projectRepo(env, { run: { models: { default: "m1" } } });
   writeMachine(env, { runner: { bin: RUNNER, minFreeMemMb: 0, minFreeDiskGb: 0 } });
   makeLane(env, "s", ["--kind", "server"]);
   const scenario = path.join(env.root, "scenario.json");
-  fs.writeFileSync(scenario, JSON.stringify({ steps: ["f.txt", "g.txt"].map((file) => ({ commit: [{ file }], outcome: { status: "done", summary: "ok" } })) }));
+  const skew = path.join(env.root, "skew");
+  fs.writeFileSync(scenario, JSON.stringify({ steps: ["f.txt", "g.txt"].map((file) => ({ commit: [{ file }], outcome: { status: "done", summary: "ok" }, ...stepOf(skew) })) }));
   const log = path.join(env.root, "caffeinate.log");
   const fake = path.join(env.root, "caffeinate.mjs");
   fs.writeFileSync(fake, `import fs from "node:fs";
@@ -126,7 +140,7 @@ setInterval(() => { try { process.kill(pid, 0); } catch { fs.appendFileSync(${JS
   fs.writeFileSync(bin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fake)} "$@"\n`);
   fs.chmodSync(bin, 0o755);
   const run = (platform = "darwin", args = ["--once"]) => {
-    const r = lkIn(env, env.proj, ["run", ...args], "a", { FAKE_SCENARIO: scenario, LANEKIT_CAFFEINATE: bin, LANEKIT_KEEPAWAKE_PLATFORM: platform });
+    const r = lkIn(env, env.proj, ["run", ...args], "a", { FAKE_SCENARIO: scenario, LANEKIT_CAFFEINATE: bin, LANEKIT_KEEPAWAKE_PLATFORM: platform, LANEKIT_CLOCK_SKEW: skew });
     assert.equal(r.status, 0, r.stderr);
     return r.stdout.trim();
   };
@@ -181,4 +195,14 @@ test("one lane: the worker holds caffeinate while the lane claims and releases i
   lkOk(w.env, ["config", "set", "--machine", "m", "keepAwake", "false"]);
   assert.match(lane(), /tick: finished DEMO-0002/);
   assert.equal(w.calls().length, 2, "the profile turned it off");
+});
+
+test("one lane: a sleep while the agent of a tick that claims and finishes runs is recorded with its task", () => {
+  // The agent moves the wall clock 5 hours ahead of the monotonic one: the host slept.
+  const w = world((skew) => ({ shell: `echo ${5 * 3600_000} > '${skew}'` }));
+  lkOk(w.env, ["new", "task", "--title", "work", "--lane", "server"]);
+  assert.match(w.run("linux", ["--until-empty", "--lane", "s"]), /tick: finished DEMO-0001/);
+  const sleeps = readSleeps(path.join(w.env.root, "home-a"));
+  assert.deepEqual(sleeps.map((s) => s.claims), [["DEMO-0001"]]);
+  assert.ok(Date.parse(sleeps[0].to) - Date.parse(sleeps[0].from) >= 5 * 3600_000 - 60_000);
 });

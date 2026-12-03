@@ -45,9 +45,10 @@ and command behaviour may change between minor versions.
   task is running, and releases it when idle, so the host no longer idle-sleeps in the middle
   of a night's work; with `--lane` it holds it while that lane has a claim, a journal or a
   task it may take now, not while paused. A machine profile's `keepAwake: false` turns it
-  off. The worker records
-  each time the host slept while it held claims, and `lk worker status` shows those of the
-  last 24 hours.
+  off. The worker records each time the host slept while the machine held claims (at the
+  look before or after the sleep, and right after each tick with the task it worked, so a
+  task claimed and landed while the host slept counts), and `lk worker status` shows those
+  of the last 24 hours.
 - A machine profile may hold `whenIdle.gaps` (`max`, `severity`, `paths`, `tier`), which
   replaces the project's `run.whenIdle.gaps` on that machine; `max` 0 turns the idle gap work
   off there. `lk config set --machine <name> whenIdle.gaps.max 0` sets it from any machine.
