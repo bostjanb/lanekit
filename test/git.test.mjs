@@ -23,7 +23,10 @@ async function deadRemote(t) {
 
 function withEnv(t, vars) {
   const before = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
-  Object.assign(process.env, vars);
+  for (const [k, v] of Object.entries(vars)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
   t.after(() => {
     for (const [k, v] of Object.entries(before)) {
       if (v === undefined) delete process.env[k];
@@ -88,7 +91,7 @@ test("a hung ssh under git does not outlast the time limit", (t) => {
 test("ssh gets keepalives and a connect timeout unless the user's ssh config sets them", (t) => {
   const env = setup({ init: false });
   const { bin, log } = fakeSsh(env, { hang: false });
-  withEnv(t, { PATH: `${bin}:${process.env.PATH}`, HOME: env.root, GIT_SSH_COMMAND: "", GIT_SSH: "" });
+  withEnv(t, { PATH: `${bin}:${process.env.PATH}`, HOME: env.root, GIT_SSH_COMMAND: undefined, GIT_SSH: undefined });
   const args = () => {
     const text = fs.readFileSync(log, "utf8");
     fs.rmSync(log);
@@ -103,6 +106,12 @@ test("ssh gets keepalives and a connect timeout unless the user's ssh config set
   const seen = args();
   assert.doesNotMatch(seen, /ServerAliveInterval/);
   assert.match(seen, /-o ServerAliveCountMax=4 -o ConnectTimeout=20 /);
+
+  const own = path.join(env.root, "own");
+  git(env.root, "init", "-q", own);
+  git(own, "config", "core.sshCommand", "ssh -o BatchMode=yes");
+  gitTry(["ls-remote", "ssh://server/demo.git"], { cwd: own });
+  assert.doesNotMatch(args(), /ServerAlive|ConnectTimeout/);
 
   withEnv(t, { GIT_SSH_COMMAND: "ssh -o BatchMode=yes" });
   gitTry(["ls-remote", "ssh://server/demo.git"]);
