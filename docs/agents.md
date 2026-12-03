@@ -30,6 +30,7 @@ prompt files are passed to the adapter as they are; the runner does not interpre
   name,                       // string, the key in the registry
   defaultBin,                 // string, the executable name when runner.bin is not set
   costUnit,                   // string or absent, the unit of `cost` (for claude-code: "usd")
+  envFile,                    // string or absent, the variable through which the agent sources a file before each shell command
   newSession(),               // -> string
   command({ bin, session, resume, prompt, model, maxTurns }), // -> { argv }
   classify({ code, stdout, stderr }),                         // -> result
@@ -43,6 +44,12 @@ prompt files are passed to the adapter as they are; the runner does not interpre
   start with a session and true for every later start with the same session. The runner puts
   the machine's `wrap` prefix in front of `argv` and runs it in the lane directory. The agent
   gets no standard input. All flags of the agent CLI live here and nowhere else.
+- `envFile` (optional) names the environment variable through which the agent sources a
+  shell file before each shell command it runs (for claude-code: `CLAUDE_ENV_FILE`). When it
+  is set and the machine has heavy prefixes, the runner writes `<lane>.shim.sh`, which sources
+  the agent's own file of that variable if one was set and puts the heavy shim first on `PATH`
+  again, and points the variable at it (SPEC 13.5). Without it the shim is only first on the
+  `PATH` the agent starts with, which a shell profile may reorder.
 - `classify(...)` reads the finished process and returns:
 
 | Field | Meaning |
@@ -92,6 +99,8 @@ is. Select the old agent again to finish that run, or delete the journal to disc
 
 `src/agents/claude-code.mjs`.
 
+- `envFile` is `CLAUDE_ENV_FILE`, which Claude Code sources before each Bash command, after
+  the shell profile.
 - `newSession()` is a random UUID.
 - `command(...)` builds `<bin> -p <prompt> --model <model> --max-turns <n> --output-format json
   --permission-mode auto`, then `--session-id <session>` on a start or `--resume <session>` on
@@ -106,7 +115,8 @@ is. Select the old agent again to finish that run, or delete the journal to disc
 
 ## Writing another adapter
 
-1. Add `src/agents/<name>.mjs` exporting an object with the six members above.
+1. Add `src/agents/<name>.mjs` exporting an object with the members above
+   (`costUnit` and `envFile` are optional).
 2. Register it in `src/agents/index.mjs`.
 3. Test it in isolation like `test/agents.test.mjs`: the argument vector for a start and a
    resume, and `classify` for success, a plain failure, each limit phrasing, a stated reset

@@ -25,7 +25,7 @@ import { writeStatusPage } from "./status-page.mjs";
 import { resolveModel } from "./tiers.mjs";
 import { shortOf } from "./resources.mjs";
 import { expandCommand } from "./shell.mjs";
-import { heavyOf, hold } from "./heavy.mjs";
+import { agentEnv, heavyOf, hold } from "./heavy.mjs";
 import { FULL_SET, profileRefusal } from "./profile.mjs";
 import { survey } from "./bundle.mjs";
 import { waitingLine } from "./lock.mjs";
@@ -246,7 +246,8 @@ async function runAgent(t, j, { model, prompt }) {
     maxTurns: t.run.maxTurns,
   });
   t.log(`agent ${resume ? "resume" : "start"} session=${j.sessionId} model=${model}`);
-  const r = await exec([...t.wrap, ...argv], { cwd: lane.path, env: { ...process.env, ...t.ctx.env } });
+  const env = agentEnv(heavyOf(t.ctx), path.join(t.files.dir, `${lane.name}.shim`), { ...process.env, ...t.ctx.env }, { envFile: t.agent.envFile });
+  const r = await exec([...t.wrap, ...argv], { cwd: lane.path, env });
   const c = t.agent.classify(r);
   appendLog(t.files.log, `agent exit ${r.code}${c.summary ? `: ${c.summary}` : ""}${r.stderr ? `\n${r.stderr}` : ""}`);
   j.turns += c.turns;

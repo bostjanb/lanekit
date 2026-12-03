@@ -1,6 +1,5 @@
-import { spawn } from "node:child_process";
 import { UsageError } from "../errors.mjs";
-import { HEAVY_LOCK, envWith, heldNames } from "../heavy.mjs";
+import { HEAVY_LOCK, envWith, heldNames, runChild } from "../heavy.mjs";
 import { waitLock, waitingLine } from "../lock.mjs";
 
 const USAGE = "lk exclusive [--name <lock>] [--wait <seconds>] -- <command...>";
@@ -11,25 +10,6 @@ export const meta = {
   mode: "none",
   options: { name: { type: "string" }, wait: { type: "string" } },
 };
-
-function runChild(argv, env) {
-  return new Promise((resolve) => {
-    const child = spawn(argv[0], argv.slice(1), { stdio: "inherit", env });
-    const forward = (signal) => child.kill(signal);
-    process.on("SIGINT", forward);
-    process.on("SIGTERM", forward);
-    const done = (code) => {
-      process.off("SIGINT", forward);
-      process.off("SIGTERM", forward);
-      resolve(code);
-    };
-    child.on("error", (e) => {
-      process.stderr.write(`lk: cannot run ${argv[0]}: ${e.message}\n`);
-      done(127);
-    });
-    child.on("close", (code, signal) => done(code ?? (signal ? 128 + (({ SIGINT: 2, SIGTERM: 15, SIGKILL: 9 })[signal] ?? 1) : 1)));
-  });
-}
 
 export async function run(ctx) {
   const argv = ctx.positionals;
