@@ -104,20 +104,37 @@ export function readSleeps(home) {
 
 // The monotonic clock stops while the host sleeps (macOS and Linux) and the wall clock does
 // not, so a wall clock that moved a minute further than the monotonic one is a sleep. One that
-// happened while this machine held claims is recorded, with the claims, for lk worker status.
+// happened while this machine held claims, at the look before it or the one after, is recorded,
+// with the claims of both, for lk worker status.
 export function sleepWatch(home, clock = { wall: () => Date.now(), mono: () => performance.now() }) {
   let last = null;
   return (claims) => {
     const now = { wall: clock.wall(), mono: clock.mono() };
     const slept = last ? now.wall - last.wall - (now.mono - last.mono) : 0;
-    if (slept >= SLEPT_MS && last.claims.length) {
+    const held = last ? [...new Set([...last.claims, ...claims])] : [];
+    if (slept >= SLEPT_MS && held.length) {
       const file = sleepsFile(home);
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      const entry = { from: new Date(now.wall - slept).toISOString(), to: new Date(now.wall).toISOString(), claims: last.claims };
+      const entry = { from: new Date(now.wall - slept).toISOString(), to: new Date(now.wall).toISOString(), claims: held };
       fs.writeFileSync(file, `${JSON.stringify([...readSleeps(home), entry].slice(-KEEP_SLEEPS), null, 2)}\n`);
     }
     last = { ...now, claims };
   };
+}
+
+// Tests set LANEKIT_CLOCK_SKEW to a file holding milliseconds the wall clock is ahead, so a fake
+// agent can make the host seem to have slept while it ran.
+function testClock(env = process.env) {
+  const file = env.LANEKIT_CLOCK_SKEW;
+  if (!file) return undefined;
+  const skew = () => {
+    try {
+      return Number(fs.readFileSync(file, "utf8")) || 0;
+    } catch {
+      return 0;
+    }
+  };
+  return { wall: () => Date.now() + skew(), mono: () => performance.now() };
 }
 
 const stopped = () => ({ text: live.parking ? "stopped; the running tasks are parked" : "stopped; the journal is kept", json: { status: "stopped-by-signal" } });
@@ -142,16 +159,23 @@ async function oneLane(ctx) {
     if (laneKind(lane) === "dev" && laneBusy({ ...rctx, state }, lane)) return false;
     return workerTasks(rctx, state, laneKind(lane)).length > 0;
   };
+  // The machine's claims, as the multi-lane worker sees them (8.13), so a sleep while another
+  // lane holds a task counts too.
+  const held = (state) => machineClaims(state, ctx.machine).map((r) => r.stem);
   const look = () => {
     const state = ctx.store.load({ strict: false });
     const claims = claimedTasks(state, (by) => by === rctx.actor).map((r) => r.stem);
-    watch(claims);
+    watch(held(state));
     awake.set(enabled && (claims.length > 0 || fs.existsSync(runFiles(ctx.home, ctx.project.project, lane.name).journal) || ready(state)));
   };
+  // A look right after the tick, with the task it worked: a tick that claims and lands holds
+  // no claim at the looks around it, and the host may have slept while its agent ran.
+  const after = (r) => watch([...new Set([...held(ctx.store.load({ strict: false })), ...(r.id ? [r.id] : [])])]);
   if (ctx.values.once) {
     try {
       look();
       const r = await tick(rctx);
+      after(r);
       return { text: line(r), json: r };
     } catch (e) {
       if (e instanceof Stopped) return stopped();
@@ -163,6 +187,7 @@ async function oneLane(ctx) {
     try {
       look();
       r = await tick(rctx);
+      after(r);
     } catch (e) {
       if (e instanceof Stopped) break;
       r = { status: "error", note: e.message.split("\n")[0] };
@@ -362,7 +387,7 @@ export async function run(ctx) {
   if (ctx.positionals.length) throw new UsageError(`usage: ${meta.usage}`);
   ctx.scope = makeScope(ctx.values);
   ctx.awake = keepAwake();
-  ctx.watch = sleepWatch(ctx.home);
+  ctx.watch = sleepWatch(ctx.home, testClock());
   const off = installSignals();
   try {
     if (ctx.values.lane || (ctx.lane && workerLane(ctx.lane))) {

@@ -1314,10 +1314,14 @@ caffeinate also ends with the worker, so a crash leaves no assertion. A profile'
 
 **Sleeps during a claim.** At each look the worker compares how far the wall clock and the
 monotonic clock (which stops while the host sleeps, on macOS and Linux) moved since the last
-look. When the wall clock moved at least 60 seconds further and the machine held claims at
-the last look, it appends `{ from, to, claims }` to `$LANEKIT_HOME/host/sleeps.json` (the last
-20 are kept); `to` is the look after the wake, so both ends are late by at most one poll. An
-entry without a `from`, a `to` or a `claims` list is ignored.
+look. When the wall clock moved at least 60 seconds further and the machine held claims (any
+lane of it, also with `--lane`) at the last look or at this one, it appends
+`{ from, to, claims }`, `claims` the ids of both looks, to `$LANEKIT_HOME/host/sleeps.json`
+(the last 20 are kept); `to` is the look after the wake, so both ends are late by at most one
+poll. With one lane the worker also looks right after each tick, counting the task the tick
+worked as held, because a tick that claims and lands a task holds no claim at the looks
+around it. An entry without a `from`, a `to` or a `claims` list is ignored. Tests set
+`LANEKIT_CLOCK_SKEW` to a file holding the milliseconds the wall clock is ahead.
 
 ## 9. Progress and forecast, dashboard, reports
 
