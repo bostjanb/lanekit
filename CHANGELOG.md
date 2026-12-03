@@ -12,8 +12,9 @@ and command behaviour may change between minor versions.
   `LANEKIT_GIT_TIMEOUT_SEC` (default 120 s, a clone ten times that, 0 turns it off; a value
   that is not a number of seconds is refused). A connection that died while the
   machine slept made a store fetch wait for hours and froze `lk run`; now the sync fails with
-  one line naming the remote and the limit, and the worker goes on; a push that runs out of
-  time is not retried. ssh gets keepalives and a connect timeout
+  one line naming the remote and the limit, without the user and password of a remote URL,
+  and a worker with more projects goes on with the others; a push that runs out of time is not
+  retried. ssh gets keepalives and a connect timeout
   (`ServerAliveInterval=15`, `ServerAliveCountMax=4`, `ConnectTimeout=20`) unless
   `~/.ssh/config`, `GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand` chooses them. See SPEC 4.1.
 

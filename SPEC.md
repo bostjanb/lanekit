@@ -520,11 +520,16 @@ everywhere else lk runs git, has a time limit of `LANEKIT_GIT_TIMEOUT_SEC` secon
 included. A `clone` carries the whole history and gets ten times the limit (default 1200 s).
 Git is stopped at the limit and the command fails with one line that names the remote,
 `git fetch with origin (<url>) did not finish within 120 s (raise LANEKIT_GIT_TIMEOUT_SEC for
-a large transfer)`; a sync that fails this way prints no slow-sync line. A push in the sync
-that runs out of time fails the sync at once instead of being retried. A value of
+a large transfer)`; a sync that fails this way prints no slow-sync line. A user and password
+in a remote URL (`https://user:token@server/demo.git`) are left out of the line. A push in the
+sync that runs out of time fails the sync at once instead of being retried. A value of
 `LANEKIT_GIT_TIMEOUT_SEC` that is not a number of seconds, 0 or more, is refused with
-`LANEKIT_GIT_TIMEOUT_SEC must be a number of seconds, 0 or more, not "<value>"` (exit 1). The worker notes the line for that project
-and goes on with the others. A store write whose push runs out of time resets the checkout to
+`LANEKIT_GIT_TIMEOUT_SEC must be a number of seconds, 0 or more, not "<value>"` (exit 1). When
+the worker serves more than one project and the store fetch of one runs out of time, it notes
+the line for that project and goes on with the others. When no project is left that pass (one
+project, or all of them out of time), `lk run` still stops with `lk run needs a project with a
+"run" block and a land branch: <project>: <line>`, even while ticks are running; it does
+not yet wait and try again on the next pass. A store write whose push runs out of time resets the checkout to
 the fetched branch and adds `; the change may not have been published, check and run again`:
 the push may have arrived, and the next sync fetches it back if it did. A caller that runs
 the command without needing it to succeed treats a timeout as a failed command.

@@ -72,7 +72,22 @@ function remoteOf(args, cwd) {
   const name = args.slice(1).find((a, i, rest) => !a.startsWith("-") && !/^(-b|--branch|-o|--origin|--depth)$/.test(rest[i - 1]));
   if (!name) return "the default remote";
   const url = args[0] === "clone" ? "" : quiet(["remote", "get-url", ...(args[0] === "push" ? ["--push"] : []), name], cwd);
-  return url ? `${name} (${url})` : name;
+  return url ? `${bare(name)} (${bare(url)})` : bare(name);
+}
+
+// A remote URL without its user and password, so a token in https://user:token@server/
+// stays out of the message, the worker log and the run notes.
+function bare(remote) {
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(remote)) return remote;
+  try {
+    const u = new URL(remote);
+    if (!u.username && !u.password) return remote;
+    u.username = "";
+    u.password = "";
+    return u.href;
+  } catch {
+    return remote.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/i, "$1");
+  }
 }
 
 export function gitTry(args, { cwd } = {}) {

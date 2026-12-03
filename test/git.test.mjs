@@ -60,6 +60,24 @@ test("a fetch from a remote that never answers fails within the time limit and n
   assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
 });
 
+test("the time limit message leaves out the user and password of a remote URL", async (t) => {
+  const env = setup({ init: false });
+  const port = new URL(await deadRemote(t)).port;
+  const secret = `http://user:token@127.0.0.1:${port}/demo.git`;
+  const shown = `http://127.0.0.1:${port}/demo.git`;
+  const repo = path.join(env.root, "repo");
+  git(env.root, "init", "-q", repo);
+  git(repo, "remote", "add", "origin", secret);
+  withEnv(t, { LANEKIT_GIT_TIMEOUT_SEC: "1", GIT_TERMINAL_PROMPT: "0" });
+  const fetched = gitTry(["fetch", "--quiet", "origin"], { cwd: repo });
+  assert.equal(fetched.timedOut, true);
+  assert.ok(fetched.stderr.startsWith(`git fetch with origin (${shown}) did not finish within 1 s`), fetched.stderr);
+  const listed = gitTry(["ls-remote", secret], { cwd: repo });
+  assert.equal(listed.timedOut, true);
+  assert.ok(listed.stderr.startsWith(`git ls-remote with ${shown} did not finish within 1 s`), listed.stderr);
+  for (const r of [fetched, listed]) assert.ok(!r.stderr.includes("token"), r.stderr);
+});
+
 test("push and ls-remote have the time limit too; local commands have none", async (t) => {
   const env = setup({ init: false });
   const url = await deadRemote(t);
