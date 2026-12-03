@@ -1,3 +1,7 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { waitLock, waitLockSync, waitingLine } from "./lock.mjs";
 
 export const HELD_ENV = "LANEKIT_EXCLUSIVE_HELD";
@@ -29,4 +33,61 @@ export async function hold(heavy, line, { onWait = tell, between } = {}) {
   if (!isHeavy(heavy, line) || heldNames().includes(HEAVY_LOCK)) return { release: () => {}, env: process.env };
   const release = await waitLock(heavy.home, slotNames(heavy.slots), { info: holderInfo(heavy, line), onWait, between });
   return { release, env: envWith(HEAVY_LOCK) };
+}
+
+export function runChild(argv, env) {
+  return new Promise((resolve) => {
+    const child = spawn(argv[0], argv.slice(1), { stdio: "inherit", env });
+    const forward = (signal) => child.kill(signal);
+    process.on("SIGINT", forward);
+    process.on("SIGTERM", forward);
+    const done = (code) => {
+      process.off("SIGINT", forward);
+      process.off("SIGTERM", forward);
+      resolve(code);
+    };
+    child.on("error", (e) => {
+      process.stderr.write(`lk: cannot run ${argv[0]}: ${e.message}\n`);
+      done(127);
+    });
+    child.on("close", (code, signal) => done(code ?? (signal ? 128 + (({ SIGINT: 2, SIGTERM: 15, SIGKILL: 9 })[signal] ?? 1) : 1)));
+  });
+}
+
+// The PATH shim of an agent (SPEC 13.5): one script per first word of the heavy prefixes,
+// each running src/shim/heavy-shim.mjs, which waits for the heavy slot like lk precheck.
+export const SHIM_ENV = "LANEKIT_HEAVY_SHIM";
+const SHIM = fileURLToPath(new URL("./shim/heavy-shim.mjs", import.meta.url));
+const quote = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
+
+export const shimNames = (prefixes) => [...new Set(prefixes.map((p) => p.trim().split(/\s+/)[0]).filter((w) => /^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(w)))];
+
+function writeAtomic(file, text, mode) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, text, { mode });
+  fs.renameSync(tmp, file);
+}
+
+// The environment an agent runs in: the shim directory first on PATH, the heavy settings in
+// LANEKIT_HEAVY_SHIM, and the heavy slot not marked as held. `envFile` names the variable
+// through which the agent sources a file before each shell command (Claude Code:
+// CLAUDE_ENV_FILE), so a shell profile that reorders PATH cannot put the shim behind.
+export function agentEnv(heavy, dir, env, { envFile = null } = {}) {
+  const names = shimNames(heavy?.prefixes ?? []);
+  const held = heldNames(env).filter((n) => n !== HEAVY_LOCK);
+  const out = { ...env, [HELD_ENV]: held.join(",") };
+  if (!held.length) delete out[HELD_ENV];
+  if (!names.length) return out;
+  fs.mkdirSync(dir, { recursive: true });
+  for (const name of fs.readdirSync(dir)) if (!names.includes(name)) fs.rmSync(path.join(dir, name), { force: true });
+  for (const name of names) writeAtomic(path.join(dir, name), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(SHIM)} ${quote(dir)} ${quote(name)} "$@"\n`, 0o755);
+  out.PATH = `${dir}${path.delimiter}${env.PATH ?? ""}`;
+  out[SHIM_ENV] = JSON.stringify({ home: heavy.home, actor: heavy.actor, prefixes: heavy.prefixes, slots: heavy.slots });
+  if (envFile) {
+    const file = `${dir}.sh`;
+    const own = env[envFile] && env[envFile] !== file ? `. ${quote(env[envFile])}\n` : "";
+    writeAtomic(file, `${own}export PATH=${quote(dir)}:"$PATH"\n`, 0o644);
+    out[envFile] = file;
+  }
+  return out;
 }

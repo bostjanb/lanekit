@@ -24,6 +24,12 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- The worker starts an agent with a PATH shim: a command the agent runs that matches the
+  machine's heavy prefixes (`pnpm`, `npx`, `vitest`, `turbo` ...) waits for the heavy slot
+  like `lk precheck`, with the waiting line on standard error. `lk precheck`, a gate or
+  `lk exclusive` run by the agent take the slot once; the commands they start do not wait for
+  it again. For Claude Code the shim is put first on `PATH` again through `CLAUDE_ENV_FILE`;
+  an adapter names such a variable in its new optional `envFile` member (`docs/agents.md`).
 - A machine profile may hold `whenIdle.gaps` (`max`, `severity`, `paths`, `tier`), which
   replaces the project's `run.whenIdle.gaps` on that machine; `max` 0 turns the idle gap work
   off there. `lk config set --machine <name> whenIdle.gaps.max 0` sets it from any machine.

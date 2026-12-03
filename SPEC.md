@@ -919,6 +919,9 @@ The runner drives the agent through an adapter (`src/agents/`, contract in `docs
 An adapter is an object with `name`, `defaultBin`, `newSession()`, `command({ bin, session,
 resume, prompt, model, maxTurns })` returning `{ argv }`, and `classify({ code, stdout,
 stderr })` returning `{ ok, limit, turnLimit, lostSession, retryAt, errorText, summary, turns, cost }`.
+It may also have `envFile`: the name of the environment variable through which the agent
+sources a file before each shell command (Claude Code: `CLAUDE_ENV_FILE`). When it is set and
+the machine has heavy prefixes, the runner points that variable at `<lane>.shim.sh` (13.5).
 The runner owns the phases, the journal and the pause; the adapter owns every flag of the
 agent CLI and the reading of its output. Only `claude-code` exists. Sections 8.4 and 8.8
 describe it.
@@ -2316,6 +2319,27 @@ under the lock `heavy` automatically, with the same waiting line. With `heavySlo
 machine profile (1.4) they take the first free of the locks `heavy`, `heavy-2` to
 `heavy-N`, and wait when all are held. When the lock `heavy` is
 already held by an ancestor (`LANEKIT_EXCLUSIVE_HELD`), no second lock is taken.
+
+The runner starts an agent with a PATH shim, so a heavy command the agent runs itself takes
+the slot too. Before each agent run it writes the directory
+`$LANEKIT_HOME/runs/<project>/<lane>.shim` with one executable per first word of the heavy
+prefixes (a word of letters, digits, `.`, `_`, `+`, `-`; for `pnpm test` and `npx vitest`
+the files `pnpm` and `npx`), removes the other files there, and puts the directory first on
+the agent's `PATH`; the heavy settings go in `LANEKIT_HEAVY_SHIM` (JSON `{ home, actor,
+prefixes, slots }`), and `heavy` is removed from the `LANEKIT_EXCLUSIVE_HELD` the agent
+inherits. A shim file runs the real command, the first one of that name on `PATH` outside the
+shim directory (127 and `<name>: command not found` without one). When the command line,
+the name and its arguments joined by spaces, starts with a heavy prefix and `heavy` is not in
+`LANEKIT_EXCLUSIVE_HELD`, it first takes a heavy slot as above, with the waiting line on
+standard error, and passes `heavy` in `LANEKIT_EXCLUSIVE_HELD` to the command; otherwise it
+runs the command at once. Streams, exit code and signals are those of `lk exclusive`. So
+`lk precheck`, a gate or `lk exclusive` run by the agent take the slot once, and the heavy
+commands they start go through the shim without waiting for themselves. Without heavy
+prefixes there is no shim. For Claude Code the runner also writes `<lane>.shim.sh` and sets
+`CLAUDE_ENV_FILE` to it: it sources the agent's own `CLAUDE_ENV_FILE`, if one was set, and
+puts the shim directory first on `PATH` again, since Claude Code sources it before each Bash
+command, after the shell profile, which may reorder `PATH`. A shell builtin, or a command run
+by its full path, does not go through the shim.
 
 ### 13.6 `lk precheck`
 
