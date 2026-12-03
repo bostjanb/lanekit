@@ -1392,7 +1392,9 @@ script that is run in its place and `LANEKIT_SERVICE_PLATFORM` to `linux` or `da
 `caffeinate -i -s -w <its pid>` (no idle sleep, and no system sleep on AC power) while the
 machine holds claims (any lane of it, any project served) or a tick is running, and kills it
 when a look at the projects finds neither; with one lane (`--lane`, or run in a lane) it holds
-it while that lane holds a claim, has a journal or has a task it may take. With `-w`
+it while that lane holds a claim, has a journal or has a task it may take now: not while the
+machine or the project is paused or not assigned here, nor while a dev lane is busy, so a
+lane that only rests is not held awake once per poll. With `-w`
 caffeinate also ends with the worker, so a crash leaves no assertion. A profile's
 `keepAwake: false` (1.4) turns this off; on other platforms nothing is run, and a missing
 `caffeinate` is tried once. Tests set `LANEKIT_KEEPAWAKE_PLATFORM` and `LANEKIT_CAFFEINATE`
@@ -1402,7 +1404,8 @@ caffeinate also ends with the worker, so a crash leaves no assertion. A profile'
 monotonic clock (which stops while the host sleeps, on macOS and Linux) moved since the last
 look. When the wall clock moved at least 60 seconds further and the machine held claims at
 the last look, it appends `{ from, to, claims }` to `$LANEKIT_HOME/host/sleeps.json` (the last
-20 are kept); `to` is the look after the wake, so both ends are late by at most one poll.
+20 are kept); `to` is the look after the wake, so both ends are late by at most one poll. An
+entry without a `from`, a `to` or a `claims` list is ignored.
 
 ## 9. Progress and forecast, dashboard, reports
 
