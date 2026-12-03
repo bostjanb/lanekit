@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { UsageError } from "./errors.mjs";
 
 export class GitError extends Error {
   constructor(args, result) {
@@ -13,10 +14,19 @@ export class GitError extends Error {
 export class GitTimeout extends Error {}
 
 const NETWORK = new Set(["fetch", "push", "pull", "ls-remote", "clone"]);
+// A clone carries the whole history, so it gets this many times the limit.
+const CLONE_FACTOR = 10;
 const KEEPALIVES = { ServerAliveInterval: 15, ServerAliveCountMax: 4, ConnectTimeout: 20 };
 
 // The time limit of a network git command, in milliseconds; 0 means none.
-export const networkTimeoutMs = () => Number(process.env.LANEKIT_GIT_TIMEOUT_SEC ?? 120) * 1000;
+export function networkTimeoutMs() {
+  const text = (process.env.LANEKIT_GIT_TIMEOUT_SEC ?? "").trim();
+  if (text === "") return 120_000;
+  if (!/^\d+(\.\d+)?$/.test(text)) {
+    throw new UsageError(`LANEKIT_GIT_TIMEOUT_SEC must be a number of seconds, 0 or more, not ${JSON.stringify(text)}`);
+  }
+  return Math.round(Number(text) * 1000);
+}
 
 function run(args, cwd, env, timeout) {
   return execFileSync("git", args, {
@@ -67,13 +77,13 @@ function remoteOf(args, cwd) {
 
 export function gitTry(args, { cwd } = {}) {
   const network = NETWORK.has(args[0]);
-  const limit = network ? networkTimeoutMs() : 0;
+  const limit = network ? networkTimeoutMs() * (args[0] === "clone" ? CLONE_FACTOR : 1) : 0;
   try {
     const stdout = run(args, cwd, network ? sshEnv(cwd) : {}, limit || undefined);
     return { code: 0, stdout, stderr: "" };
   } catch (e) {
     if (limit && e.code === "ETIMEDOUT") {
-      const stderr = `git ${args[0]} gave up after ${limit / 1000} s without an answer from ${remoteOf(args, cwd)}`;
+      const stderr = `git ${args[0]} with ${remoteOf(args, cwd)} did not finish within ${limit / 1000} s (raise LANEKIT_GIT_TIMEOUT_SEC for a large transfer)`;
       return { code: 124, stdout: String(e.stdout ?? ""), stderr, timedOut: true };
     }
     if (e.status === undefined || e.status === null) throw e;
