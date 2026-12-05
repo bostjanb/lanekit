@@ -181,20 +181,27 @@ test("a lock without a pid is taken over", () => {
 test("a ps start time in the hour repeated when daylight saving time ends is read the same in every zone", () => {
   const lock = new URL("../src/lock.mjs", import.meta.url).href;
   const script = `const { lstartSeconds } = await import(${JSON.stringify(lock)}); process.stdout.write(String(lstartSeconds("Sun Nov  1 01:30:00 2026\\n")));`;
-  for (const TZ of ["UTC", "America/New_York", "Europe/Ljubljana"]) {
+  for (const TZ of ["UTC", "America/New_York", "Europe/Berlin"]) {
     const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env: { ...process.env, TZ } });
     assert.equal(r.stdout, String(Date.UTC(2026, 10, 1, 1, 30) / 1000), `TZ=${TZ}`);
   }
   assert.equal(lstartSeconds("garbage"), null);
 });
 
-test("on macOS the start of another process matches its own start in a zone with daylight saving time", { skip: !darwin && "not macOS" }, async () => {
+test("on macOS another lk running in a zone with daylight saving time sees the start a holder records for itself", { skip: !darwin && "not macOS" }, async () => {
   const lock = new URL("../src/lock.mjs", import.meta.url).href;
-  const script = `const { startOf } = await import(${JSON.stringify(lock)}); process.stdout.write(String(startOf(process.pid))); setTimeout(() => {}, 30000);`;
-  const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, TZ: "America/New_York" } });
+  const holder = `const { startOf } = await import(${JSON.stringify(lock)}); process.stdout.write(String(startOf(process.pid))); setTimeout(() => {}, 30000);`;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", holder], { stdio: ["ignore", "pipe", "inherit"] });
   try {
     const own = Number(await new Promise((resolve) => child.stdout.once("data", resolve)));
-    assert.ok(Math.abs(startOf(child.pid) - own) <= 2, `own ${own}, seen ${startOf(child.pid)}`);
+    // The zone that matters is the one of the process that runs ps, so the observer runs in one
+    // that is never UTC, whatever the zone of the test runner.
+    const observer = `const { startOf } = await import(${JSON.stringify(lock)}); process.stdout.write(String(startOf(${child.pid})));`;
+    for (const TZ of ["America/New_York", "Asia/Tokyo"]) {
+      const r = spawnSync(process.execPath, ["--input-type=module", "-e", observer], { encoding: "utf8", env: { ...process.env, TZ } });
+      const seen = Number(r.stdout);
+      assert.ok(Math.abs(seen - own) <= 2, `TZ=${TZ}: own ${own}, seen ${r.stdout}`);
+    }
   } finally {
     child.kill("SIGKILL");
   }
