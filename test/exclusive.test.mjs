@@ -12,12 +12,40 @@ const lockFile = (env, name = "heavy") => path.join(env.root, "home-a", "locks",
 const logOf = (env) => path.join(env.root, "log.txt");
 const lines = (env) => (fs.existsSync(logOf(env)) ? fs.readFileSync(logOf(env), "utf8").trim().split("\n") : []);
 const sh = (env, script) => ["exclusive", "--", "sh", "-c", script.replaceAll("LOG", logOf(env))];
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const waitingLineOf = (stderr) => waitFor(() => /waiting for .*\n/.test(stderr()), "the waiting line");
+const exitOf = (child) => waitFor(() => child.exitCode !== null, "the waiter to exit");
 
-test("a second lane waits for the first, says so once, and runs after it", async () => {
+// Holds the lock until release() kills the command out of its sleep, however slowly the other processes start.
+async function hold(t, env) {
+  const pidFile = `${logOf(env)}.pid`;
+  const holder = lkSpawn(env, env.proj, sh(env, "sleep 600 & echo $! > LOG.pid; echo a1 >> LOG; wait; echo a2 >> LOG"));
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    if (fs.existsSync(pidFile)) process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGKILL");
+    else holder.child.kill("SIGKILL");
+  };
+  t.after(release);
+  await waitFor(() => lines(env).includes("a1"), "holder");
+  return { ...holder, release };
+}
+
+function waiter(t, env, args) {
+  const w = lkSpawn(env, env.proj, args);
+  t.after(() => w.child.kill("SIGKILL"));
+  return w;
+}
+
+test("a second lane waits for the first, says so once, and runs after it", async (t) => {
   const env = setup();
-  const first = lkSpawn(env, env.proj, sh(env, "echo a1 >> LOG; sleep 1.5; echo a2 >> LOG"));
-  await waitFor(() => lines(env).includes("a1"), "first command to start");
-  const second = lkSpawn(env, env.proj, sh(env, "echo b >> LOG"));
+  const first = await hold(t, env);
+  const second = waiter(t, env, sh(env, "echo b >> LOG"));
+  await waitingLineOf(second.stderr);
+  await sleep(1000); // several polls of the lock, so a repeated line would show
+  assert.deepEqual(lines(env), ["a1"]);
+  first.release();
   const r2 = await second.done;
   const r1 = await first.done;
   assert.equal(r1.status, 0);
@@ -25,7 +53,7 @@ test("a second lane waits for the first, says so once, and runs after it", async
   assert.deepEqual(lines(env), ["a1", "a2", "b"]);
   const waits = r2.stderr.trim().split("\n").filter((l) => l.startsWith("waiting for "));
   assert.equal(waits.length, 1);
-  assert.match(waits[0], /^waiting for tester \(sh -c echo a1 >> .*log\.txt; sleep 1\.5; echo a2 >> .*log\.txt\) since \d{4}-\d\d-\d\dT/);
+  assert.match(waits[0], /^waiting for tester \(sh -c sleep 600 .*echo a2 >> .*log\.txt\) since \d{4}-\d\d-\d\dT/);
   assert.equal(fs.existsSync(lockFile(env)), false);
 });
 
@@ -51,33 +79,33 @@ test("a lock whose holder died is taken over without waiting", async () => {
   assert.doesNotMatch(r.stderr, /waiting for/);
 });
 
-test("a holder killed without cleanup frees the lock for the next lane", async () => {
+test("a holder killed without cleanup frees the lock for the next lane", async (t) => {
   const env = setup();
-  const first = lkSpawn(env, env.proj, sh(env, "echo a1 >> LOG; echo $$ > LOG.pid; exec sleep 30"));
-  await waitFor(() => lines(env).includes("a1") && fs.existsSync(lockFile(env)), "holder");
+  const first = await hold(t, env);
   const pid = Number(fs.readFileSync(lockFile(env), "utf8").split("\n")[0]);
-  const second = lkSpawn(env, env.proj, sh(env, "echo b >> LOG"));
-  await new Promise((resolve) => setTimeout(resolve, 1000));
+  const second = waiter(t, env, sh(env, "echo b >> LOG"));
+  await waitingLineOf(second.stderr);
   assert.equal(second.child.exitCode, null);
   assert.deepEqual(lines(env), ["a1"]);
   process.kill(pid, "SIGKILL");
+  await exitOf(second.child);
   const r2 = await second.done;
   assert.equal(r2.status, 0);
-  assert.match(r2.stderr, /waiting for tester \(sh -c echo a1/);
-  assert.ok(lines(env).includes("b"));
-  process.kill(Number(fs.readFileSync(`${logOf(env)}.pid`, "utf8")), "SIGKILL");
+  assert.match(r2.stderr, /waiting for tester \(sh -c sleep 600/);
+  assert.deepEqual(lines(env), ["a1", "b"]);
+  first.release();
   await first.done;
 });
 
-test("--wait gives up with exit 2 and names the holder; another lock name does not block", async () => {
+test("--wait gives up with exit 2 and names the holder; another lock name does not block", async (t) => {
   const env = setup();
-  const first = lkSpawn(env, env.proj, sh(env, "echo a1 >> LOG; sleep 3"));
-  await waitFor(() => lines(env).includes("a1"), "holder");
+  const first = await hold(t, env);
   const r = lk(env, ["exclusive", "--wait", "1", "--", "echo", "never"]);
   assert.equal(r.status, 2);
-  assert.match(r.stderr, /gave up after 1s waiting for tester \(sh -c echo a1/);
+  assert.match(r.stderr, /gave up after 1s waiting for tester \(sh -c sleep 600/);
   assert.doesNotMatch(r.stdout, /never/);
   assert.equal(lk(env, ["exclusive", "--name", "other", "--", "echo", "free"]).stdout, "free\n");
+  first.release();
   await first.done;
 });
 
@@ -99,34 +127,38 @@ test("usage errors", () => {
 const gate = (env, home, command, prefixes) => `import { runCommands } from ${JSON.stringify(path.join(ROOT, "src", "shell.mjs"))};
 runCommands([${JSON.stringify(command)}], ${JSON.stringify(env.proj)}, "a", "main", { home: ${JSON.stringify(home)}, actor: "m:b", prefixes: ${JSON.stringify(prefixes)} });`;
 
-test("a gate or precheck command that matches runner.heavy takes the machine lock automatically, one that does not matching never waits", async () => {
+const gateArgs = (env, home, command, prefixes) => ["--input-type=module", "-e", gate(env, home, command, prefixes)];
+
+test("a gate or precheck command that matches runner.heavy takes the machine lock automatically, one that does not matching never waits", async (t) => {
   const env = setup();
   const home = path.join(env.root, "home-a");
-  const first = lkSpawn(env, env.proj, sh(env, "echo a1 >> LOG; sleep 1.5; echo a2 >> LOG"));
-  await waitFor(() => lines(env).includes("a1"), "holder");
-  const free = spawnSync(process.execPath, ["--input-type=module", "-e", gate(env, home, `echo free >> ${logOf(env)}`, ["pnpm run test"])], { encoding: "utf8" });
+  const first = await hold(t, env);
+  const free = spawnSync(process.execPath, gateArgs(env, home, `echo free >> ${logOf(env)}`, ["pnpm run test"]), { encoding: "utf8", timeout: 60000 });
   assert.equal(free.status, 0, free.stderr);
   assert.deepEqual(lines(env), ["a1", "free"]);
-  const heavy = spawn(process.execPath, ["--input-type=module", "-e", gate(env, home, `echo heavy >> ${logOf(env)}`, ["echo heavy"])], { stdio: ["ignore", "pipe", "pipe"] });
+  const heavy = spawn(process.execPath, gateArgs(env, home, `echo heavy >> ${logOf(env)}`, ["echo heavy"]), { stdio: ["ignore", "pipe", "pipe"] });
+  t.after(() => heavy.kill("SIGKILL"));
   let err = "";
   heavy.stderr.on("data", (d) => (err += d));
-  await new Promise((resolve) => heavy.on("close", resolve));
+  const closed = new Promise((resolve) => heavy.on("close", resolve));
+  await waitingLineOf(() => err);
+  assert.deepEqual(lines(env), ["a1", "free"]);
+  first.release();
+  assert.equal(await closed, 0, err);
   assert.deepEqual(lines(env), ["a1", "free", "a2", "heavy"]);
-  assert.match(err, /^waiting for tester \(sh -c echo a1/);
+  assert.match(err, /^waiting for tester \(sh -c sleep 600/);
   await first.done;
   assert.equal(fs.existsSync(lockFile(env)), false);
 });
 
-test("a gate command inside a process that already holds the heavy lock does not wait for itself", async () => {
+test("a gate command inside a process that already holds the heavy lock does not wait for itself", async (t) => {
   const env = setup();
   const home = path.join(env.root, "home-a");
-  const first = lkSpawn(env, env.proj, sh(env, "echo a1 >> LOG; sleep 2"));
-  await waitFor(() => lines(env).includes("a1"), "holder");
-  const began = Date.now();
-  const r = spawnSync(process.execPath, ["--input-type=module", "-e", gate(env, home, `echo inside >> ${logOf(env)}`, ["echo inside"])], { encoding: "utf8", env: { ...process.env, LANEKIT_EXCLUSIVE_HELD: "other,heavy" } });
+  const first = await hold(t, env);
+  const r = spawnSync(process.execPath, gateArgs(env, home, `echo inside >> ${logOf(env)}`, ["echo inside"]), { encoding: "utf8", env: { ...process.env, LANEKIT_EXCLUSIVE_HELD: "other,heavy" }, timeout: 60000 });
   assert.equal(r.status, 0, r.stderr);
-  assert.ok(Date.now() - began < 1500);
   assert.deepEqual(lines(env), ["a1", "inside"]);
   assert.doesNotMatch(r.stderr, /waiting for/);
+  first.release();
   await first.done;
 });
