@@ -43,6 +43,14 @@ export function bootId() {
 // monotonic clock, which drifts from the wall clock by seconds over days.
 const ownStart = darwin ? Math.floor(Date.now() / 1000 - process.uptime()) : null;
 
+// Seconds since the epoch of a `ps -o lstart=` time that ps printed with TZ=UTC. Read as UTC,
+// never as local time: local time repeats an hour when daylight saving time ends, so the same
+// text would name two instants an hour apart.
+export const lstartSeconds = (text) => {
+  const t = Date.parse(`${text.trim()} UTC`);
+  return Number.isFinite(t) ? t / 1000 : null;
+};
+
 // When the process `pid` started, a value that stays the same for its life, or null: clock
 // ticks after boot on Linux, seconds since the epoch on macOS.
 export function startOf(pid) {
@@ -55,8 +63,8 @@ export function startOf(pid) {
   if (darwin) {
     if (pid === process.pid) return ownStart;
     return quiet(() => {
-      const lstart = execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LC_ALL: "C" } });
-      return Date.parse(lstart.trim()) / 1000;
+      const lstart = execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LC_ALL: "C", TZ: "UTC" } });
+      return lstartSeconds(lstart);
     });
   }
   return null;
