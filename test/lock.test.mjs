@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { bootId, startOf, tryLock } from "../src/lock.mjs";
+import { bootId, lstartSeconds, startOf, tryLock } from "../src/lock.mjs";
 
 const home = () => fs.mkdtempSync(path.join(os.tmpdir(), "lk-lock-"));
 const lockPath = (dir, name = "demo.lock") => path.join(dir, "locks", name);
@@ -93,7 +93,7 @@ test("a lock whose pid is now another process is stale", { skip: !startOf(proces
 
 const darwin = process.platform === "darwin";
 
-test("a lock taken in a boot whose time differs by more than the slack is stale", { skip: !bootId() && "no boot id on this platform" }, () => {
+test("a lock whose boot id differs is stale", { skip: !bootId() && "no boot id on this platform" }, () => {
   const dir = home();
   plant(dir, process.pid, { actor: "server:a", boot: bootId() + 10, start: startOf(process.pid) ?? undefined });
   const r = attempt(dir);
@@ -176,4 +176,26 @@ test("a lock without a pid is taken over", () => {
   const r = attempt(dir);
   assert.equal(typeof r.release, "function");
   assert.deepEqual(r.lines, ["took over the stale lock demo.lock of pid ?: it names no pid"]);
+});
+
+test("a ps start time in the hour repeated when daylight saving time ends is read the same in every zone", () => {
+  const lock = new URL("../src/lock.mjs", import.meta.url).href;
+  const script = `const { lstartSeconds } = await import(${JSON.stringify(lock)}); process.stdout.write(String(lstartSeconds("Sun Nov  1 01:30:00 2026\\n")));`;
+  for (const TZ of ["UTC", "America/New_York", "Europe/Ljubljana"]) {
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env: { ...process.env, TZ } });
+    assert.equal(r.stdout, String(Date.UTC(2026, 10, 1, 1, 30) / 1000), `TZ=${TZ}`);
+  }
+  assert.equal(lstartSeconds("garbage"), null);
+});
+
+test("on macOS the start of another process matches its own start in a zone with daylight saving time", { skip: !darwin && "not macOS" }, async () => {
+  const lock = new URL("../src/lock.mjs", import.meta.url).href;
+  const script = `const { startOf } = await import(${JSON.stringify(lock)}); process.stdout.write(String(startOf(process.pid))); setTimeout(() => {}, 30000);`;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, TZ: "America/New_York" } });
+  try {
+    const own = Number(await new Promise((resolve) => child.stdout.once("data", resolve)));
+    assert.ok(Math.abs(startOf(child.pid) - own) <= 2, `own ${own}, seen ${startOf(child.pid)}`);
+  } finally {
+    child.kill("SIGKILL");
+  }
 });

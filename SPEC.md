@@ -558,7 +558,9 @@ A lock file contains a pid and, on a second line, a JSON object with the holder'
 On macOS a lock records no `boot`: the boot time moves when the wall clock is stepped, as
 after a wake, and would make a live holder look like one from an earlier boot. There `start`
 alone decides; it is seconds since the epoch, for another process from `ps -o lstart=`, which a
-clock step does not move, and matches within 2 seconds. A `boot` recorded by an older lk is
+clock step does not move, and matches within 2 seconds. `ps` runs with `TZ=UTC` and its time is
+read as UTC, never as local time, which names two instants an hour apart in the hour repeated
+when daylight saving time ends. A `boot` recorded by an older lk is
 ignored on macOS. A process takes its own start
 when lk loads, from its uptime, and not when it takes its first lock: the uptime runs on the
 monotonic clock, which drifts seconds from the wall clock over days. Taking a lock spawns no

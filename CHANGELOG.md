@@ -20,8 +20,9 @@ and command behaviour may change between minor versions.
   On macOS a process takes its own start time when lk loads, so a worker that takes its first
   lock days after it started still records the start `ps` reports and is not taken over.
   On macOS the start time alone decides: the boot time moves when the clock is stepped after
-  a wake, which would have let another lk take over a live lock.
-
+  a wake, which would have let another lk take over a live lock. The start `ps` reports is
+  read in UTC, so a holder started in the hour repeated when daylight saving time ends is not
+  judged an hour off and taken over.
 - `lk workspace sync` writes the guide text into the workspace `CLAUDE.md` instead of an
   `@AGENTS.md` import. Claude Code started in a lane saw the import as one from outside its
   working directory and asked, for each lane, to allow it, which stopped background workers.
