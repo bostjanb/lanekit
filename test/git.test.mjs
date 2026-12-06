@@ -192,6 +192,24 @@ test("a store sync whose fetch runs out of time fails with one line that names t
   assert.deepEqual(said, []);
 });
 
+test("a store clone from a remote that never answers fails with the clone line and leaves no store directory", async (t) => {
+  const env = setup();
+  const project = loadProject(env.proj, env.proj);
+  const url = await deadRemote(t);
+  project.store.remote = url;
+  // A home with no store checkout yet, so the sync starts with a clone.
+  const store = createStore(project, path.join(env.root, "home-new"));
+  withEnv(t, { LANEKIT_GIT_TIMEOUT_SEC: "0.1", LANEKIT_SLOW_SYNC_SEC: "0" });
+  const started = Date.now();
+  assert.throws(
+    () => store.sync(),
+    (e) => e instanceof GitTimeout && !e.message.includes("\n") && e.message.startsWith(`git clone with ${url} did not finish within 1 s`),
+  );
+  const took = Date.now() - started;
+  assert.ok(took < 2500, `took ${took} ms`);
+  assert.equal(fs.existsSync(store.dir), false);
+});
+
 test("a store write whose push runs out of time says the change may not be out and keeps the store in step", async (t) => {
   const env = setup();
   const project = loadProject(env.proj, env.proj);

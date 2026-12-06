@@ -34,8 +34,12 @@ export function createStore(project, home) {
     if (fs.existsSync(path.join(dir, ".git"))) return;
     fs.mkdirSync(path.dirname(dir), { recursive: true });
     // Only the store's branch: the remote may be the project's own repository.
-    if (gitTry(["clone", "--quiet", "--single-branch", "--branch", branch, remote, dir]).code === 0) return;
+    const cloned = gitTry(["clone", "--quiet", "--single-branch", "--branch", branch, remote, dir]);
+    if (cloned.code === 0) return;
     fs.rmSync(dir, { recursive: true, force: true });
+    // A clone that ran out of time is not a missing branch: no empty checkout is left behind,
+    // so the next sync clones again with the clone's limit.
+    if (cloned.timedOut) throw new GitTimeout(cloned.stderr);
     git(["init", "--quiet", dir]);
     run(["remote", "add", "origin", remote]);
     run(["config", "remote.origin.fetch", `+refs/heads/${branch}:${remoteRef}`]);

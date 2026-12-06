@@ -19,7 +19,8 @@ and command behaviour may change between minor versions.
   machine slept made a store fetch wait for hours and froze `lk run`; now the sync fails with
   one line naming the remote and the limit, without the user and password of a remote URL,
   and a worker with more projects goes on with the others; a push that runs out of time is not
-  retried. ssh gets keepalives and a connect timeout
+  retried. A first store clone that runs out of time fails with the clone line and leaves no
+  checkout behind, instead of falling back to a fetch with a tenth of the limit. ssh gets keepalives and a connect timeout
   (`ServerAliveInterval=15`, `ServerAliveCountMax=4`, `ConnectTimeout=20`) unless
   `~/.ssh/config`, `GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand` chooses them. See SPEC 4.1.
 - `lk workspace sync` writes the guide text into the workspace `CLAUDE.md` instead of an
