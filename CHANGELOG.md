@@ -13,7 +13,8 @@ and command behaviour may change between minor versions.
   store names, such as a removed lane or a bare machine name, no longer shows as an idle lane;
   its work stays in the figures of its machine. In JSON each machine gains `idleSince`.
 - A network git command (fetch, push, pull, ls-remote, clone) has a time limit,
-  `LANEKIT_GIT_TIMEOUT_SEC` (default 120 s, a clone ten times that, 0 turns it off; a value
+  `LANEKIT_GIT_TIMEOUT_SEC` (default 120 s, a clone ten times that, only 0 turns it off, a positive value is
+  rounded up to whole milliseconds; a value
   that is not a number of seconds is refused). A connection that died while the
   machine slept made a store fetch wait for hours and froze `lk run`; now the sync fails with
   one line naming the remote and the limit, without the user and password of a remote URL,

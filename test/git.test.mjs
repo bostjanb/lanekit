@@ -125,7 +125,7 @@ test("LANEKIT_GIT_TIMEOUT_SEC that is not a number of seconds, 0 or more, is ref
       (e) => e instanceof UsageError && e.message === `LANEKIT_GIT_TIMEOUT_SEC must be a number of seconds, 0 or more, not "${bad}"`,
     );
   }
-  for (const [value, ms] of [[undefined, 120_000], ["", 120_000], ["0", 0], [" 30 ", 30_000], ["1.5", 1500]]) {
+  for (const [value, ms] of [[undefined, 120_000], ["", 120_000], ["0", 0], [" 30 ", 30_000], ["1.5", 1500], ["0.0004", 1]]) {
     withEnv(t, { LANEKIT_GIT_TIMEOUT_SEC: value });
     assert.equal(networkTimeoutMs(), ms, String(value));
   }
