@@ -630,3 +630,39 @@ test("an agent that reports no cost leaves the cost out, and the run and turns a
   assert.equal(fm.frontmatter.agent_cost_unit, undefined);
   assert.deepEqual(fm.usage, { runs: 1, turns: 3, cost: null, costUnit: null, tier: null });
 });
+
+test("with a bundle block a task goes to review on a green precheck without a gate run; without one the gate runs", () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "lk-gate-"));
+  const extra = (more) => ({ precheck: ["test -f a.txt"], ...more });
+  const gate = [`touch ${scratch}/gate-{lane}-ran`];
+  const ran = () => fs.existsSync(path.join(scratch, "gate-s-ran"));
+
+  const bundled = world({ steps: [done], gate, extra: extra({ bundle: {} }) });
+  assert.match(tick(bundled), /tick: finished DEMO-0001/);
+  assert.equal(state(bundled), "review");
+  assert.equal(ran(), false);
+  assert.match(item(bundled), /lane=s model=m1 .* gate=off/);
+  assert.match(item(bundled), /^precheck: passed \S+ [0-9a-f]{40}$/m);
+  assert.ok(hasRemoteRef(bundled, "refs/heads/review/DEMO-0001"));
+
+  const forced = world({ steps: [done], gate, run: { gate: true }, extra: extra({ bundle: {} }) });
+  tick(forced);
+  assert.equal(state(forced), "review");
+  assert.equal(ran(), true);
+  assert.match(item(forced), /gate=pass/);
+  fs.rmSync(path.join(scratch, "gate-s-ran"));
+
+  const plain = world({ steps: [done], gate, extra: extra() });
+  tick(plain);
+  assert.equal(state(plain), "review");
+  assert.equal(ran(), true);
+  assert.match(item(plain), /gate=pass/);
+});
+
+test("run.gate must be true or false", () => {
+  const env = setup();
+  projectRepo(env, { run: { gate: "no" } });
+  const r = lkIn(env, env.proj, ["status"]);
+  assert.notEqual(r.status, 0);
+  assert.match(`${r.stdout}${r.stderr}`, /"run\.gate" must be true or false/);
+});

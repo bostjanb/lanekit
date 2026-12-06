@@ -907,7 +907,9 @@ block and the machine runs the full check set: in a free dev lane, as a process 
 own, when `bundle.min` tasks are ready (default 3), or when at least one is and no lane of
 the project is working or can start a task. A run narrowed with `--plan` does not
 bundle. It does not bundle again until the work
-branch, the base branch or the ready tasks have changed.
+branch, the base branch or the ready tasks have changed. With a `bundle` block the worker
+does not gate each task (`run.gate`, 8.1): a task reaches `review` on its precheck, and the
+bundle gate is its full gate.
 
 ### 7.4 Migration chains
 
@@ -1030,6 +1032,7 @@ Project file `run` block (all keys optional; unknown keys are errors):
 | `whenIdle` | none | `{ "gaps": { "max", "severity", "paths", "tier" } }`; see 8.12 |
 | `pollSec` | 120 | number >= 0; how long the worker waits before it looks at the stores again when no lane ended (8.3) |
 | `reconcile` | `false` | `true`: each tick first runs `lk reconcile --apply` (never `--accept`); a failure is logged and the tick goes on |
+| `gate` | `true` without a `bundle` block, `false` with one | `false`: the gate phase (8.4) runs the `precheck` commands and not the `gate` commands; the bundle gate (7.3) is the one full gate |
 
 In prompt files `{id}`, `{item}` (the item file text), `{lane}`, `{target}` (the land
 branch), `{outcome}` (absolute path of the outcome file), `{result}` (absolute path of the result file, 13.1) and `{findings}` are replaced.
@@ -1180,7 +1183,9 @@ did nothing. An `own` lane without `worker` is refused. The scope options of thi
   the `gate` commands under `wrap`. A
   failure counts as a `fix` review round, with the failing command and the last 200 lines
   of its output as findings. After a successful rebase `base` is the new
-  `origin/<landBranch>`.
+  `origin/<landBranch>`. With `run.gate` `false` (the default when the project has a
+  `bundle` block) the `gate` commands are not run: a green precheck goes to publish, and
+  the run record says `gate=off`.
 - **publish**: `git push --force origin HEAD:refs/heads/review/<id>`; set the item to
   `review` with a run record appended to its body (lane, model, session ids, turns and cost
   summed from the agent results, commit range, review verdict, gate result) and, when the
