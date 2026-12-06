@@ -39,8 +39,9 @@ export function setup({ gaps = false, init = true } = {}) {
 }
 
 export function homeEnv(env, name) {
-  // Reads do not skip the fetch unless a test asks for it (LANEKIT_FRESH_SEC).
-  return { ...process.env, LANEKIT_HOME: path.join(env.root, `home-${name}`), LANEKIT_MACHINE: env.machine, LANEKIT_FRESH_SEC: "0" };
+  // Reads do not skip the fetch unless a test asks for it (LANEKIT_FRESH_SEC). No test worker
+  // starts caffeinate on the machine that runs the suite unless a test asks for a platform.
+  return { ...process.env, LANEKIT_HOME: path.join(env.root, `home-${name}`), LANEKIT_MACHINE: env.machine, LANEKIT_FRESH_SEC: "0", LANEKIT_KEEPAWAKE_PLATFORM: "none" };
 }
 
 export function lk(env, args, name = "a") {

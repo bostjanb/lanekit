@@ -6,7 +6,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { keepAwake, readSleeps, sleepWatch } from "../src/commands/run.mjs";
 import { parseProfile } from "../src/profile.mjs";
-import { lk, lkIn, lkOk, makeLane, projectRepo, setup, waitFor, writeMachine } from "./helpers.mjs";
+import { homeEnv, lk, lkIn, lkOk, makeLane, projectRepo, setup, waitFor, writeMachine } from "./helpers.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER = path.join(HERE, "fake-claude.mjs");
@@ -139,8 +139,11 @@ setInterval(() => { try { process.kill(pid, 0); } catch { fs.appendFileSync(${JS
   const bin = path.join(env.root, "caffeinate");
   fs.writeFileSync(bin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fake)} "$@"\n`);
   fs.chmodSync(bin, 0o755);
+  // platform null: the test asks for none and gets what the helpers set.
   const run = (platform = "darwin", args = ["--once"]) => {
-    const r = lkIn(env, env.proj, ["run", ...args], "a", { FAKE_SCENARIO: scenario, LANEKIT_CAFFEINATE: bin, LANEKIT_KEEPAWAKE_PLATFORM: platform, LANEKIT_CLOCK_SKEW: skew });
+    const extra = { FAKE_SCENARIO: scenario, LANEKIT_CAFFEINATE: bin, LANEKIT_CLOCK_SKEW: skew };
+    if (platform !== null) extra.LANEKIT_KEEPAWAKE_PLATFORM = platform;
+    const r = lkIn(env, env.proj, ["run", ...args], "a", extra);
     assert.equal(r.status, 0, r.stderr);
     return r.stdout.trim();
   };
@@ -171,6 +174,14 @@ test("off macOS the worker runs no caffeinate", () => {
   const w = world();
   lkOk(w.env, ["new", "task", "--title", "work", "--lane", "server"]);
   assert.match(w.run("linux"), /^demo:s tick: finished DEMO-0001$/);
+  assert.deepEqual(w.calls(), []);
+});
+
+test("a worker the tests start without naming a platform runs no caffeinate, also on a Mac", () => {
+  const w = world();
+  assert.equal(homeEnv(w.env, "a").LANEKIT_KEEPAWAKE_PLATFORM, "none");
+  lkOk(w.env, ["new", "task", "--title", "work", "--lane", "server"]);
+  assert.match(w.run(null), /^demo:s tick: finished DEMO-0001$/);
   assert.deepEqual(w.calls(), []);
 });
 
