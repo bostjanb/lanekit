@@ -518,7 +518,7 @@ that took longest.
 
 A network git command (`fetch`, `push`, `pull`, `ls-remote`, `clone`), in the sync and
 everywhere else lk runs git, has a time limit of `LANEKIT_GIT_TIMEOUT_SEC` seconds (default
-120; only 0 turns it off, and a positive value under a millisecond is rounded up to one
+120; only 0 turns it off, and a positive value under a millisecond counts as one
 millisecond). The limit is on the whole command, a transfer that is still running
 included. A `clone` carries the whole history and gets ten times the limit (default 1200 s).
 Git is stopped at the limit and the command fails with one line that names the remote,

@@ -22,18 +22,27 @@ async function deadRemote(t, sockets = []) {
   return `git://127.0.0.1:${server.address().port}/demo.git`;
 }
 
+// Sets environment variables for one test. The value from before the test's first change of a
+// variable comes back after the test, however often the test changes it.
+const saved = new WeakMap();
+
 function withEnv(t, vars) {
-  const before = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  if (!saved.has(t)) {
+    const before = new Map();
+    saved.set(t, before);
+    t.after(() => {
+      for (const [k, v] of before) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    });
+  }
+  const before = saved.get(t);
   for (const [k, v] of Object.entries(vars)) {
+    if (!before.has(k)) before.set(k, process.env[k]);
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
-  t.after(() => {
-    for (const [k, v] of Object.entries(before)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  });
 }
 
 // An ssh on PATH that writes its arguments to a file and then hangs or fails.
@@ -125,7 +134,7 @@ test("LANEKIT_GIT_TIMEOUT_SEC that is not a number of seconds, 0 or more, is ref
       (e) => e instanceof UsageError && e.message === `LANEKIT_GIT_TIMEOUT_SEC must be a number of seconds, 0 or more, not "${bad}"`,
     );
   }
-  for (const [value, ms] of [[undefined, 120_000], ["", 120_000], ["0", 0], [" 30 ", 30_000], ["1.5", 1500], ["0.0004", 1]]) {
+  for (const [value, ms] of [[undefined, 120_000], ["", 120_000], ["0", 0], [" 30 ", 30_000], ["1.5", 1500], ["0.0004", 1], ["2.007", 2007]]) {
     withEnv(t, { LANEKIT_GIT_TIMEOUT_SEC: value });
     assert.equal(networkTimeoutMs(), ms, String(value));
   }

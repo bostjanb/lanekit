@@ -25,8 +25,9 @@ export function networkTimeoutMs() {
   if (!/^\d+(\.\d+)?$/.test(text)) {
     throw new UsageError(`LANEKIT_GIT_TIMEOUT_SEC must be a number of seconds, 0 or more, not ${JSON.stringify(text)}`);
   }
-  // Rounded up, so a positive value never becomes 0, which turns the limit off.
-  return Math.ceil(Number(text) * 1000);
+  // A positive value is at least 1 ms, so only 0 turns the limit off.
+  const ms = Math.round(Number(text) * 1000);
+  return ms === 0 && Number(text) > 0 ? 1 : ms;
 }
 
 function run(args, cwd, env, timeout) {
