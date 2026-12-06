@@ -707,7 +707,8 @@ const bundled = new Map();
 
 // The lane the worker bundles in now, or null (SPEC 7.3): the first of the free dev lanes
 // `lanes`, on a full-gate machine of a project with a bundle block, when bundle.min tasks
-// are ready, or when some are and nothing else is left (`quiet`). The worker does not bundle
+// are ready, when the oldest ready task has waited in review longer than
+// bundle.maxWaitHours, or when some are and nothing else is left (`quiet`). The worker does not bundle
 // twice over the same branches and ready tasks: what one bundle left, the next would leave.
 export function bundleLane(ctx, state, lanes, quiet) {
   const { project } = ctx;
@@ -721,7 +722,10 @@ export function bundleLane(ctx, state, lanes, quiet) {
     if (e instanceof Refused) return null;
     throw e;
   }
-  if (!found.ready.length || (found.ready.length < project.bundle.min && !quiet)) return null;
+  if (!found.ready.length) return null;
+  const since = Math.min(...found.ready.map((r) => Date.parse(r.fm.review_at ?? "")).filter(Number.isFinite));
+  const overdue = Date.now() - since > project.bundle.maxWaitHours * 3600000;
+  if (found.ready.length < project.bundle.min && !quiet && !overdue) return null;
   const base = gitTry(["rev-parse", "--verify", "-q", `refs/remotes/origin/${project.integrationBranch}`], { cwd }).stdout.trim();
   const mark = [found.start, base, ...found.ready.map((r) => `${r.stem}@${found.tips.get(r.stem)}`)].join(" ");
   if (bundled.get(project.project) === mark) return null;

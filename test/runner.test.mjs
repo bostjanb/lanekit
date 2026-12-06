@@ -666,3 +666,85 @@ test("run.gate must be true or false", () => {
   assert.notEqual(r.status, 0);
   assert.match(`${r.stdout}${r.stderr}`, /"run\.gate" must be true or false/);
 });
+
+// Four dev lanes of a project with a bundle block, each agent waiting for its own go file,
+// and a clone that builds review branches while they wait.
+function busyLanes({ bundle, open, steps: count = open }) {
+  const env = setup();
+  const origin = projectRepo(env, { gate: ["true"], run: { models: { default: "m1" } }, bundle });
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "lk-busy-"));
+  const steps = Array.from({ length: count }, (_, n) => ({
+    shell: `while [ ! -f ${scratch}/go${n} ] && [ ! -f ${scratch}/go ]; do sleep 0.05; done`,
+    commit: [{ file: `lane${n}.txt` }],
+    outcome: { status: "done", summary: "ok" },
+  }));
+  writeMachine(env, { runner: { bin: FAKE, minFreeMemMb: 0, minFreeDiskGb: 0 } });
+  const lanes = ["a", "b", "c", "d"].map((name) => makeLane(env, name));
+  for (let i = 0; i < open; i++) lkOk(env, ["new", "task", "--title", `work ${i + 1}`]);
+  const scenario = path.join(env.root, "scenario.json");
+  const w = { env, origin, lanes, scenario, scratch, clone: path.join(env.root, "work") };
+  setSteps(w, steps);
+  git(env.root, "clone", "-q", origin, w.clone);
+  return w;
+}
+
+// A task in review whose branch is not pushed yet.
+function inReview(w, file) {
+  const id = lkOk(w.env, ["new", "task", "--title", `add ${file}`]);
+  lkOk(w.env, ["set", id, "state=review"]);
+  return id;
+}
+
+function pushReview(w, id, file) {
+  git(w.clone, "fetch", "-q", "origin");
+  git(w.clone, "checkout", "-q", "-B", "t", "origin/main");
+  fs.writeFileSync(path.join(w.clone, file), "x\n");
+  git(w.clone, "add", "-A");
+  git(w.clone, "commit", "-q", "-m", `add ${file}`);
+  git(w.clone, "push", "-q", "origin", `HEAD:refs/heads/review/${id}`);
+}
+
+const bundled = (w) => git(w.origin, "log", "--format=%s", "main").split("\n").find((s) => s.startsWith("bundle: ")) ?? null;
+
+test("with four busy lanes and three ready tasks, the first lane to free up bundles instead of claiming", async () => {
+  const w = busyLanes({ bundle: { min: 3 }, open: 6 });
+  const ready = ["one.txt", "two.txt", "three.txt"].map((f) => [inReview(w, f), f]);
+  const worker = lkSpawn(w.env, w.env.proj, ["run"]);
+  try {
+    await waitFor(() => calls(w).length === 4, "four agents at work");
+    for (const [id, f] of ready) pushReview(w, id, f);
+    fs.writeFileSync(`${w.scratch}/go0`, "");
+    await waitFor(() => bundled(w) !== null, "a bundle on main", 30000);
+    const subject = bundled(w);
+    for (const [id] of ready) assert.ok(subject.includes(id), `${id} in ${subject}`);
+    await waitFor(() => ready.every(([id]) => state({ env: w.env }, id) === "landed"), "the ready tasks landed");
+    const freed = path.basename(calls(w)[0].cwd).replace(/^.*-lane-/, "");
+    const log = path.join(w.env.root, "home-a", "runs", "demo", `${freed}.log`);
+    await waitFor(() => fs.existsSync(log) && /lk bundle -> 0/.test(fs.readFileSync(log, "utf8")), `the bundle in lane ${freed}`);
+    for (const lane of ["a", "b", "c", "d"].filter((l) => l !== freed)) {
+      const other = path.join(w.env.root, "home-a", "runs", "demo", `${lane}.log`);
+      assert.ok(!fs.existsSync(other) || !/lk bundle/.test(fs.readFileSync(other, "utf8")), `no bundle in lane ${lane}`);
+    }
+  } finally {
+    fs.writeFileSync(`${w.scratch}/go`, "");
+    worker.child.kill("SIGKILL");
+  }
+});
+
+test("a ready task that waited longer than bundle.maxWaitHours is bundled before a new task is taken", () => {
+  const w = busyLanes({ bundle: { min: 3, maxWaitHours: 2 }, open: 1, steps: 2 });
+  fs.writeFileSync(`${w.scratch}/go`, "");
+  const id = inReview(w, "old.txt");
+  pushReview(w, id, "old.txt");
+  const hoursAgo = (h) => `review_at=${new Date(Date.now() - h * 3600000).toISOString()}`;
+  lkOk(w.env, ["set", id, hoursAgo(1)]);
+  const once = () => lkOkIn(w.env, w.env.proj, ["run", "--once"]);
+  assert.equal(once(), "demo:a tick: finished DEMO-0001");
+  assert.equal(bundled(w), null);
+  lkOk(w.env, ["set", id, hoursAgo(3)]);
+  const next = lkOk(w.env, ["new", "task", "--title", "more work"]);
+  const out = once();
+  assert.match(out, /^demo:a tick: finished \(bundle [0-9a-f]{7} on main: 2 task\(s\) landed/m);
+  assert.match(out, new RegExp(`^demo:b tick: finished ${next}$`, "m"));
+  assert.equal(state({ env: w.env }, id), "landed");
+});

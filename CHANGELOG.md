@@ -31,6 +31,12 @@ and command behaviour may change between minor versions.
   checkout behind, instead of falling back to a fetch with a tenth of the limit. ssh gets keepalives and a connect timeout
   (`ServerAliveInterval=15`, `ServerAliveCountMax=4`, `ConnectTimeout=20`) unless
   `~/.ssh/config`, `GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand` chooses them. See SPEC 4.1.
+- The worker bundles before it claims: when a bundle is due, the first free dev lane that
+  would take a new task bundles instead. Before, it started tasks in every free lane first
+  and bundled only in lanes left free, so a machine whose lanes were always busy never
+  bundled and tasks waited in review for days. A bundle is also due when the oldest ready
+  task has waited longer than the new `bundle.maxWaitHours` (24 by default), even with fewer
+  than `bundle.min` ready.
 - `lk workspace sync` writes the guide text into the workspace `CLAUDE.md` instead of an
   `@AGENTS.md` import. Claude Code started in a lane saw the import as one from outside its
   working directory and asked, for each lane, to allow it, which stopped background workers.

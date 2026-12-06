@@ -235,7 +235,9 @@ function contextOf(ctx, entry) {
 
 // One look at every project: start a tick in each lane that has work to continue, then in
 // free lanes while the project has a task the worker may take and the machine has a slot.
-// A started tick runs to its claim before this returns, so the next lane sees it.
+// The first free dev lane that would take a task bundles instead when a bundle is due, so
+// a machine whose lanes never all rest still bundles (SPEC 7.3). A started tick runs to its
+// claim before this returns, so the next lane sees it.
 function pass(ctx, running, rested, start) {
   const { scope } = ctx;
   const seen = { projects: 0, paused: 0, pollSec: null, notes: [], claims: [], keepAwake: true };
@@ -278,6 +280,7 @@ function pass(ctx, running, rested, start) {
     const cap = view?.projects[project.project].lanes ?? Infinity;
     if (scope.closed()) continue;
     const lanes = machine.lanes.filter((l) => l.project === project.project && workerLane(l)).map((l) => ({ ...l, path: expandHome(l.path) }));
+    let looked = false;
     for (const lane of lanes) {
       const key = `${project.project}:${lane.name}`;
       if (running.has(key) || rested.has(key) || !fs.existsSync(lane.path)) continue;
@@ -290,6 +293,13 @@ function pass(ctx, running, rested, start) {
         if (held || workerTasks(lctx, state, laneKind(lane)).length === 0) continue;
         if (scope.full()) continue;
         if (laneKind(lane) === "dev" && laneBusy({ ...lctx, state }, lane)) continue;
+        if (laneKind(lane) === "dev" && !ownCheckout(lane) && !scope.plans && !looked) {
+          looked = true;
+          if (bundleLane(pctx, state, [lane], false)) {
+            start(key, { ...pctx, lane, actor }, false, bundleTick);
+            continue;
+          }
+        }
         if (machineClaims(state, machine).length >= cap) continue;
         active ??= claims();
         if (machine.maxActiveLanes !== null && active >= machine.maxActiveLanes) {
@@ -304,6 +314,7 @@ function pass(ctx, running, rested, start) {
     const state = store.load({ strict: false });
     const free = lanes.filter((l) => laneKind(l) === "dev" && !ownCheckout(l) && !running.has(`${project.project}:${l.name}`) && !rested.has(`${project.project}:${l.name}`) && fs.existsSync(l.path));
     const quiet = ![...running.keys()].some((k) => k.startsWith(`${project.project}:`));
+    if (looked && !quiet) continue;
     const at = bundleLane(pctx, state, free.filter((l) => !laneBusy({ ...pctx, state }, l)), quiet);
     if (at) start(`${project.project}:${at.name}`, { ...pctx, lane: at, actor: laneActor(machine, at) }, false, bundleTick);
   }
