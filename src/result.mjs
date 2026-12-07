@@ -110,7 +110,9 @@ export function readStored(body) {
 const LEADING_ID = /^([A-Z][A-Z0-9]*-\d+)(?:\s+|$)/;
 
 // The question already in the store that a result's questions entry repeats, or null.
-// Leading ids of questions are a chain: the first open one wins, else the first one.
+// Leading ids of questions are a chain: the first open one wins. With none open, the first
+// one only when the entry adds no new text (nothing left, or its title or stored text);
+// a follow-up to an answered question is a new question.
 // Without leading ids, an open question of the task's stored result with the same text.
 export function reusedQuestion(state, rec, q) {
   const chain = [];
@@ -119,11 +121,16 @@ export function reusedQuestion(state, rec, q) {
     chain.push(state.byId.get(m[1]));
     rest = rest.slice(m[0].length);
   }
+  const storedQuestions = readStored(rec.body)?.questions ?? [];
   if (chain.length) {
-    const hit = chain.find((r) => r.fm.state === "open") ?? chain[0];
-    return { id: hit.stem, text: rest || flat(String(hit.fm.title)) };
+    const open = chain.find((r) => r.fm.state === "open");
+    if (open) return { id: open.stem, text: rest || flat(String(open.fm.title)) };
+    const first = chain[0];
+    const title = flat(String(first.fm.title));
+    const known = rest === "" || rest === title || storedQuestions.some((e) => e.id === first.stem && e.text === rest);
+    return known ? { id: first.stem, text: rest || title } : null;
   }
-  for (const earlier of readStored(rec.body)?.questions ?? []) {
+  for (const earlier of storedQuestions) {
     const r = state.byId.get(earlier.id);
     if (r?.fm.kind !== "question" || r.fm.state !== "open") continue;
     if (flat(String(r.fm.title)) === q.text || earlier.text === q.text) return { id: r.stem, text: q.text };
