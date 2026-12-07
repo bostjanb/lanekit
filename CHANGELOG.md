@@ -16,6 +16,15 @@ and command behaviour may change between minor versions.
 
 ### Fixed
 
+- A red precheck or gate command in the worker becomes a fix round only when it is the task's.
+  The worker runs the failing command once more alone, holding every heavy slot, and when it
+  is red again, on the base the task was rebased onto. Green alone (it failed only beside
+  another lane's run) or red on the base too (it fails for every lane), the task goes on and
+  the case is noted on it; such failures no longer spend fix rounds and park tasks for the
+  owner. A command passed because it is red on the base too shows in the run record as
+  `gate=pass(red on base <short>: <command>)`, or `gate=off(red on base ...)` when no gate
+  runs (`run.gate` off); only exit codes are compared, so new failures
+  added to a command already red on the base are not caught there.
 - `lk status`, the status page and the team report list a lane only while it is registered on
   this machine, has a heartbeat record or holds a claim. An actor that only the history of the
   store names, such as a removed lane or a bare machine name, no longer shows as an idle lane;

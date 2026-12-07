@@ -257,7 +257,7 @@ test("the review fix loop is bounded by reviewRounds and feeds findings back", (
 
 test("a failing gate feeds the command and its output to the next implement round", () => {
   const w = world({
-    gate: ["echo boom-output; exit 1"],
+    gate: ["test ! -f a.txt || { echo boom-output; exit 1; }"],
     run: { reviewRounds: 1 },
     steps: [done, { commit: [{ file: "b.txt" }], outcome: { status: "done" } }],
   });
@@ -265,7 +265,7 @@ test("a failing gate feeds the command and its output to the next implement roun
   assert.equal(state(w), "needs-input");
   const c = calls(w);
   assert.equal(c.length, 2);
-  assert.match(c[1].prompt, /gate command failed: echo boom-output; exit 1\nboom-output/);
+  assert.match(c[1].prompt, /gate command failed: test ! -f a\.txt \|\| \{ echo boom-output; exit 1; \}\nboom-output/);
   assert.equal(hasRemoteRef(w, "refs/heads/review/DEMO-0001"), false);
 });
 
@@ -566,23 +566,23 @@ test("an invalid result file is a failed attempt and its error is fed to the nex
 });
 
 test("the runner runs precheck before publishing, records it, and feeds a failure back as the next prompt", () => {
-  const w = world({ steps: [done, { commit: [{ file: "b.txt" }], outcome: done.outcome }], extra: { precheck: ["echo checking-{lane}", "test -f b.txt || { echo b.txt is missing; exit 1; }"] } });
+  const w = world({ steps: [done, { commit: [{ file: "b.txt" }], outcome: done.outcome }], extra: { precheck: ["echo checking-{lane}", "test ! -f a.txt || test -f b.txt || { echo b.txt is missing; exit 1; }"] } });
   assert.match(tick(w), /tick: finished DEMO-0001/);
   assert.equal(state(w), "review");
   const c = calls(w);
   assert.equal(c.length, 2);
-  assert.match(c[1].prompt, /Fix these findings from the last review:\n- precheck failed: test -f b\.txt \|\| \{ echo b\.txt is missing; exit 1; \}\nb\.txt is missing/);
+  assert.match(c[1].prompt, /Fix these findings from the last review:\n- precheck failed: test ! -f a\.txt \|\| test -f b\.txt \|\| \{ echo b\.txt is missing; exit 1; \}\nb\.txt is missing/);
   assert.doesNotMatch(c[1].prompt, /checking-s/);
   assert.match(item(w), /^precheck: passed \d{4}-\d\d-\d\dT\S+ [0-9a-f]{40}$/m);
   assert.equal(git(w.origin, "show", "refs/heads/review/DEMO-0001:b.txt"), "x\n");
 });
 
 test("precheck rounds are bounded at two, then the item needs input with the output attached", () => {
-  const w = world({ steps: [done, { outcome: done.outcome }, { outcome: done.outcome }], extra: { precheck: ["echo never-green; exit 1"] } });
+  const w = world({ steps: [done, { outcome: done.outcome }, { outcome: done.outcome }], extra: { precheck: ["test ! -f a.txt || { echo never-green; exit 1; }"] } });
   assert.match(tick(w), /tick: finished DEMO-0001/);
   assert.equal(calls(w).length, 3);
   assert.equal(state(w), "needs-input");
-  assert.match(item(w), /## Question\n\nprecheck failed: echo never-green; exit 1\nnever-green\n\(gave up after 2 fix rounds\)/);
+  assert.match(item(w), /## Question\n\nprecheck failed: test ! -f a\.txt \|\| \{ echo never-green; exit 1; \}\nnever-green\n\(gave up after 2 fix rounds\)/);
   assert.doesNotMatch(item(w), /^precheck:/m);
   assert.equal(hasRemoteRef(w, "refs/heads/review/DEMO-0001"), false);
 });
@@ -606,6 +606,137 @@ test("a gate command of the runner that matches runner.heavy waits for the machi
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /tick: finished DEMO-0001/);
   await hold.done;
+});
+
+test("a precheck or gate command that fails on the base too is noted on the task and passed, without a fix round", () => {
+  const w = world({ steps: [done], gate: ["echo gate-red; exit 1"], extra: { precheck: ["echo pre-red; exit 1"] } });
+  assert.match(tick(w), /tick: finished DEMO-0001/);
+  assert.equal(state(w), "review");
+  assert.equal(calls(w).length, 1);
+  assert.match(item(w), /^- \d{4}-\d\d-\d\d m:s: precheck command fails on the base [0-9a-f]{7} too, so it is not the task's and was passed: echo pre-red; exit 1$/m);
+  assert.match(item(w), /^- \d{4}-\d\d-\d\d m:s: gate command fails on the base [0-9a-f]{7} too, so it is not the task's and was passed: echo gate-red; exit 1$/m);
+  assert.match(item(w), /gate=pass\(red on base [0-9a-f]{7}: precheck echo pre-red; exit 1; echo gate-red; exit 1\)$/m);
+  assert.equal(git(w.origin, "show", "refs/heads/review/DEMO-0001:a.txt"), "x\n");
+  const log = fs.readFileSync(path.join(w.home, "runs", "demo", "s.log"), "utf8");
+  assert.match(log, /gate alone echo gate-red; exit 1 -> 1/);
+  assert.match(log, /gate on base [0-9a-f]{7} echo gate-red; exit 1 -> 1/);
+  laneClean(w);
+});
+
+test("without a gate run a precheck red on the base too is still named in the gate result", () => {
+  const w = world({ steps: [done], gate: ["true"], extra: { precheck: ["echo pre-red; exit 1"], bundle: {} } });
+  assert.match(tick(w), /tick: finished DEMO-0001/);
+  assert.equal(state(w), "review");
+  assert.equal(calls(w).length, 1);
+  assert.match(item(w), /gate=off\(red on base [0-9a-f]{7}: precheck echo pre-red; exit 1\)$/m);
+  laneClean(w);
+});
+
+test("a gate command that fails only beside a heavy command of another lane passes on the lone rerun", async () => {
+  const busy = path.join(os.tmpdir(), `lk-busy-${process.pid}-${Date.now()}`);
+  fs.writeFileSync(busy, "");
+  const w = world({ steps: [done], gate: [`test ! -e ${busy} || { echo busy-beside; exit 1; }`] });
+  const release = path.join(w.env.root, "release");
+  const hold = lkSpawn(w.env, w.env.proj, ["exclusive", "--", "sh", "-c", `echo held > ${w.env.root}/held; while [ ! -e ${release} ]; do sleep 0.05; done; rm -f ${busy}`]);
+  await waitFor(() => fs.existsSync(path.join(w.env.root, "held")), "holder");
+  const runner = lkSpawn(w.env, w.lane, ["run", "--once"]);
+  const log = path.join(w.home, "runs", "demo", "s.log");
+  try {
+    await waitFor(() => fs.existsSync(log) && /waiting for tester \(sh -c echo held/.test(fs.readFileSync(log, "utf8")), "the lone rerun waiting for the lock");
+    assert.match(fs.readFileSync(log, "utf8"), /gate failed: test ! -e .* running it again alone under the heavy lock/);
+  } finally {
+    fs.writeFileSync(release, "");
+  }
+  const r = await within(runner);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /tick: finished DEMO-0001/);
+  await hold.done;
+  assert.equal(state(w), "review");
+  assert.equal(calls(w).length, 1);
+  assert.match(item(w), /gate command passed when run again alone, after failing beside other work: test ! -e /);
+  assert.doesNotMatch(item(w), /fails on the base/);
+});
+
+test("with two heavy slots the lone rerun waits for another lane's command on heavy-2 too", async () => {
+  const busy = path.join(os.tmpdir(), `lk-busy2-${process.pid}-${Date.now()}`);
+  fs.writeFileSync(busy, "");
+  const w = world({ steps: [done], gate: [`test ! -e ${busy} || { echo busy-beside; exit 1; }`] });
+  const machines = path.join(storeDir(w.env), "config", "machines");
+  fs.mkdirSync(machines, { recursive: true });
+  const file = path.join(machines, "m.json");
+  fs.writeFileSync(file, JSON.stringify({ ...(fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {}), heavySlots: 2 }));
+  const release = path.join(w.env.root, "release");
+  const hold = lkSpawn(w.env, w.env.proj, ["exclusive", "--name", "heavy-2", "--", "sh", "-c", `echo held > ${w.env.root}/held; while [ ! -e ${release} ]; do sleep 0.05; done; rm -f ${busy}`]);
+  await waitFor(() => fs.existsSync(path.join(w.env.root, "held")), "holder");
+  const runner = lkSpawn(w.env, w.lane, ["run", "--once"]);
+  const log = path.join(w.home, "runs", "demo", "s.log");
+  try {
+    await waitFor(() => fs.existsSync(log) && /waiting for tester \(sh -c echo held/.test(fs.readFileSync(log, "utf8")), "the lone rerun waiting for heavy-2");
+  } finally {
+    fs.writeFileSync(release, "");
+  }
+  const r = await within(runner);
+  assert.equal(r.status, 0, r.stderr);
+  await hold.done;
+  assert.equal(state(w), "review");
+  assert.match(item(w), /gate command passed when run again alone, after failing beside other work: test ! -e /);
+  assert.doesNotMatch(item(w), /fails on the base/);
+});
+
+// A gate red on the task's commits that hangs on the base, so the runner can be stopped there,
+// and that passes once `go` exists, holding there until `finish` exists.
+function baseHangGate(scratch) {
+  return `if [ -f ${scratch}/go ]; then echo $$ > ${scratch}/again.pid; while [ ! -f ${scratch}/finish ]; do sleep 0.05; done; exit 0; fi; if [ -f a.txt ]; then exit 1; fi; echo $$ > ${scratch}/base.pid; exec sleep 60`;
+}
+
+test("a run killed while the lane is on the base: the next tick goes back to the task's commits first", async () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "lk-onbase-"));
+  const w = world({ steps: [done], gate: [baseHangGate(scratch)] });
+  const run = lkSpawn(w.env, w.lane, ["run", "--once"]);
+  await waitFor(() => fs.existsSync(`${scratch}/base.pid`), "the gate on the base");
+  run.child.kill("SIGKILL");
+  await run.done;
+  try {
+    process.kill(Number(fs.readFileSync(`${scratch}/base.pid`, "utf8")), "SIGKILL");
+  } catch {}
+  assert.equal(journal(w).onBase, "lane/s");
+  assert.equal(git(w.lane, "rev-parse", "HEAD").trim(), journal(w).base);
+  assert.equal(fs.existsSync(path.join(w.lane, "a.txt")), false);
+  fs.writeFileSync(`${scratch}/go`, "");
+  const again = lkSpawn(w.env, w.lane, ["run", "--once"]);
+  try {
+    await waitFor(() => fs.existsSync(`${scratch}/again.pid`), "the gate run again");
+    assert.equal(git(w.lane, "symbolic-ref", "--short", "HEAD").trim(), "lane/s");
+    assert.equal(fs.readFileSync(path.join(w.lane, "a.txt"), "utf8"), "x\n");
+    assert.equal("onBase" in journal(w), false);
+  } finally {
+    fs.writeFileSync(`${scratch}/finish`, "");
+  }
+  const r = await within(again);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /tick: finished DEMO-0001/);
+  assert.equal(state(w), "review");
+  assert.equal(git(w.origin, "show", "refs/heads/review/DEMO-0001:a.txt"), "x\n");
+  assert.equal(calls(w).length, 1);
+});
+
+test("a park while the lane is on the base keeps the task's commits on the wip ref, not the base", async () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "lk-onbase-"));
+  const w = world({ steps: [done], gate: [baseHangGate(scratch)] });
+  const run = lkSpawn(w.env, w.lane, ["run", "--once"]);
+  await waitFor(() => fs.existsSync(`${scratch}/base.pid`), "the gate on the base");
+  assert.equal(journal(w).onBase, "lane/s");
+  run.child.kill("SIGINT");
+  await waitFor(() => /Ctrl-C again parks/.test(run.stderr()), "the first SIGINT taken");
+  run.child.kill("SIGINT");
+  const r = await within(run);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /parked/);
+  assert.equal(state(w), "open");
+  assert.match(item(w), /the work is at refs\/wip\/m\/s\/DEMO-0001/);
+  assert.equal(git(w.origin, "show", "refs/wip/m/s/DEMO-0001:a.txt"), "x\n");
+  assert.equal(fs.existsSync(journalPath(w)), false);
+  laneClean(w);
 });
 
 test("the runner records runs, turns, cost, its unit and the tier on the item, summed across runs", () => {
