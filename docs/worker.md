@@ -49,7 +49,11 @@ flowchart TD
   phase --> rv["review: a second agent,<br>when a review prompt is set"]
   rv -->|findings| phase
   rv -->|pass| gate["precheck and gate<br>(precheck only with run.gate off)"]
-  gate -->|red| phase
+  gate -->|red| alone["run the red command again<br>alone, under every heavy slot"]
+  alone -->|green: noted| gate
+  alone -->|red| onbase["run it on the base<br>the task was rebased onto"]
+  onbase -->|"red there too: noted"| gate
+  onbase -->|green| phase
   gate -->|green| publish["publish to review/&lt;id&gt;<br>task state: review"]
   phase -->|"blocked, or out of attempts"| park["park the work,<br>task state: needs-input"]
 ```
@@ -62,6 +66,7 @@ When a task stops:
 - Any other failure is tried `run.attempts` times (3 by default), then the task is `needs-input` and parked the same way.
 - The agent asks a question (`lk block`): the task waits for its answer. With `unansweredPolicy` `next`, the default, the lane goes on with the next task; with `wait` it starts nothing until the answer.
 - A usage limit pauses the machine until the time the limit resets, or `limitSleepSec` later. It does not count as an attempt.
+- A precheck or gate command fails: before that counts against the task, the worker runs the command once more **alone**, holding every heavy slot so no heavy command of another lane runs beside it. Green alone, the task goes on with the note `<precheck|gate> command passed when run again alone, after failing beside other work: <command>`. Red alone, the worker checks the lane out at the base the task was rebased onto and runs the command there. Red on the base too, the failure is not the task's: the task goes on with the note `<precheck|gate> command fails on the base <short> too, so it is not the task's and was passed: <command>`, and the run record shows it as `gate=pass(red on base <short>: <command>)` (`gate=off(...)` without a gate run). Only exit codes are compared, so read `red on base` in the run record when you review: new failures in a command already red on the base are not caught there. Green on the base, the failure is the task's: the command and the end of its output go back to the agent as a fix round. A precheck failing after two such fix rounds, or a gate failing after `run.reviewRounds` fix rounds (2 by default, shared with the review), makes the task `needs-input`. The worker's log holds each run with its exit code.
 
 In each case the lane is reset and the worker goes on.
 

@@ -1159,8 +1159,13 @@ sh -c <command>`, with `{lane}` and `{base}` expanded first.
 
 - Journal `$LANEKIT_HOME/runs/<project>/<lane>.json`, replaced atomically (write a temp file,
   rename): `{ id, phase, agent, sessionId, sessionStarted, attempts, round, bodyHash, bodyChanged,
-  base, startedAt, lastError, findings, turns, cost, sessions, models, verdict, gate }`.
-  `phase` is `implement`, `review`, `gate` or `publish`.
+  base, startedAt, lastError, findings, turns, cost, sessions, models, verdict, gate,
+  precheckRounds, onBase, redOnBase }`.
+  `phase` is `implement`, `review`, `gate` or `publish`. `precheckRounds` counts the precheck
+  fix rounds (13.6). `onBase` is present only while the lane is checked out at `base` for a
+  rerun (8.4) and holds what to go back to: the lane's branch, or the commit when HEAD was
+  detached. `redOnBase` lists, during the gate phase, the commands that failed on the base too.
+  `gate` is the gate result of the run record (8.4).
 - Outcome `$LANEKIT_HOME/runs/<project>/<lane>.outcome.json`, written by the agent.
   Implement: `{ "status": "done" | "blocked", "summary": "...", "question": "..." }`. Review:
   `{ "verdict": "pass" | "fix" | "block", "findings": ["..."] }`. The runner deletes it
@@ -1280,12 +1285,29 @@ did nothing. An `own` lane without `worker` is refused. The scope options of thi
   `reviewPrompt`: straight to `gate`.
 - **gate**: fetch, rebase onto `origin/<landBranch>` (a conflict aborts the rebase, blocks
   the item naming the files and parks the work), run the `precheck` commands (13.6), then
-  the `gate` commands under `wrap`. A
-  failure counts as a `fix` review round, with the failing command and the last 200 lines
-  of its output as findings. After a successful rebase `base` is the new
-  `origin/<landBranch>`. With `run.gate` `false` (the default when the project has a
-  `bundle` block) the `gate` commands are not run: a green precheck goes to publish, and
-  the run record says `gate=off`.
+  the `gate` commands under `wrap`. After a successful rebase `base` is the new
+  `origin/<landBranch>`. A failing precheck or gate command is run again once **alone**: under
+  every heavy slot (`heavy`, `heavy-2` to `heavy-N`, taken in that order and whatever the
+  command, 13.5), so no heavy command of another lane runs beside it. Green alone: the runner
+  notes `<precheck|gate> command passed when run again alone, after failing beside other work:
+  <command>` on the task (a `## Log` line as `lk note` writes it) and goes on. Red alone: still
+  holding the slots, it checks the lane out at `base` (detached, forced; the journal keeps the
+  branch in `onBase` until it is back; a stop or park goes back before it parks, and a tick
+  after a runner killed there goes back first), runs the command there and checks the task's
+  commits out again. Red on the base too: the failure is not the task's; the runner notes
+  `<precheck|gate> command fails on the base <short> too, so it is not the task's and was
+  passed: <command>` and goes on, and the gate result of the run record names it:
+  `pass(red on base <short>: <command>; precheck <command>)` (after the check set, as in
+  `pass(light; red on base ...)`), where a plain green gate is `pass`. Only the exit codes are
+  compared: a task that adds new failures to a command already red on the base passes too. No
+  command reads the mark; it is there for whoever reviews and lands the task. Green on the
+  base, or the lane cannot be checked out at `base`: a gate failure counts as a `fix` review
+  round, with the failing command and the last 200 lines of the lone run's output as findings
+  (a precheck failure as in 13.6). The runner log holds each run with its exit code. With `run.gate`
+  `false` (the default when the project has a `bundle` block) the `gate` commands are not run:
+  a green precheck goes to publish, and the run record says `gate=off`, or
+  `gate=off(red on base <short>: precheck <command>)` when a precheck command was passed
+  because it is red on the base too.
 - **publish**: `git push --force origin HEAD:refs/heads/review/<id>`; set the item to
   `review` with a run record appended to its body (lane, model, session ids, turns and cost
   summed from the agent results, commit range, review verdict, gate result) and, when the
@@ -2744,7 +2766,9 @@ does not name the current HEAD of the lane (or of the project directory outside 
 JSON holds `warnings`. The state change still happens.
 
 The runner runs the `precheck` commands itself in the `gate` phase, after the rebase and before
-the `gate` commands, and records the pass on the item. A failure is fed back like a review
+the `gate` commands, and records the pass on the item. A failing command is first run again
+alone and then on the base (8.4); a failure that passes alone or also fails on the base is
+noted on the task and passed. A failure that remains the task's is fed back like a review
 finding: the phase returns to `implement` with `precheck failed: <command>` and the last 40
 lines as the finding. At most 2 such rounds are made (the count is separate from
 `run.reviewRounds` and kept in the journal); a third failure moves the item to `needs-input`

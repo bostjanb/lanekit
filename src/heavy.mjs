@@ -35,6 +35,20 @@ export async function hold(heavy, line, { onWait = tell, between } = {}) {
   return { release, env: envWith(HEAVY_LOCK) };
 }
 
+// Every heavy slot, in order, whatever the command: no heavy command runs beside it.
+export async function holdAlone(heavy, line, { onWait = tell, between } = {}) {
+  if (heldNames().includes(HEAVY_LOCK)) return { release: () => {}, env: process.env };
+  const held = [];
+  const release = () => held.splice(0).reverse().forEach((r) => r());
+  try {
+    for (const name of slotNames(heavy.slots)) held.push(await waitLock(heavy.home, name, { info: holderInfo(heavy, line), onWait, between }));
+  } catch (e) {
+    release();
+    throw e;
+  }
+  return { release, env: envWith(HEAVY_LOCK) };
+}
+
 export function runChild(argv, env) {
   return new Promise((resolve) => {
     const child = spawn(argv[0], argv.slice(1), { stdio: "inherit", env });
