@@ -8,7 +8,8 @@ import { hostView, notWorked, openPortfolio, pauseOf } from "../portfolio.mjs";
 import { UsageError } from "../errors.mjs";
 import { Stopped, installSignals, live, sleep } from "../exec.mjs";
 import { GitTimeout } from "../git.mjs";
-import { syncPortfolioAsync, writeLocalHeartbeat } from "../hosts.mjs";
+import { readActivities } from "../activity.mjs";
+import { hostSilentWrites, silentHosts, syncPortfolioAsync, writeLocalHeartbeat } from "../hosts.mjs";
 import { runFiles } from "../journal.mjs";
 import { claimedTasks, laneBusy, machineClaims, ownCheckout, requireKey, workerLane } from "../lanes.mjs";
 import { readProfile, useProfile } from "../profile.mjs";
@@ -240,6 +241,52 @@ function projectsOf(ctx, view) {
   return ctx.scope.projects ? all.filter((e) => ctx.scope.projects.includes(e.name)) : all;
 }
 
+const NOTIFY_MS = 60_000;
+
+// The profile's notify command, once per raised item: `sh -c <command>` with the item's title
+// as $1 and in LANEKIT_NOTIFY_TITLE, not waited on, killed after a minute.
+export function notify(command, item, spawnFn = spawn) {
+  try {
+    const child = spawnFn("sh", ["-c", command, "lk-notify", item.title], {
+      stdio: "ignore",
+      env: { ...process.env, LANEKIT_NOTIFY_TITLE: item.title, LANEKIT_NOTIFY_ID: item.id, LANEKIT_NOTIFY_HOST: item.host },
+    });
+    child.on("error", (e) => console.error(`lk run: notify failed: ${e.message}`));
+    const timer = setTimeout(() => child.kill(), NOTIFY_MS);
+    timer.unref();
+    child.on("exit", () => clearTimeout(timer));
+    child.unref();
+  } catch (e) {
+    console.error(`lk run: notify failed: ${e.message.split("\n")[0]}`);
+  }
+}
+
+// Another host whose heartbeat went quiet while it holds claims gets one owner inbox item in
+// the store, dropped when it returns (SPEC 8.10). The write is a fresh store object's, so it
+// never takes the staged writes of a tick, and only happens when an item changes.
+function watchHosts(c) {
+  const self = c.machine.machine;
+  const opts = { owner: c.machine.user, observer: self };
+  const plan = (state) => hostSilentWrites(state, silentHosts(state, readActivities(c.store.dir), self), opts);
+  if (!Object.keys(plan(c.store.load({ strict: false })).writes).length) return;
+  let raised = [];
+  try {
+    createStore(c.project, c.home).write((state) => {
+      const p = plan(state);
+      raised = p.raised;
+      const what = [...p.raised.map((r) => `${r.id} ${r.host} silent`), ...p.dropped.map((id) => `${id} host returned`)].join(", ");
+      return { writes: p.writes, message: `host-silent(${self}): ${what}`, result: null };
+    });
+  } catch (e) {
+    console.error(`lk run: ${c.project.project}: host check failed: ${e.message.split("\n")[0]}`);
+    return;
+  }
+  for (const item of raised) {
+    console.log(`${c.project.project}: ${item.id} ${item.title}`);
+    if (c.machine.profile?.notify) notify(c.machine.profile.notify, item);
+  }
+}
+
 // A project whose store sync failed this pass; the worker notes it and waits for the next.
 class Offline extends Error {}
 
@@ -361,6 +408,7 @@ async function pass(ctx, running, rested, start, guarded) {
     scope.checked = true;
   }
   for (const c of contexts) {
+    if (!guarded.isDown(storeKey(c.project.project))) watchHosts(c);
     seen.claims.push(...machineClaims(c.store.load({ strict: false }), c.machine).map((r) => r.stem));
     if (c.machine.profile?.keepAwake === false) seen.keepAwake = false;
   }

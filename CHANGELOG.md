@@ -96,6 +96,12 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- A worker that sees another host's heartbeat older than 30 minutes while that host holds
+  claims raises one owner inbox item, `Host <host> is silent: no heartbeat since <time> while it
+  holds <ids>`, with the claims and the last heartbeat in its body. The item is raised once per
+  silence, whichever workers see it, and dropped when the host's heartbeat returns or its claims
+  end. The new profile key `notify` is a command the worker runs once for each item it raises,
+  with the title as `$1`, to put the news on a phone.
 - A result file takes `verdict` (`pass`, `fix` or `block`) and `findings`. Lines outside the
   grammar are kept as `notes` instead of refused, with a warning that names their line
   numbers; a `notes: <text>` line is a note without a warning, so a stored result can be

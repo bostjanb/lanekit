@@ -247,6 +247,7 @@ any machine. All keys are optional; an unknown key is a usage error.
 | `keepAwake` | `true` or `false`, default `true`: on macOS the worker keeps the host awake while it has work (8.13). `false` in the profile of any project the worker serves turns it off |
 | `memoryMaxMb` | integer >= 0: the hard memory limit, in MB, of the worker's systemd unit (`MemoryMax`, 8.13). Absent: the RAM of the host less 2048 MB, at least half of it. `0`: no limit. The worker serves every project of the host, so the unit takes the lowest cap of the profiles of all of them (8.13) |
 | `memoryHighMb` | integer >= 1, not above `memoryMaxMb`, not with `memoryMaxMb` 0: the soft limit (`MemoryHigh`, 8.13). Absent: 1024 MB under the hard limit, at least three quarters of it; a value above the default hard limit is lowered to it |
+| `notify` | a shell command the worker runs, not waited on and stopped after a minute, once for each silent-host item it raises (8.10): `sh -c <command>` with the item's title as `$1` and in `LANEKIT_NOTIFY_TITLE`, its id in `LANEKIT_NOTIFY_ID` and the host in `LANEKIT_NOTIFY_HOST`. Absent: none |
 
 Project settings key `sets`: `{ "<name>": { "gate"?: [...], "precheck"?: [...] } }`, the
 name lowercase and not `full`. On a machine whose profile names a set, the `gate` and the
@@ -1400,6 +1401,24 @@ for that. A failed write prints `lk run: heartbeat write failed:
 <reason>` and never stops the worker.
 
 Readers (9.4, 9.6) ignore records of this machine's lanes that are no longer registered.
+
+A host is silent while it holds claims (tasks `claimed` by one of its lanes, or by the bare
+machine name) and the newest heartbeat of all its lanes' records is older than 30 minutes. A
+host without any record is not judged: its claims were made by hand. At every pass the worker
+of every other machine looks at each store it serves (not one whose remote is down, 4.1) and
+keeps one owner inbox item per silence: an open question, `waits_on` the `user` of its machine
+file, `handle: host-silent-<host>`, titled `Host <host> is silent: no heartbeat since <UTC
+time> while it holds <ids>`, whose body lists the claims with their titles and ends with
+`Last heartbeat: <ISO>`. It raises one only when no question with that handle and that last
+heartbeat exists in any state, so the worker of a second machine, a later pass, or an owner
+who answered or dropped it raise none again; the store write retries on a rejected push and
+sees the item another machine raised. An open one whose host is no longer silent (a fresher
+heartbeat, or no claims left) is set `dropped`, by any worker, the returning host's own
+included; a later silence has a new last heartbeat and gets a new item. The worker that raised
+an item prints `<project>: <id> <title>` and runs the `notify` command of its profile (1.4) for
+it once. The check reads the store as the pass synced it and writes only when an item changes;
+a failed write prints `lk run: <project>: host check failed: <reason>` and never stops the
+worker.
 
 ### 8.11 Limits for unattended days
 
