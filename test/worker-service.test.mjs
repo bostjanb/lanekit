@@ -268,12 +268,12 @@ test("a profile refuses a memory cap that is not a whole number of MB or a soft 
 // A second project on the same machine, with its own store; the worker serves both. With
 // registered false the machine file lists only the other project, so a worker started from
 // this one serves this one alone.
-function withOther(w, { registered = true } = {}) {
+function withOther(w, { registered = true, machine = {} } = {}) {
   const other = setup({ init: false });
   const dir = other.proj;
   fs.writeFileSync(path.join(dir, "lanekit.json"), JSON.stringify({ ...other.config, project: "other", idPrefix: "OTH" }));
   lkIn(w.env, dir, ["store", "init"]);
-  writeMachine(w.env, { runner: { minFreeMemMb: 0, minFreeDiskGb: 0 }, projects: [...(registered ? [{ name: "demo", path: w.env.proj }] : []), { name: "other", path: dir }] });
+  writeMachine(w.env, { runner: { minFreeMemMb: 0, minFreeDiskGb: 0 }, projects: [...(registered ? [{ name: "demo", path: w.env.proj }] : []), { name: "other", path: dir }], ...machine });
   w.other = (args) => {
     const r = lkIn(w.env, dir, args);
     assert.equal(r.status, 0, `${args.join(" ")}: ${r.stderr}`);
@@ -312,4 +312,48 @@ test("the worker serves every project of the host, so install takes the lowest m
   assert.deepEqual(workerMemoryCap([{ memoryMaxMb: 0 }, { memoryHighMb: 3000 }], 8192), { high: 3000, max: 6144 });
   assert.equal(workerMemoryCap([{ memoryMaxMb: 0 }, { memoryMaxMb: 0 }, null], 8192), null);
   assert.deepEqual(workerMemoryCap([null, {}], 8192), { high: 5120, max: 6144 });
+});
+
+// A portfolio that assigns the host m only the given projects of demo and other.
+function portfolioFor(w, assigned) {
+  const remote = path.join(w.env.root, "portfolio.git");
+  git(w.env.root, "init", "--bare", "-q", "-b", "main", remote);
+  const seed = path.join(w.env.root, "portfolio-seed");
+  git(w.env.root, "clone", "-q", remote, seed);
+  const project = (name) => ({ name, repository: path.join(w.env.root, `${name}.git`), store: { remote: path.join(w.env.root, `${name}-store.git`), branch: "main" } });
+  const json = { projects: [project("demo"), project("other")], hosts: { m: { projects: Object.fromEntries(assigned.map((name) => [name, { lanes: 1 }])) } } };
+  fs.writeFileSync(path.join(seed, "portfolio.json"), JSON.stringify(json));
+  git(seed, "add", "-A");
+  git(seed, "commit", "-q", "-m", "portfolio");
+  git(seed, "push", "-q", "origin", "HEAD:main");
+  return { remote, branch: "main", root: path.join(w.env.root, "ws") };
+}
+
+test("with a portfolio, only the projects it assigns to the host count for the memory cap", () => {
+  const linger = [{ match: "loginctl show-user", stdout: "yes\n" }];
+  const left = world();
+  withOther(left, { machine: { portfolio: portfolioFor(left, ["demo"]) } });
+  left.other(["config", "set", "--machine", "m", "memoryMaxMb", "4096"]);
+  lkOk(left.env, ["config", "set", "--machine", "m", "memoryMaxMb", "5000"]);
+  left.ok(["install"], linger);
+  assert.match(fs.readFileSync(unit(left), "utf8"), /^MemoryMax=5000M$/m, "other is not assigned to m, so its lower cap does not count");
+
+  const own = world();
+  withOther(own, { machine: { portfolio: portfolioFor(own, ["other"]) } });
+  own.other(["config", "set", "--machine", "m", "memoryMaxMb", "5000"]);
+  lkOk(own.env, ["config", "set", "--machine", "m", "memoryMaxMb", "4096"]);
+  own.ok(["install"], linger);
+  assert.match(fs.readFileSync(unit(own), "utf8"), /^MemoryMax=5000M$/m, "this project is not assigned to m, so its own lower cap does not count");
+});
+
+test("install notes a project whose profile it cannot read and writes the unit from the others", () => {
+  const w = world();
+  const ghost = path.join(w.env.root, "ghost");
+  fs.mkdirSync(ghost);
+  writeMachine(w.env, { runner: { minFreeMemMb: 0, minFreeDiskGb: 0 }, projects: [{ name: "demo", path: w.env.proj }, { name: "ghost", path: ghost }] });
+  lkOk(w.env, ["config", "set", "--machine", "m", "memoryMaxMb", "4096"]);
+  const out = w.ok(["install"], [{ match: "loginctl show-user", stdout: "yes\n" }]);
+  assert.match(out, /^installed .*lanekit-worker\.service and started the worker$/m);
+  assert.match(out, /^ghost: could not read its profile for the memory cap: \S/m);
+  assert.match(fs.readFileSync(unit(w), "utf8"), /^MemoryHigh=3072M\nMemoryMax=4096M$/m);
 });
