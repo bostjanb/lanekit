@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadProject } from "../src/config.mjs";
+import { exec } from "../src/exec.mjs";
 import { GitTimeout } from "../src/git.mjs";
 import { syncPortfolioAsync } from "../src/hosts.mjs";
 import { createStore } from "../src/store.mjs";
@@ -87,6 +88,31 @@ const heartbeatAge = (env) => {
   const file = path.join(env.root, "home-a", "host", "heartbeat.json");
   return fs.existsSync(file) ? Date.now() - Date.parse(JSON.parse(fs.readFileSync(file, "utf8")).at) : Infinity;
 };
+
+test("a command past its time limit ends when it exits, although a grandchild still holds its output open", async () => {
+  // The shell exits at SIGTERM; the background sleep keeps stdout open, as git's ssh can.
+  const started = Date.now();
+  const r = await exec(["sh", "-c", "sleep 10 & sleep 30"], { timeoutMs: 500 });
+  const took = Date.now() - started;
+  assert.equal(r.timedOut, true);
+  assert.ok(took < 3000, `took ${took} ms`);
+});
+
+test("lk run --lane writes the local heartbeat with its pid and its lane", async () => {
+  const { env } = world();
+  const spawned = lkSpawn(env, env.proj, ["run", "--lane", "s"]);
+  const file = path.join(env.root, "home-a", "host", "heartbeat.json");
+  try {
+    await waitFor(() => fs.existsSync(file), "the heartbeat file", 30000);
+    const heartbeat = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.equal(heartbeat.pid, spawned.child.pid);
+    assert.deepEqual(heartbeat.running, ["demo:s"]);
+  } finally {
+    spawned.child.kill("SIGTERM");
+  }
+  const r = await spawned.done;
+  assert.equal(r.status, 0, r.stderr);
+});
 
 test("a store sync in the background leaves the event loop free and fails at the time limit; a blocking call to that remote then fails at once", async (t) => {
   const env = setup();
