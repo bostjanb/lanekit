@@ -14,6 +14,8 @@ export function serviceFor(env = process.env) {
 
 const MB = 1024 * 1024;
 
+const setsMemory = (p) => p?.memoryMaxMb !== undefined || p?.memoryHighMb !== undefined;
+
 // The memory cap of the worker's service, in MB, null for none: the profile's, else the
 // RAM of the host less 2 GB for the system (at least half of it), and the soft limit 1 GB
 // under the hard one (at least three quarters of it).
@@ -24,10 +26,22 @@ export function memoryCap(profile, totalMb = Math.floor(os.totalmem() / MB)) {
   return { high, max };
 }
 
+// One worker serves every project of the host, so its cap is the lowest of the caps of the
+// profiles that set memoryMaxMb or memoryHighMb: the lowest hard and the lowest soft limit.
+// No limit (memoryMaxMb 0) only when every such profile says 0; with none, the default.
+export function workerMemoryCap(profiles, totalMb = Math.floor(os.totalmem() / MB)) {
+  const set = profiles.filter(setsMemory);
+  if (!set.length) return memoryCap(null, totalMb);
+  const caps = set.map((p) => memoryCap(p, totalMb)).filter(Boolean);
+  if (!caps.length) return null;
+  return { high: Math.min(...caps.map((c) => c.high)), max: Math.min(...caps.map((c) => c.max)) };
+}
+
 // What the service runs: this node and this lk, in the workspace of the project, with the
 // PATH of the shell that installs it, because a service has none of its own.
-// The memory cap comes from the machine profile (memoryCap).
-export function serviceConfig(ctx, home, env = process.env, profile = null) {
+// The memory cap comes from the machine profiles of the projects the worker serves
+// (workerMemoryCap).
+export function serviceConfig(ctx, home, env = process.env, profiles = []) {
   const keep = { PATH: env.PATH, LANEKIT_HOME: env.LANEKIT_HOME, LANEKIT_MACHINE: env.LANEKIT_MACHINE };
   return {
     home: os.homedir(),
@@ -38,7 +52,7 @@ export function serviceConfig(ctx, home, env = process.env, profile = null) {
     workdir: ctx.project.workspace ?? ctx.project.root,
     env: Object.fromEntries(Object.entries(keep).filter(([, v]) => v)),
     logFile: path.join(home, "logs", "worker.log"),
-    memory: memoryCap(profile),
-    memoryFromProfile: profile?.memoryMaxMb !== undefined || profile?.memoryHighMb !== undefined,
+    memory: workerMemoryCap(profiles),
+    memoryFromProfile: profiles.some(setsMemory),
   };
 }

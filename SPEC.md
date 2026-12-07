@@ -245,7 +245,7 @@ any machine. All keys are optional; an unknown key is a usage error.
 | `bundle.after` | optional list of commands that run on this machine after a bundle (7.3) |
 | `whenIdle` | `{ "gaps": { "max", "severity", "paths", "tier" } }`, checked as `run.whenIdle` (8.12), except that `max` may be 0; replaces the project's `run.whenIdle.gaps` on this machine, and with `max` 0 the machine makes no fallback task (the other keys are then not checked, and no `gaps` register is needed). Absent: the project's rule |
 | `keepAwake` | `true` or `false`, default `true`: on macOS the worker keeps the host awake while it has work (8.13). `false` in the profile of any project the worker serves turns it off |
-| `memoryMaxMb` | integer >= 0: the hard memory limit, in MB, of the worker's systemd unit (`MemoryMax`, 8.13). Absent: the RAM of the host less 2048 MB, at least half of it. `0`: no limit |
+| `memoryMaxMb` | integer >= 0: the hard memory limit, in MB, of the worker's systemd unit (`MemoryMax`, 8.13). Absent: the RAM of the host less 2048 MB, at least half of it. `0`: no limit. The worker serves every project of the host, so the unit takes the lowest cap of the profiles of all of them (8.13) |
 | `memoryHighMb` | integer >= 1, not above `memoryMaxMb`, not with `memoryMaxMb` 0: the soft limit (`MemoryHigh`, 8.13). Absent: 1024 MB under the hard limit, at least three quarters of it; a value above the default hard limit is lowered to it |
 
 Project settings key `sets`: `{ "<name>": { "gate"?: [...], "precheck"?: [...] } }`, the
@@ -1422,10 +1422,17 @@ false, `ThrottleInterval` 10).
   On macOS it runs `launchctl bootout` (ignored) and `bootstrap gui/<uid>`. A running
   worker keeps its old settings until it is stopped and started. A launchd agent starts at
   login, not at boot. Standard output of the macOS agent goes to `$LANEKIT_HOME/logs/worker.log`.
-  `install` reads the store (a sync for read, failures ignored) for this machine's profile.
+  `install` reads the stores (a sync for read, failures ignored) for this machine's profiles.
 - Memory: the systemd unit carries `MemoryHigh=<high>M`, `MemoryMax=<max>M` from the
   profile's `memoryHighMb` and `memoryMaxMb` (1.4; defaults there) and always
-  `OOMPolicy=continue`. The limits hold the worker with every agent and command it starts:
+  `OOMPolicy=continue`. One worker serves every project of the host, so `install` reads this
+  machine's profile in the store of each: the project it runs in and every project of the
+  machine file, only those the portfolio assigns to the host when there is one. Each profile
+  that sets `memoryMaxMb` or `memoryHighMb` gives its own cap (1.4 defaults, `0` none); the
+  unit takes the lowest hard and the lowest soft limit of them, no limit only when each of
+  them sets `memoryMaxMb` 0, and the default when none sets a key. A project whose profile
+  cannot be read adds the line `<project>: could not read its profile for the memory cap:
+  <reason>` to the output of `install`, and its profile does not count. The limits hold the worker with every agent and command it starts:
   past `MemoryHigh` the kernel reclaims hard, at `MemoryMax` it kills a process inside the
   unit (usually the largest), and the unit and the worker go on, so the host does not
   freeze. With `memoryMaxMb` 0 the unit has no `Memory` lines. A user unit gets the limits

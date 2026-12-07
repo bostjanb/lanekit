@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { git, lk, lkIn, lkOk, makeLane, projectRepo, setup, storeDir, writeMachine } from "./helpers.mjs";
 import { unitText } from "../src/service/systemd.mjs";
 import { plistText } from "../src/service/launchd.mjs";
-import { memoryCap } from "../src/service/index.mjs";
+import { memoryCap, workerMemoryCap } from "../src/service/index.mjs";
 import { parseProfile } from "../src/profile.mjs";
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-service.mjs");
@@ -263,4 +263,45 @@ test("a profile refuses a memory cap that is not a whole number of MB or a soft 
   assert.throws(() => parse({ memoryHighMb: 0 }), /"memoryHighMb" must be an integer >= 1/);
   assert.throws(() => parse({ memoryMaxMb: 4096, memoryHighMb: 5000 }), /"memoryHighMb" \(5000\) must not be above "memoryMaxMb" \(4096\)/);
   assert.throws(() => parse({ memoryMaxMb: 0, memoryHighMb: 1000 }), /"memoryMaxMb" is 0 \(no limit\)/);
+});
+
+// A second project on the same machine, with its own store; the worker serves both.
+function withOther(w) {
+  const other = setup({ init: false });
+  const dir = other.proj;
+  fs.writeFileSync(path.join(dir, "lanekit.json"), JSON.stringify({ ...other.config, project: "other", idPrefix: "OTH" }));
+  lkIn(w.env, dir, ["store", "init"]);
+  writeMachine(w.env, { runner: { minFreeMemMb: 0, minFreeDiskGb: 0 }, projects: [{ name: "other", path: dir }] });
+  w.other = (args) => {
+    const r = lkIn(w.env, dir, args);
+    assert.equal(r.status, 0, `${args.join(" ")}: ${r.stderr}`);
+  };
+  return w;
+}
+
+test("the worker serves every project of the host, so install takes the lowest memory cap of all their profiles", () => {
+  const linger = [{ match: "loginctl show-user", stdout: "yes\n" }];
+  const one = withOther(world());
+  one.other(["config", "set", "--machine", "m", "memoryMaxMb", "4096"]);
+  one.ok(["install"], linger);
+  assert.match(fs.readFileSync(unit(one), "utf8"), /^MemoryHigh=3072M\nMemoryMax=4096M\n/m, "installed from the project whose profile sets nothing");
+
+  const both = withOther(world());
+  both.other(["config", "set", "--machine", "m", "memoryMaxMb", "6144"]);
+  lkOk(both.env, ["config", "set", "--machine", "m", "memoryMaxMb", "5000"]);
+  lkOk(both.env, ["config", "set", "--machine", "m", "memoryHighMb", "4800"]);
+  both.ok(["install"], linger);
+  assert.match(fs.readFileSync(unit(both), "utf8"), /^MemoryHigh=4800M\nMemoryMax=5000M\n/m);
+
+  const off = withOther(world());
+  off.other(["config", "set", "--machine", "m", "memoryMaxMb", "0"]);
+  lkOk(off.env, ["config", "set", "--machine", "m", "memoryMaxMb", "4096"]);
+  off.ok(["install"], linger);
+  assert.match(fs.readFileSync(unit(off), "utf8"), /^MemoryMax=4096M$/m, "0 in one profile does not lift the cap of another");
+
+  assert.deepEqual(workerMemoryCap([null, { memoryMaxMb: 4096 }], 8192), { high: 3072, max: 4096 });
+  assert.deepEqual(workerMemoryCap([{ memoryMaxMb: 6144, memoryHighMb: 3584 }, { memoryMaxMb: 4096 }], 8192), { high: 3072, max: 4096 });
+  assert.deepEqual(workerMemoryCap([{ memoryMaxMb: 0 }, { memoryHighMb: 3000 }], 8192), { high: 3000, max: 6144 });
+  assert.equal(workerMemoryCap([{ memoryMaxMb: 0 }, { memoryMaxMb: 0 }, null], 8192), null);
+  assert.deepEqual(workerMemoryCap([null, {}], 8192), { high: 5120, max: 6144 });
 });
