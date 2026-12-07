@@ -16,6 +16,10 @@ and command behaviour may change between minor versions.
 
 ### Fixed
 
+- A result's `questions` entry that starts with the id of a question already in the store
+  reuses that question instead of filing a new one titled `<id> <text>`; a chain of such ids
+  resolves to the first open one. An entry that repeats the text of an open question of the
+  same task's earlier result files nothing either. `lk done` prints `question <id> reused`.
 - `lk status`, the status page and the team report list a lane only while it is registered on
   this machine, has a heartbeat record or holds a claim. An actor that only the history of the
   store names, such as a removed lane or a bare machine name, no longer shows as an idle lane;
