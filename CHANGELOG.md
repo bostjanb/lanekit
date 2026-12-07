@@ -76,6 +76,8 @@ and command behaviour may change between minor versions.
   `memoryMaxMb` (default: the host's RAM less 2 GB, the soft limit 1 GB under it; `0` turns
   the cap off) and `OOMPolicy=continue`, so an agent or test run that fills the machine is
   killed inside the worker's unit instead of freezing the host, and the worker goes on.
+  The worker serves every project of the host, so `install` reads the profile in each
+  project's store and takes the lowest cap any of them sets.
   launchd has no such limit; on macOS `install` says so when the profile sets one.
 - The `migrations` block of the project settings (SPEC 7.4) names the migration chains of a
   project: `chains` (a `*` in `dir` gives one chain per folder, `{1}` names it) or

@@ -1,10 +1,12 @@
 import { liveActivities, heartbeatStale } from "../activity.mjs";
+import { expandHome, loadProject, useStoreConfig } from "../config.mjs";
 import { pausedNow } from "../control.mjs";
 import { UsageError } from "../errors.mjs";
 import { hostView, pauseOf } from "../portfolio.mjs";
 import { readProfile } from "../profile.mjs";
 import { makeIo } from "../service/io.mjs";
 import { serviceConfig, serviceFor } from "../service/index.mjs";
+import { createStore } from "../store.mjs";
 import { ago } from "../term.mjs";
 import { readSleeps } from "./run.mjs";
 
@@ -80,12 +82,37 @@ function shown(io, lines) {
   return io.dry ? ["would run, in order:", ...io.shown.map((s) => `  ${s}`), ...lines].join("\n") : lines.join("\n");
 }
 
-// The unit takes its memory cap from the machine profile, so install reads the latest store.
+// One worker serves every project of the host, so the unit takes its memory cap from the
+// profiles of all of them (workerMemoryCap): this project's and each other project the machine
+// file lists, only those the portfolio assigns to the host when there is one. Install reads
+// the latest stores; a project whose profile cannot be read gets a note.
 function installProfile(ctx) {
-  try {
-    ctx.store.syncForRead();
-  } catch {}
-  return readProfile(ctx.store.dir, ctx.machine.machine, ctx.project);
+  const view = hostView(ctx.machine, ctx.home, { sync: true });
+  const assigned = (name) => !view || view.error || Boolean(view.projects[name]);
+  const profiles = [];
+  const notes = [];
+  if (assigned(ctx.project.project)) {
+    try {
+      ctx.store.syncForRead();
+    } catch {}
+    profiles.push(readProfile(ctx.store.dir, ctx.machine.machine, ctx.project));
+  }
+  for (const entry of ctx.machine.projects ?? []) {
+    if (entry.name === ctx.project.project || !assigned(entry.name)) continue;
+    try {
+      const dir = expandHome(entry.path);
+      const project = loadProject(dir, dir);
+      const store = createStore(project, ctx.home);
+      try {
+        store.syncForRead();
+      } catch {}
+      useStoreConfig(project, store.dir);
+      profiles.push(readProfile(store.dir, ctx.machine.machine, project));
+    } catch (e) {
+      notes.push(`${entry.name}: could not read its profile for the memory cap: ${e.message.split("\n")[0]}`);
+    }
+  }
+  return { profiles, notes };
 }
 
 export function run(ctx) {
@@ -97,7 +124,8 @@ export function run(ctx) {
   const lines = ctx.values.lines === undefined ? 50 : Number(ctx.values.lines);
   if (!Number.isInteger(lines) || lines < 1) throw new UsageError(`--lines ${ctx.values.lines}: use a whole number of 1 or more`);
   const svc = serviceFor();
-  const cfg = serviceConfig(ctx, ctx.home, process.env, action === "install" ? installProfile(ctx) : null);
+  const read = action === "install" ? installProfile(ctx) : { profiles: [], notes: [] };
+  const cfg = serviceConfig(ctx, ctx.home, process.env, read.profiles);
   const io = makeIo({ dry: ctx.values["dry-run"] === true });
   if (action === "status") return status(ctx, svc, cfg, io);
   if (action === "logs") {
@@ -107,7 +135,7 @@ export function run(ctx) {
   if (action === "stop") return signal(ctx, svc, cfg, io, ctx.values.now === true);
   if (action === "install") {
     if (io.dry) io.shown.push(`write ${svc.file(cfg)}`);
-    const notes = svc.install(cfg, io);
+    const notes = [...read.notes, ...svc.install(cfg, io)];
     const text = io.dry ? [shown(io, []), "", svc.text(cfg)].join("\n") : [`installed ${svc.file(cfg)} and started the worker`, ...notes].join("\n");
     return { text, json: { file: svc.file(cfg), steps: io.dry ? io.shown : undefined, notes } };
   }
