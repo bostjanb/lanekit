@@ -1427,7 +1427,9 @@ false, `ThrottleInterval` 10).
   profile's `memoryHighMb` and `memoryMaxMb` (1.4; defaults there) and always
   `OOMPolicy=continue`. One worker serves every project of the host, so `install` reads this
   machine's profile in the store of each: the project it runs in and every project of the
-  machine file, only those the portfolio assigns to the host when there is one. Each profile
+  machine file, only those the portfolio assigns to the host when there is one. When the
+  machine file does not list the project `install` runs in, the service's `lk run` serves that
+  project alone (8.3, The worker), so `install` reads only its profile. Each profile
   that sets `memoryMaxMb` or `memoryHighMb` gives its own cap (1.4 defaults, `0` none); the
   unit takes the lowest hard and the lowest soft limit of them, no limit only when each of
   them sets `memoryMaxMb` 0, and the default when none sets a key. A project whose profile
