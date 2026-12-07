@@ -205,3 +205,58 @@ test("the dashboard counts a review with open questions, unverified work or a re
   assert.deepEqual(out.working, []);
   assert.deepEqual(out.review.map((g) => [g.actor, g.count, g.attention]), [["tester", 1, 1]]);
 });
+
+const resultSection = (env, id) => /\n## Result\n\n([\s\S]*?)\n\n## /.exec(item(env, id))[1];
+
+function fixRound(env, write, text) {
+  lkOk(env, ["reject", "DEMO-0001", "--note", "again"]);
+  lkOk(env, ["claim", "DEMO-0001"]);
+  write(text);
+  return lkOk(env, ["done", "DEMO-0001", "--result-file", "result.txt"]);
+}
+
+test("a questions entry that starts with the id of a question in the store reuses it and files nothing", () => {
+  const { env, write } = claimed();
+  write("built: x\nquestions: Which vendor?\n");
+  lkOk(env, ["done", "DEMO-0001", "--result-file", "result.txt"]);
+  assert.equal(resultSection(env, "DEMO-0001"), "built: x\nquestions: DEMO-0003 Which vendor?");
+  const out = fixRound(env, write, "built: y\nquestions: DEMO-0003 Which vendor?\nblocks: DEMO-0002\n");
+  assert.equal(out, "DEMO-0001 -> review\nquestion DEMO-0003 reused");
+  assert.equal(resultSection(env, "DEMO-0001"), "built: y\nquestions: DEMO-0003 Which vendor?");
+  assert.equal(fs.existsSync(path.join(storeDir(env), "items", "DEMO-0004.md")), false);
+  assert.deepEqual(JSON.parse(git(env.remote, "show", "main:counters.json")), { DEMO: 3 });
+  assert.match(item(env, "DEMO-0002"), /^depends_on: \[DEMO-0003\]$/m);
+  assert.equal(lkOk(env, ["check"]), "ok");
+});
+
+test("a chain of question ids resolves to the first open one; with none open, to the first", () => {
+  const { env, write } = claimed();
+  write("built: x\nquestions: one\nquestions: two\nquestions: three\n");
+  lkOk(env, ["done", "DEMO-0001", "--result-file", "result.txt"]);
+  lkOk(env, ["answer", "DEMO-0005", "yes"]);
+  const out = fixRound(env, write, "built: y\nquestions: DEMO-0005 DEMO-0004 DEMO-0003 the text\nquestions: DEMO-0005\nquestions: DEMO-0002 is a task, so this is new\n");
+  assert.equal(out, "DEMO-0001 -> review\nquestion DEMO-0006 created\nquestion DEMO-0004 reused\nquestion DEMO-0005 reused");
+  assert.equal(resultSection(env, "DEMO-0001"), "built: y\nquestions: DEMO-0004 the text\nquestions: DEMO-0005 three\nquestions: DEMO-0006 DEMO-0002 is a task, so this is new");
+  assert.match(item(env, "DEMO-0006"), /^title: DEMO-0002 is a task, so this is new$/m);
+});
+
+test("a questions entry that repeats the text of an open question of the same task files nothing", () => {
+  const { env, write } = claimed();
+  write("built: x\nquestions: Which vendor?\n");
+  lkOk(env, ["done", "DEMO-0001", "--result-file", "result.txt"]);
+  const out = fixRound(env, write, "built: y\nquestions: Which   vendor?\nquestions: Something else?\n");
+  assert.equal(out, "DEMO-0001 -> review\nquestion DEMO-0004 created\nquestion DEMO-0003 reused");
+  assert.equal(resultSection(env, "DEMO-0001"), "built: y\nquestions: DEMO-0003 Which vendor?\nquestions: DEMO-0004 Something else?");
+  lkOk(env, ["answer", "DEMO-0003", "acme"]);
+  const again = fixRound(env, write, "built: z\nquestions: Which vendor?\n");
+  assert.equal(again, "DEMO-0001 -> review\nquestion DEMO-0005 created");
+});
+
+test("the same text as an open question of another task is a new question", () => {
+  const { env, write } = claimed();
+  write("built: x\nquestions: Which vendor?\n");
+  lkOk(env, ["done", "DEMO-0001", "--result-file", "result.txt"]);
+  lkOk(env, ["claim", "DEMO-0002"]);
+  write("built: x\nquestions: Which vendor?\n");
+  assert.equal(lkOk(env, ["done", "DEMO-0002", "--result-file", "result.txt"]), "DEMO-0002 -> review\nquestion DEMO-0004 created");
+});

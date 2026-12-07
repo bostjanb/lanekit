@@ -40,6 +40,10 @@ red, and a red result cannot be landed without `--force`. Under `proven`, write 
 what you broke to test it and that you saw it fail. Under `unverified`, write what you
 did not check. Never leave out a failing check.
 
+Each `questions` entry files a question for the owner. To ask again a question that is
+already filed, start the entry with its id (`questions: DEMO-0007 Is the limit 5 or 10?`):
+lk reuses it and files nothing new.
+
 ## When you are stuck
 
 Do not guess. Ask.

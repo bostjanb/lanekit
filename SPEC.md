@@ -2432,7 +2432,13 @@ The result is stored under `## Result` in the item body (before `## Runs`), in t
 grammar, sections in the order above. A later result replaces the section. Each question
 becomes an open question item in the same store commit as the state change; `waits_on`
 defaults to the machine `user`, and with `blocks` the target item gets the question in
-`depends_on`. The stored line is `questions: <id> <text>`. `lk show --json` gains `result`
+`depends_on`. The stored line is `questions: <id> <text>`. An entry that repeats a question
+files nothing and stores the line with the id of the question already in the store (`lk done`
+prints `question <id> reused`; JSON `reused`): an entry that starts with the ids of one or more
+question items reuses the first open one among them, or the first one when none is open, and
+keeps the rest of the text (the question's title when nothing is left); an entry without
+leading ids whose text equals that of an open question in the task's stored result reuses that
+question. `blocks` adds the reused id to the target. `lk show --json` gains `result`
 (`null` without a section). The run line (2.4) gets `result=<N> built, checks <p>/<t>` unless
 `--result <text>` is given, which wins; `--result` alone keeps working.
 
