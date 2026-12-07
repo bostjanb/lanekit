@@ -281,6 +281,8 @@ function pass(ctx, running, rested, start) {
     if (scope.closed()) continue;
     const lanes = machine.lanes.filter((l) => l.project === project.project && workerLane(l)).map((l) => ({ ...l, path: expandHome(l.path) }));
     let looked = false;
+    // Started after this pass's claims, so its store sync does not meet theirs.
+    let due = null;
     for (const lane of lanes) {
       const key = `${project.project}:${lane.name}`;
       if (running.has(key) || rested.has(key) || !fs.existsSync(lane.path)) continue;
@@ -296,7 +298,7 @@ function pass(ctx, running, rested, start) {
         if (laneKind(lane) === "dev" && !ownCheckout(lane) && !scope.plans && !looked) {
           looked = true;
           if (bundleLane(pctx, state, [lane], false)) {
-            start(key, { ...pctx, lane, actor }, false, bundleTick);
+            due = { key, lctx: { ...pctx, lane, actor } };
             continue;
           }
         }
@@ -309,6 +311,10 @@ function pass(ctx, running, rested, start) {
         active += 1;
       }
       start(key, lctx, !resumes);
+    }
+    if (due) {
+      start(due.key, due.lctx, false, bundleTick);
+      continue;
     }
     if (scope.plans) continue;
     const state = store.load({ strict: false });

@@ -731,20 +731,25 @@ test("with four busy lanes and three ready tasks, the first lane to free up bund
   }
 });
 
-test("a ready task that waited longer than bundle.maxWaitHours is bundled before a new task is taken", () => {
+test("a ready task that waited longer than bundle.maxWaitHours is bundled before a new task is taken", async () => {
   const w = busyLanes({ bundle: { min: 3, maxWaitHours: 2 }, open: 1, steps: 2 });
-  fs.writeFileSync(`${w.scratch}/go`, "");
+  fs.writeFileSync(`${w.scratch}/go0`, "");
   const id = inReview(w, "old.txt");
   pushReview(w, id, "old.txt");
   const hoursAgo = (h) => `review_at=${new Date(Date.now() - h * 3600000).toISOString()}`;
   lkOk(w.env, ["set", id, hoursAgo(1)]);
-  const once = () => lkOkIn(w.env, w.env.proj, ["run", "--once"]);
-  assert.equal(once(), "demo:a tick: finished DEMO-0001");
+  assert.equal(lkOkIn(w.env, w.env.proj, ["run", "--once"]), "demo:a tick: finished DEMO-0001");
   assert.equal(bundled(w), null);
   lkOk(w.env, ["set", id, hoursAgo(3)]);
   const next = lkOk(w.env, ["new", "task", "--title", "more work"]);
-  const out = once();
-  assert.match(out, /^demo:a tick: finished \(bundle [0-9a-f]{7} on main: 2 task\(s\) landed/m);
-  assert.match(out, new RegExp(`^demo:b tick: finished ${next}$`, "m"));
-  assert.equal(state({ env: w.env }, id), "landed");
+  // Lane b's agent waits until the bundle has landed, so the two do not write the store at once.
+  const run = lkSpawn(w.env, w.env.proj, ["run", "--once"]);
+  try {
+    await waitFor(() => state({ env: w.env }, id) === "landed", "the overdue task landed", 30000);
+  } finally {
+    fs.writeFileSync(`${w.scratch}/go1`, "");
+  }
+  const { stdout } = await within(run, 30000);
+  assert.match(stdout, /^demo:a tick: finished \(bundle [0-9a-f]{7} on main: 2 task\(s\) landed/m);
+  assert.match(stdout, new RegExp(`^demo:b tick: finished ${next}$`, "m"));
 });
