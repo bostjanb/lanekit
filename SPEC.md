@@ -278,8 +278,9 @@ All under `$LANEKIT_HOME`:
   appended log (see 8.2).
 
 Tests set `LANEKIT_HOME` and `LANEKIT_MACHINE` to temporary paths and use local bare
-repositories as remotes. `LANEKIT_FRESH_SEC` (default 30, 4.1) and `LANEKIT_SLOW_SYNC_SEC`
-(default 5, 4.1) tune the sync; tests set the first to 0.
+repositories as remotes. `LANEKIT_FRESH_SEC` (default 30, 4.1), `LANEKIT_SLOW_SYNC_SEC`
+(default 5, 4.1) and `LANEKIT_GIT_TIMEOUT_SEC` (default 120, 4.1) tune the sync; tests set the
+first to 0.
 
 ## 2. Item model and states
 
@@ -514,6 +515,35 @@ Write commands, `lk sync`, `lk portfolio`, `lk up` and the runner always sync in
 A sync that takes longer than `LANEKIT_SLOW_SYNC_SEC` seconds (default 5) prints one line
 to stderr, `lk: sync took 7.2 s; slowest step: git fetch 6.1 s`, naming the git subcommand
 that took longest.
+
+A network git command (`fetch`, `push`, `pull`, `ls-remote`, `clone`), in the sync and
+everywhere else lk runs git, has a time limit of `LANEKIT_GIT_TIMEOUT_SEC` seconds (default
+120; only 0 turns it off, and a positive value under a millisecond counts as one
+millisecond). The limit is on the whole command, a transfer that is still running
+included. A `clone` carries the whole history and gets ten times the limit (default 1200 s).
+A first clone of the store that runs out of time fails with the `git clone` line and leaves
+no store directory, so the next sync clones again with the clone's limit; only a clone that
+fails otherwise (the remote has no store branch yet) starts an empty checkout to fetch into.
+Git is stopped at the limit and the command fails with one line that names the remote,
+`git fetch with origin (<url>) did not finish within 120 s (raise LANEKIT_GIT_TIMEOUT_SEC for
+a large transfer)`; a sync that fails this way prints no slow-sync line. A user and password
+in a remote URL (`https://user:token@server/demo.git`) are left out of the line. A push in the
+sync that runs out of time fails the sync at once instead of being retried. A value of
+`LANEKIT_GIT_TIMEOUT_SEC` that is not a number of seconds, 0 or more, is refused with
+`LANEKIT_GIT_TIMEOUT_SEC must be a number of seconds, 0 or more, not "<value>"` (exit 1). When
+the worker serves more than one project and the store fetch of one runs out of time, it notes
+the line for that project and goes on with the others. When no project is left that pass (one
+project, or all of them out of time), `lk run` still stops with `lk run needs a project with a
+"run" block and a land branch: <project>: <line>`, even while ticks are running; it does
+not yet wait and try again on the next pass. A store write whose push runs out of time resets the checkout to
+the fetched branch and adds `; the change may not have been published, check and run again`:
+the push may have arrived, and the next sync fetches it back if it did. A caller that runs
+the command without needing it to succeed treats a timeout as a failed command.
+
+Network git commands run ssh with `-o ServerAliveInterval=15 -o ServerAliveCountMax=4
+-o ConnectTimeout=20` in `GIT_SSH_COMMAND`, so a connection that dies in sleep ends in about a
+minute. An option that `~/.ssh/config` names anywhere is left out, and nothing is added when
+`GIT_SSH_COMMAND` or `GIT_SSH` is set or git has `core.sshCommand`.
 
 The settings of the store (1.3) are read after the sync. A command that does not sync reads
 them from the checkout as it is, and clones the store first when a workspace file found it.

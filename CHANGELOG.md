@@ -20,6 +20,17 @@ and command behaviour may change between minor versions.
   this machine, has a heartbeat record or holds a claim. An actor that only the history of the
   store names, such as a removed lane or a bare machine name, no longer shows as an idle lane;
   its work stays in the figures of its machine. In JSON each machine gains `idleSince`.
+- A network git command (fetch, push, pull, ls-remote, clone) has a time limit,
+  `LANEKIT_GIT_TIMEOUT_SEC` (default 120 s, a clone ten times that, only 0 turns it off, a positive value under
+  a millisecond counts as one; a value
+  that is not a number of seconds is refused). A connection that died while the
+  machine slept made a store fetch wait for hours and froze `lk run`; now the sync fails with
+  one line naming the remote and the limit, without the user and password of a remote URL,
+  and a worker with more projects goes on with the others; a push that runs out of time is not
+  retried. A first store clone that runs out of time fails with the clone line and leaves no
+  checkout behind, instead of falling back to a fetch with a tenth of the limit. ssh gets keepalives and a connect timeout
+  (`ServerAliveInterval=15`, `ServerAliveCountMax=4`, `ConnectTimeout=20`) unless
+  `~/.ssh/config`, `GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand` chooses them. See SPEC 4.1.
 - `lk workspace sync` writes the guide text into the workspace `CLAUDE.md` instead of an
   `@AGENTS.md` import. Claude Code started in a lane saw the import as one from outside its
   working directory and asked, for each lane, to allow it, which stopped background workers.

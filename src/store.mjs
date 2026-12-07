@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { git, gitTry } from "./git.mjs";
+import { GitTimeout, git, gitTry } from "./git.mjs";
 import { loadState, requireClean } from "./items.mjs";
 import { Refused, UsageError } from "./errors.mjs";
 import { requireMinVersion } from "./version.mjs";
@@ -34,8 +34,12 @@ export function createStore(project, home) {
     if (fs.existsSync(path.join(dir, ".git"))) return;
     fs.mkdirSync(path.dirname(dir), { recursive: true });
     // Only the store's branch: the remote may be the project's own repository.
-    if (gitTry(["clone", "--quiet", "--single-branch", "--branch", branch, remote, dir]).code === 0) return;
+    const cloned = gitTry(["clone", "--quiet", "--single-branch", "--branch", branch, remote, dir]);
+    if (cloned.code === 0) return;
     fs.rmSync(dir, { recursive: true, force: true });
+    // A clone that ran out of time is not a missing branch: no empty checkout is left behind,
+    // so the next sync clones again with the clone's limit.
+    if (cloned.timedOut) throw new GitTimeout(cloned.stderr);
     git(["init", "--quiet", dir]);
     run(["remote", "add", "origin", remote]);
     run(["config", "remote.origin.fetch", `+refs/heads/${branch}:${remoteRef}`]);
@@ -60,12 +64,17 @@ export function createStore(project, home) {
     if (maxAgeMs > 0 && fs.existsSync(syncMark) && Date.now() - fs.statSync(syncMark).mtimeMs < maxAgeMs) return;
     steps = [];
     const started = performance.now();
+    let gaveUp = false;
     try {
       fullSync();
       fs.writeFileSync(syncMark, "");
+    } catch (e) {
+      gaveUp = e instanceof GitTimeout;
+      throw e;
     } finally {
       const total = performance.now() - started;
-      if (total > slowSyncMs()) {
+      // A timeout names its step and remote itself.
+      if (total > slowSyncMs() && !gaveUp) {
         const worst = steps.reduce((a, b) => (b.ms > a.ms ? b : a));
         console.error(`lk: sync took ${(total / 1000).toFixed(1)} s; slowest step: git ${worst.name} ${(worst.ms / 1000).toFixed(1)} s`);
       }
@@ -104,6 +113,7 @@ export function createStore(project, home) {
       if (ahead === 0) return;
       const pushed = push();
       if (pushed.code === 0) return;
+      if (pushed.timedOut) throw new GitTimeout(pushed.stderr);
       if (i >= MAX_RETRIES) throw new Refused(`push rejected after ${MAX_RETRIES} retries: ${pushed.stderr.trim()}`);
     }
   }
@@ -144,6 +154,11 @@ export function createStore(project, home) {
       if (!commitAll(out.message)) return out.result;
       const pushed = push();
       if (pushed.code === 0) return out.result;
+      if (pushed.timedOut) {
+        // The push may have arrived: the next sync fetches it back if it did.
+        if (hasRemoteBranch()) run(["reset", "--quiet", "--hard", remoteRef]);
+        throw new GitTimeout(`${pushed.stderr}; the change may not have been published, check and run again`);
+      }
       run(["fetch", "--quiet", "origin"]);
       const behind = hasRemoteBranch() ? Number(run(["rev-list", "--count", `HEAD..${remoteRef}`]).trim()) : 0;
       if (behind === 0) {
