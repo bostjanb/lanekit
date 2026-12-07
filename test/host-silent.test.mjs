@@ -3,9 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { SILENT_MS, hostSilentWrites, silentHandle, silentHosts } from "../src/hosts.mjs";
+import { readActivities } from "../src/activity.mjs";
+import { SILENT_MS, hostBeats, hostSilentWrites, silentHandle, silentHosts } from "../src/hosts.mjs";
 import { parseProfile } from "../src/profile.mjs";
-import { git, lkIn, lkOk, projectRepo, setup, storeDir, waitFor, writeMachine } from "./helpers.mjs";
+import { git, lkIn, lkOk, makeLane, projectRepo, setup, storeDir, waitFor, writeMachine } from "./helpers.mjs";
 
 const RUNNER = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-claude.mjs");
 const NOW = new Date("2026-06-15T12:00:00.000Z");
@@ -121,4 +122,69 @@ test("the worker raises one owner inbox item for a host silent 30 minutes with c
   run();
   assert.deepEqual(inbox(), [], "the host returned");
   assert.match(lkOk(env, ["show", "DEMO-0002"]), /state: dropped/);
+});
+
+test("an item is dropped only when its host holds no claims or has a newer heartbeat, not by the observer's clock; the observer's own item is dropped", () => {
+  const opts = { owner: "sam", observer: "laptop" };
+  const claimed = task("DEMO-0001", { state: "claimed", claimed_by: "server:a" });
+  const item = (host, heartbeat) => ({ stem: "DEMO-0002", file: "items/DEMO-0002.md", dir: "items", fm: { id: "DEMO-0002", kind: "question", title: "t", handle: silentHandle(host), state: "open", waits_on: "sam" }, body: `\nLast heartbeat: ${heartbeat}\n` });
+  const writes = (records, beats) => hostSilentWrites(stateOf(records), [], { ...opts, beats: hostBeats(stateOf(records), beats) });
+  // Another worker raised the item for the heartbeat 31 minutes ago by its clock; this observer's clock
+  // runs behind and sees 25 minutes, so not silent, but the heartbeat is still the newest.
+  assert.deepEqual(silentHosts(stateOf([claimed]), [beat("server", "a", ago(25))], "laptop", NOW), []);
+  assert.deepEqual(writes([claimed, item("server", ago(25))], [beat("server", "a", ago(25))]), { writes: {}, raised: [], dropped: [] }, "kept");
+  assert.deepEqual(writes([claimed, item("server", ago(25))], [beat("server", "a", ago(25)), beat("server", "b", ago(1))]).dropped, ["DEMO-0002"], "a newer heartbeat");
+  assert.deepEqual(writes([task("DEMO-0001", { state: "landed", claimed_by: "server:a" }), item("server", ago(45))], [beat("server", "a", ago(45))]).dropped, ["DEMO-0002"], "no claims left");
+  const own = task("DEMO-0001", { state: "claimed", claimed_by: "laptop:a" });
+  assert.deepEqual(writes([own, item("laptop", ago(45))], [beat("laptop", "a", ago(45))]).dropped, ["DEMO-0002"], "the observer is back");
+});
+
+// This machine (m) with lane a, a task claimed by hand there, and a heartbeat record of the lane
+// last written `min` minutes ago, as a worker that ticked long ago left it.
+function handClaim(min) {
+  const env = setup();
+  projectRepo(env, { run: { models: { default: "m1" } } });
+  writeMachine(env, { user: "sam", runner: { bin: RUNNER, minFreeMemMb: 0, minFreeDiskGb: 0 } });
+  const lane = makeLane(env, "a");
+  lkOk(env, ["new", "task", "--title", "work"]);
+  const started = lkIn(env, lane, ["start", "DEMO-0001", "--tier", "deep"]);
+  assert.equal(started.status, 0, started.stderr);
+  const age = (m) => {
+    const dir = storeDir(env);
+    git(dir, "pull", "-q", "--rebase", "origin", "main");
+    const at = new Date(Date.now() - m * 60000).toISOString();
+    fs.mkdirSync(path.join(dir, "activity", "m"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "activity", "m", "a.json"), JSON.stringify({ activity: "idle", since: at, heartbeat: at, heartbeatSec: 600 }));
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", `m beat ${m}`);
+    git(dir, "push", "-q", "origin", "main");
+  };
+  age(min);
+  // How another host sees m: the store as m's worker pushed it.
+  const seen = () => {
+    const dir = storeDir(env);
+    git(dir, "pull", "-q", "--rebase", "origin", "main");
+    const tasks = fs.readdirSync(path.join(dir, "items")).map((f) => {
+      const text = fs.readFileSync(path.join(dir, "items", f), "utf8");
+      const fm = Object.fromEntries([...text.matchAll(/^(\w+): (.*)$/gm)].map((m) => [m[1], m[2]]));
+      return { stem: f.slice(0, -3), file: `items/${f}`, dir: "items", fm, body: "" };
+    });
+    return silentHosts(stateOf(tasks), readActivities(dir), "laptop");
+  };
+  return { env, age, seen };
+}
+
+test("a worker that runs no tick keeps the heartbeat of its lanes that hold claims: idle with a claim by hand, or paused, it is not silent", () => {
+  const w = handClaim(45);
+  assert.equal(w.seen().length, 1, "the record as the old tick left it reads silent");
+  const r = lkIn(w.env, w.env.proj, ["run", "--once"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(w.seen(), [], "idle with a claim by hand");
+  assert.equal(readActivities(storeDir(w.env)).find((a) => a.machine === "m" && a.lane === "a").activity, "idle", "the phase stays");
+
+  w.age(45);
+  lkOk(w.env, ["pause", "--reason", "away"]);
+  const p = lkIn(w.env, w.env.proj, ["run", "--once"]);
+  assert.equal(p.status, 0, p.stderr);
+  assert.deepEqual(w.seen(), [], "paused");
 });

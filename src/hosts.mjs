@@ -297,20 +297,31 @@ const SILENT_PREFIX = "host-silent-";
 export const silentHandle = (host) => `${SILENT_PREFIX}${host.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "x"}`;
 const LAST_BEAT = /^Last heartbeat: (\S+)$/m;
 
-// Every host but `self` that holds claims while its newest heartbeat is older than SILENT_MS,
-// with those claims and that heartbeat.
-export function silentHosts(state, activities, self, now = new Date()) {
-  const claims = new Map();
+// Every host that holds claims or keeps a heartbeat record: Map host -> { claims, heartbeat },
+// its claimed tasks (by one of its lanes or by the bare machine name) and the newest heartbeat
+// of its lanes' records (null without one).
+export function hostBeats(state, activities) {
+  const out = new Map();
+  const of = (host) => out.get(host) ?? out.set(host, { claims: [], heartbeat: null }).get(host);
   for (const r of state.records) {
     if (r.fm.kind !== "task" || r.fm.state !== "claimed" || !r.fm.claimed_by) continue;
-    const host = String(r.fm.claimed_by).split(":")[0];
-    if (host !== self) claims.set(host, [...(claims.get(host) ?? []), r]);
+    of(String(r.fm.claimed_by).split(":")[0]).claims.push(r);
   }
+  for (const a of activities) {
+    if (a.heartbeat === null) continue;
+    const h = of(a.machine);
+    if (h.heartbeat === null || a.heartbeat > h.heartbeat) h.heartbeat = a.heartbeat;
+  }
+  return out;
+}
+
+// Every host but `self` that holds claims while its newest heartbeat is older than SILENT_MS,
+// with those claims and that heartbeat.
+export function silentHosts(state, activities, self, now = new Date(), beats = hostBeats(state, activities)) {
   const out = [];
-  for (const [host, held] of [...claims].sort((a, b) => a[0].localeCompare(b[0]))) {
-    const last = activities.filter((a) => a.machine === host && a.heartbeat !== null).map((a) => a.heartbeat).sort().at(-1);
-    if (!last || now.getTime() - Date.parse(last) <= SILENT_MS) continue;
-    out.push({ host, claims: held.map((r) => ({ id: r.stem, title: r.fm.title })).sort((a, b) => a.id.localeCompare(b.id)), heartbeat: last });
+  for (const [host, { claims, heartbeat }] of [...beats].sort((a, b) => a[0].localeCompare(b[0]))) {
+    if (host === self || !claims.length || !heartbeat || now.getTime() - Date.parse(heartbeat) <= SILENT_MS) continue;
+    out.push({ host, claims: claims.map((r) => ({ id: r.stem, title: r.fm.title })).sort((a, b) => a.id.localeCompare(b.id)), heartbeat });
   }
   return out;
 }
@@ -319,13 +330,18 @@ const silentItems = (state) => state.records.filter((r) => r.fm.kind === "questi
 
 // The store writes that keep one owner inbox item per silent host: an open question for each
 // silence that has none yet (an item answered or dropped for the same last heartbeat counts),
-// and `dropped` for each open one whose host is no longer silent. `raised` names the new ones.
-export function hostSilentWrites(state, silent, { owner, observer }) {
+// and `dropped` for each open one whose host is back: it holds no claims, or its newest heartbeat
+// (`beats`, from hostBeats) is not the item's last heartbeat. An observer's own clock does not
+// drop an item: one whose clock runs behind would otherwise drop what another worker raised for
+// the same heartbeat, and that dropped item would keep the silence from being raised again.
+// The observer's own item is dropped: its worker runs. `raised` names the new ones.
+export function hostSilentWrites(state, silent, { owner, observer, beats = new Map() }) {
   const items = silentItems(state);
   const beatOf = (r) => LAST_BEAT.exec(r.body ?? "")?.[1] ?? null;
   const at = (iso) => `${iso.slice(0, 16).replace("T", " ")} UTC`;
   const fresh = silent.filter((s) => !items.some((r) => r.fm.handle === silentHandle(s.host) && beatOf(r) === s.heartbeat));
   const keep = new Set(silent.map((s) => `${silentHandle(s.host)} ${s.heartbeat}`));
+  for (const [host, b] of beats) if (host !== observer && b.claims.length && b.heartbeat) keep.add(`${silentHandle(host)} ${b.heartbeat}`);
   const drop = items.filter((r) => r.fm.state === "open" && !keep.has(`${r.fm.handle} ${beatOf(r)}`)).map((r) => updated(r, { state: "dropped" }));
   const writes = {};
   for (const r of drop) writes[r.file] = recordText(r);

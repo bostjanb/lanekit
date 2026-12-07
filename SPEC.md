@@ -1385,6 +1385,15 @@ works, a timer rewrites the record at that interval, so a long agent run or gate
 heartbeat. A failed write is logged and never stops the tick. No record holds a progress
 percentage. `lk lane remove` deletes the lane's record.
 
+A worker that runs no tick in a lane keeps that lane's heartbeat too, while the machine holds
+claims in the project: at every pass, paused or not, for each worker lane of this machine
+without a running tick that holds a claim (and, while a task is claimed by the bare machine
+name, each such lane that has a record), the record is rewritten with its phase unchanged
+(`idle` when it had none) once its heartbeat is due, all of a pass's in one store commit
+`heartbeat(<machine>): <n> lane(s) holding claims`. So a paused worker, or one whose lane holds
+a claim made by hand, does not read as silent. Not for a store whose remote is down (4.1); a
+failed write prints `lk run: <project>: heartbeat write failed: <reason>`.
+
 A heartbeat older than 20 minutes reads `no heartbeat since <UTC time>`: the worker died or
 lost the network. The row then shows the claim, not the worker's old phase.
 
@@ -1404,21 +1413,25 @@ Readers (9.4, 9.6) ignore records of this machine's lanes that are no longer reg
 
 A host is silent while it holds claims (tasks `claimed` by one of its lanes, or by the bare
 machine name) and the newest heartbeat of all its lanes' records is older than 30 minutes. A
-host without any record is not judged: its claims were made by hand. At every pass the worker
-of every other machine looks at each store it serves (not one whose remote is down, 4.1) and
-keeps one owner inbox item per silence: an open question, `waits_on` the `user` of its machine
-file, `handle: host-silent-<host>`, titled `Host <host> is silent: no heartbeat since <UTC
-time> while it holds <ids>`, whose body lists the claims with their titles and ends with
-`Last heartbeat: <ISO>`. It raises one only when no question with that handle and that last
-heartbeat exists in any state, so the worker of a second machine, a later pass, or an owner
-who answered or dropped it raise none again; the store write retries on a rejected push and
-sees the item another machine raised. An open one whose host is no longer silent (a fresher
-heartbeat, or no claims left) is set `dropped`, by any worker, the returning host's own
-included; a later silence has a new last heartbeat and gets a new item. The worker that raised
-an item prints `<project>: <id> <title>` and runs the `notify` command of its profile (1.4) for
-it once. The check reads the store as the pass synced it and writes only when an item changes;
-a failed write prints `lk run: <project>: host check failed: <reason>` and never stops the
-worker.
+host without any record is not judged: its claims were made by hand. A host whose worker runs
+keeps its claim-holding lanes' heartbeats while it ticks nothing (above), so a silence means
+its worker stopped or lost the network. At every pass the worker of every other machine looks
+at each store it serves (not one whose remote is down, 4.1) and keeps one owner inbox item per
+silence: an open question, `waits_on` the `user` of its machine file, `handle:
+host-silent-<host>`, titled `Host <host> is silent: no heartbeat since <UTC time> while it
+holds <ids>`, whose body lists the claims with their titles and ends with `Last heartbeat:
+<ISO>`. It raises one only when no question with that handle and that last heartbeat exists in
+any state, so the worker of a second machine, a later pass, or an owner who answered or dropped
+it raise none again; the store write retries on a rejected push and sees the item another
+machine raised. An open one whose host is back, because it holds no claims or its newest
+heartbeat is not the item's `Last heartbeat`, is set `dropped` by any worker; the worker of the
+host itself drops its own item. A worker does not drop an item by its own clock: one whose
+clock runs behind would drop what another raised for the same heartbeat, and that dropped item
+would keep the silence from being raised again. A later silence has a new last heartbeat and
+gets a new item. The worker that raised an item prints `<project>: <id> <title>` and runs the
+`notify` command of its profile (1.4) for it once. The check reads the store as the pass synced
+it and writes only when an item changes; a failed write prints `lk run: <project>: host check
+failed: <reason>` and never stops the worker.
 
 ### 8.11 Limits for unattended days
 
