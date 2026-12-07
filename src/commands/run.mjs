@@ -294,11 +294,15 @@ function watchHosts(c) {
 // of each of its worker lanes that runs no tick: a lane holding a claim, and while a task is
 // claimed by the bare machine name every lane with a record. Only a tick writes the record
 // otherwise, so a paused worker, or one whose lane holds a claim made by hand, would look silent
-// to every other host. The phase stays as it was (`idle` for a lane without a record); a record
-// is written only when its heartbeat is due, all of a pass's in one store commit.
-function keepHeartbeats(c, running) {
-  const { machine, project, store } = c;
+// to every other host. The phase written is the one true for a lane without a tick: `paused:
+// <reason>` while the machine or the project is paused here, else `idle`, never a working phase
+// a killed tick left behind. A record is written when its phase changes or its heartbeat is due,
+// all of a pass's in one store commit; `since` stays only while the phase is unchanged.
+function keepHeartbeats(c, running, view) {
+  const { machine, project, store, home } = c;
   const state = store.load({ strict: false });
+  const pause = [pauseOf(machine, home, store.dir, view), view?.projects[project.project]?.paused].find((p) => p && pausedNow(p));
+  const phase = pause ? (pause.reason ? `paused: ${pause.reason}` : "paused") : "idle";
   const bare = claimedTasks(state, (by) => by === machine.machine).length > 0;
   const writes = {};
   for (const lane of machine.lanes.filter((l) => l.project === project.project && workerLane(l))) {
@@ -306,7 +310,7 @@ function keepHeartbeats(c, running) {
     const actor = laneActor(machine, lane);
     const old = readActivity(store.dir, machine.machine, lane.name);
     if (!claimedTasks(state, (by) => by === actor).length && !(bare && old)) continue;
-    Object.assign(writes, activityWrites(store.dir, actor, old?.activity ?? "idle", { heartbeatSec: machine.runner.heartbeatSec, force: false }));
+    Object.assign(writes, activityWrites(store.dir, actor, phase, { heartbeatSec: machine.runner.heartbeatSec, force: false }));
   }
   if (!Object.keys(writes).length) return;
   try {
@@ -436,7 +440,7 @@ async function pass(ctx, running, rested, start, guarded) {
   }
   for (const c of contexts) {
     if (!guarded.isDown(storeKey(c.project.project))) {
-      keepHeartbeats(c, running);
+      keepHeartbeats(c, running, view);
       watchHosts(c);
     }
     seen.claims.push(...machineClaims(c.store.load({ strict: false }), c.machine).map((r) => r.stem));
