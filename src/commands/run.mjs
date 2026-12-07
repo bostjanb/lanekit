@@ -248,7 +248,7 @@ class Offline extends Error {}
 // costs the loop one time limit, not one per pass.
 function syncGuard() {
   const down = new Map();
-  return async (key, fn) => {
+  const guarded = async (key, fn) => {
     const d = down.get(key);
     if (d) {
       d.retry ??= fn()
@@ -266,9 +266,18 @@ function syncGuard() {
       throw e;
     }
   };
+  guarded.isDown = (key) => down.has(key);
+  return guarded;
 }
 
-async function synced(guarded, name, store) {
+// A store with a running tick is not synced by the pass: that tick's store writes commit,
+// push and fetch in the same checkout without waiting, and a fetch or push of the pass beside
+// them could fail one side on a locked ref or turn a push that arrived into a failed write.
+// The pass uses the checkout as the tick leaves it; the pass after the last tick ends syncs
+// it. A remote that is down is still tried in the background, since the tick's writes to it
+// fail at once without touching the network until a try gets an answer (4.1).
+async function synced(guarded, name, store, busy = false) {
+  if (busy && !guarded.isDown(name)) return;
   try {
     await guarded(name, () => store.syncAsync());
   } catch (e) {
@@ -279,9 +288,9 @@ async function synced(guarded, name, store) {
 
 // The context of one project, its store synced. Another project gets its own machine
 // object, because a profile changes it, and the profile's environment apart.
-async function contextOf(ctx, entry, guarded) {
+async function contextOf(ctx, entry, guarded, busy) {
   if (entry.here) {
-    await synced(guarded, entry.name, ctx.store);
+    await synced(guarded, entry.name, ctx.store, busy);
     useStoreConfig(ctx.project, ctx.store.dir);
     useProfile(ctx.machine, ctx.project, ctx.store.dir);
     return ctx;
@@ -289,7 +298,7 @@ async function contextOf(ctx, entry, guarded) {
   const dir = expandHome(entry.path);
   const project = loadProject(dir, dir);
   const store = createStore(project, ctx.home);
-  await synced(guarded, entry.name, store);
+  await synced(guarded, entry.name, store, busy);
   useStoreConfig(project, store.dir);
   const machine = loadMachine();
   const env = {};
@@ -300,9 +309,9 @@ async function contextOf(ctx, entry, guarded) {
 
 // One look at every project: start a tick in each lane that has work to continue, then in
 // free lanes while the project has a task the worker may take and the machine has a slot.
-// The syncs of the portfolio and of every store come first, side by side as child processes
-// the event loop does not wait on; from there on a pass does not wait, and a started tick
-// runs to its claim before this returns, so the next lane sees it.
+// The syncs of the portfolio and of every store without a running tick come first, side by
+// side as child processes the event loop does not wait on; from there on a pass does not
+// wait, and a started tick runs to its claim before this returns, so the next lane sees it.
 async function pass(ctx, running, rested, start, guarded) {
   const { scope } = ctx;
   const seen = { projects: 0, paused: 0, pollSec: null, notes: [], offline: [], claims: [], keepAwake: true };
@@ -321,7 +330,7 @@ async function pass(ctx, running, rested, start, guarded) {
   const view = hostView(ctx.machine, ctx.home);
   const tried = await Promise.all(
     projectsOf(ctx, view).map((entry) =>
-      contextOf(ctx, entry, guarded).then(
+      contextOf(ctx, entry, guarded, [...running.keys()].some((k) => k.startsWith(`${entry.name}:`))).then(
         (pctx) => ({ entry, pctx }),
         (error) => ({ entry, error }),
       ),

@@ -531,7 +531,7 @@ a large transfer)`; a sync that fails this way prints no slow-sync line. A user 
 in a remote URL (`https://user:token@server/demo.git`) are left out of the line. A push in the
 sync that runs out of time fails the sync at once instead of being retried. A value of
 `LANEKIT_GIT_TIMEOUT_SEC` that is not a number of seconds, 0 or more, is refused with
-`LANEKIT_GIT_TIMEOUT_SEC must be a number of seconds, 0 or more, not "<value>"` (exit 1). 
+`LANEKIT_GIT_TIMEOUT_SEC must be a number of seconds, 0 or more, not "<value>"` (exit 1).
 
 The worker loop of `lk run` (8.13) runs the network git commands of its own syncs, the clone
 and fetch of the portfolio and the clone, fetch and push of each store, as child processes it
@@ -544,7 +544,21 @@ it is down, each pass tries it once more in the background and goes on without i
 pass after a try that ended lets it in again; meanwhile a command of a tick that would talk to
 that remote synchronously fails at once with the same line and `; not tried again until the
 worker reaches it in the background`. So a remote that never answers costs the loop one time
-limit, not one per pass. When no project is left in a pass because every store sync failed,
+limit, not one per pass. A pass does not sync the store of a project that has a tick running:
+that tick's store writes commit, push and on a rejected push fetch in the same checkout
+without waiting on the loop, and a fetch or push of the pass beside them could fail either
+side on a locked ref (`cannot lock ref`) or turn a push that reached the remote into a failed
+write (`git push failed, nothing was changed`). The pass works from the checkout as the tick
+leaves it, and the first pass after the project's last tick ends syncs it again. A store whose
+remote is down is still tried in the background while its ticks run, since their writes to it
+fail at once without the network until a try gets an answer. Other `lk` processes on the
+machine that write the same checkout (an agent's `lk note`, a second worker) are not
+serialised with the worker. The loop does not cover the git commands of a tick: a tick's sync,
+its host view sync, the push of a store write and its fetches and pushes to the project's
+origin still block the process, and with it the loop and the local heartbeat (8.10), for up to
+`LANEKIT_GIT_TIMEOUT_SEC` each, ten times that for a clone. That happens when a remote stops
+answering during a tick before a background sync has found it down, always for the project's
+origin (the loop does not sync it, so never finds it down), and for a first clone. When no project is left in a pass because every store sync failed,
 the worker writes the lines and waits `run.pollSec` for the next pass, ticks running or not;
 `lk run --once` stops with `lk run needs a project with a "run" block and a land branch:
 <project>: <line>` (exit 1), and `--until-empty` stops with the lines. A store write whose push runs out of time resets the checkout to
@@ -1357,8 +1371,11 @@ The loop of `lk run` also keeps a local heartbeat that does not depend on the ne
 written at the start and end of every pass and every `runner.heartbeatSec` seconds in between,
 with the lanes whose ticks are running. It is replaced whole (a temporary file renamed over
 it), so a reader never sees half of it. Because the loop does not wait on its syncs (4.1), a
-remote that never answers does not age it; a tick's own git commands still run in the loop,
-so a long local step of a tick can. A failed write prints `lk run: heartbeat write failed:
+remote that stops answering between ticks does not age it. A tick's own git commands block the
+loop (4.1): a remote that stops answering during a tick, or the project's origin, can age it by
+up to `LANEKIT_GIT_TIMEOUT_SEC` (120 s by default) per command and a clone by ten times that,
+as can a long local step of a tick. A reader that judges the worker by the heartbeat allows
+for that. A failed write prints `lk run: heartbeat write failed:
 <reason>` and never stops the worker.
 
 Readers (9.4, 9.6) ignore records of this machine's lanes that are no longer registered.

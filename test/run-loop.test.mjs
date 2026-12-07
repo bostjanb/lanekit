@@ -209,3 +209,26 @@ test("a worker whose only store fetch runs out of time logs it and waits for the
   const r = await spawned.done;
   assert.equal(r.status, 0, r.stderr);
 });
+
+test("the worker does not sync a store while a tick of its project runs, and syncs it again after", async () => {
+  const { env } = world();
+  const marker = path.join(env.root, "agent-started");
+  fs.writeFileSync(process.env.FAKE_SCENARIO, JSON.stringify({ steps: [{ ...done, shell: `touch ${marker}`, delayMs: 5000 }] }));
+  const id = lkOk(env, ["new", "task", "--title", "one", "--lane", "server"]);
+  const mark = path.join(env.root, "home-a", "stores", "demo", ".git", "lanekit-synced");
+  const spawned = worker(env);
+  try {
+    await waitFor(() => fs.existsSync(marker), "the agent to start", 30000);
+    // The tick's own sync came before its agent; a pass every second (run.pollSec) would sync again.
+    const before = fs.statSync(mark).mtimeMs;
+    await new Promise((r) => setTimeout(r, 3500));
+    assert.ok(!spawned.stdout().includes(`tick: finished ${id}`), "the agent was still running");
+    assert.equal(fs.statSync(mark).mtimeMs, before, "the store was synced while its tick ran");
+    await waitFor(() => spawned.stdout().includes(`demo:s tick: finished ${id}`), "the task to be worked", 30000);
+    await waitFor(() => fs.statSync(mark).mtimeMs > before, "a sync after the tick", 10000);
+  } finally {
+    spawned.child.kill("SIGTERM");
+  }
+  const r = await spawned.done;
+  assert.equal(r.status, 0, r.stderr);
+});
