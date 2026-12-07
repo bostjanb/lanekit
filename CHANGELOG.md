@@ -31,7 +31,9 @@ and command behaviour may change between minor versions.
   so a project named `portfolio` is synced and worked while the portfolio remote is down.
 - A result's `questions` entry that starts with the id of a question already in the store
   reuses that question instead of filing a new one titled `<id> <text>`; a chain of such ids
-  resolves to the first open one. An entry that repeats the text of an open question of the
+  resolves to the first open one. With none open, an entry is reused only when it adds no new
+  text; a follow-up such as `<id> still unclear: ...` to an answered question is filed as a new
+  open question. An entry that repeats the text of an open question of the
   same task's earlier result files nothing either. `lk done` prints `question <id> reused`.
 - `lk status`, the status page and the team report list a lane only while it is registered on
   this machine, has a heartbeat record or holds a claim. An actor that only the history of the

@@ -240,6 +240,20 @@ test("a chain of question ids resolves to the first open one; with none open, to
   assert.match(item(env, "DEMO-0006"), /^title: DEMO-0002 is a task, so this is new$/m);
 });
 
+test("an entry naming only answered questions reuses one when it adds no new text, else files a new open question", () => {
+  const { env, write } = claimed();
+  write("built: x\nquestions: Is the limit 5 or 10?\n");
+  lkOk(env, ["done", "DEMO-0001", "--result-file", "result.txt"]);
+  lkOk(env, ["answer", "DEMO-0003", "5"]);
+  const out = fixRound(env, write, "built: y\nquestions: DEMO-0003 Is the limit 5 or 10?\nquestions: DEMO-0003\nquestions: DEMO-0003 still unclear: 5 or 10?\n");
+  assert.equal(out, "DEMO-0001 -> review\nquestion DEMO-0004 created\nquestion DEMO-0003 reused");
+  assert.equal(resultSection(env, "DEMO-0001"), "built: y\nquestions: DEMO-0003 Is the limit 5 or 10?\nquestions: DEMO-0003 Is the limit 5 or 10?\nquestions: DEMO-0004 DEMO-0003 still unclear: 5 or 10?");
+  assert.match(item(env, "DEMO-0004"), /^title: "DEMO-0003 still unclear: 5 or 10\?"$/m);
+  assert.match(item(env, "DEMO-0004"), /^state: open$/m);
+  const stored = fixRound(env, write, "built: z\nquestions: DEMO-0004 DEMO-0003 still unclear: 5 or 10?\n");
+  assert.equal(stored, "DEMO-0001 -> review\nquestion DEMO-0004 reused");
+});
+
 test("a questions entry that repeats the text of an open question of the same task files nothing", () => {
   const { env, write } = claimed();
   write("built: x\nquestions: Which vendor?\n");
