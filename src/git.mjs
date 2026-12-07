@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { UsageError } from "./errors.mjs";
+import { exec } from "./exec.mjs";
 
 export class GitError extends Error {
   constructor(args, result) {
@@ -69,13 +70,27 @@ function sshEnv(cwd) {
   return opts.length ? { GIT_SSH_COMMAND: `ssh ${opts.join(" ")}` } : {};
 }
 
-// The remote a network command talks to, as a URL when the checkout can name it.
+// The remote a network command talks to: its name as given and its URL when the checkout
+// can name it.
 function remoteOf(args, cwd) {
   const name = args.slice(1).find((a, i, rest) => !a.startsWith("-") && !/^(-b|--branch|-o|--origin|--depth)$/.test(rest[i - 1]));
-  if (!name) return "the default remote";
+  if (!name) return { name: null, url: "" };
   const url = args[0] === "clone" ? "" : quiet(["remote", "get-url", ...(args[0] === "push" ? ["--push"] : []), name], cwd);
+  return { name, url };
+}
+
+function remoteText({ name, url }) {
+  if (!name) return "the default remote";
   return url ? `${bare(name)} (${bare(url)})` : bare(name);
 }
+
+// What a held remote is known by: its URL, so every checkout of the same remote shares it.
+const remoteKey = (r, cwd) => r.url || (r.name && /[:/]/.test(r.name) ? r.name : `${path.resolve(cwd ?? ".")}\0${r.name}`);
+
+// Remotes whose last command in the background (gitTryAsync) ran out of time, with its line. A
+// synchronous network command to one fails at once with that line instead of blocking the
+// process for another limit; the next background command that ends either way lets it go.
+const held = new Map();
 
 // A remote URL without its user and password, so a token in https://user:token@server/
 // stays out of the message, the worker log and the run notes.
@@ -92,20 +107,47 @@ function bare(remote) {
   }
 }
 
+function limitOf(args) {
+  return NETWORK.has(args[0]) ? networkTimeoutMs() * (args[0] === "clone" ? CLONE_FACTOR : 1) : 0;
+}
+
+const timeoutLine = (args, remote, limit) => `git ${args[0]} with ${remoteText(remote)} did not finish within ${limit / 1000} s (raise LANEKIT_GIT_TIMEOUT_SEC for a large transfer)`;
+
 export function gitTry(args, { cwd } = {}) {
   const network = NETWORK.has(args[0]);
-  const limit = network ? networkTimeoutMs() * (args[0] === "clone" ? CLONE_FACTOR : 1) : 0;
+  const limit = limitOf(args);
+  if (network && held.size) {
+    const line = held.get(remoteKey(remoteOf(args, cwd), cwd));
+    if (line) return { code: 124, stdout: "", stderr: `${line}; not tried again until the worker reaches it in the background`, timedOut: true };
+  }
   try {
     const stdout = run(args, cwd, network ? sshEnv(cwd) : {}, limit || undefined);
     return { code: 0, stdout, stderr: "" };
   } catch (e) {
     if (limit && e.code === "ETIMEDOUT") {
-      const stderr = `git ${args[0]} with ${remoteOf(args, cwd)} did not finish within ${limit / 1000} s (raise LANEKIT_GIT_TIMEOUT_SEC for a large transfer)`;
-      return { code: 124, stdout: String(e.stdout ?? ""), stderr, timedOut: true };
+      return { code: 124, stdout: String(e.stdout ?? ""), stderr: timeoutLine(args, remoteOf(args, cwd), limit), timedOut: true };
     }
     if (e.status === undefined || e.status === null) throw e;
     return { code: e.status, stdout: String(e.stdout ?? ""), stderr: String(e.stderr ?? "") };
   }
+}
+
+// gitTry as a child process the event loop does not wait on, under the same time limit.
+export async function gitTryAsync(args, { cwd } = {}) {
+  const network = NETWORK.has(args[0]);
+  const limit = limitOf(args);
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", ...(network ? sshEnv(cwd) : {}) };
+  const r = await exec(["git", ...args], { cwd, env, timeoutMs: limit || undefined });
+  if (!network) return { code: r.code, stdout: r.stdout, stderr: r.stderr };
+  const remote = remoteOf(args, cwd);
+  const key = remoteKey(remote, cwd);
+  if (r.timedOut) {
+    const stderr = timeoutLine(args, remote, limit);
+    held.set(key, stderr);
+    return { code: 124, stdout: r.stdout, stderr, timedOut: true };
+  }
+  held.delete(key);
+  return { code: r.code, stdout: r.stdout, stderr: r.stderr };
 }
 
 export function git(args, opts) {

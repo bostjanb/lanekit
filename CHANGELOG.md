@@ -16,6 +16,15 @@ and command behaviour may change between minor versions.
 
 ### Fixed
 
+- The worker loop no longer waits on the network: `lk run` syncs the portfolio and the stores
+  with git as child processes, side by side, so running ticks go on and are logged when they
+  end while a sync waits on its remote. A remote that ran out of time is tried again in the
+  background on later passes instead of costing every pass the time limit, and a tick's git
+  command to it fails at once until it answers again. A pass in which every store sync failed
+  (a single project included) logs the lines as `lk run: <project>: <line>` and waits for the
+  next pass instead of stopping with `lk run needs a project with a "run" block`. The loop
+  writes a local heartbeat, `<LANEKIT_HOME>/host/heartbeat.json`, at every pass and every
+  `runner.heartbeatSec` seconds.
 - `lk status`, the status page and the team report list a lane only while it is registered on
   this machine, has a heartbeat record or holds a claim. An actor that only the history of the
   store names, such as a removed lane or a bare machine name, no longer shows as an idle lane;

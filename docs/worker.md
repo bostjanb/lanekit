@@ -130,6 +130,8 @@ A plain `systemctl stop` or a reboot ends the agent at once and keeps the journa
 
 A worker keeps a heartbeat record in the store for each lane: its phase (`building DEMO-0042`, `review of DEMO-0042`, `gate DEMO-0042`, `idle`, `paused: limit`), since when, and when it last wrote. Every machine's dashboard shows it, for example `server:s  review of DEMO-0042 for 1h, heartbeat 2m ago`. A heartbeat older than 20 minutes reads `no heartbeat since <time>`: the worker died or lost the network.
 
+The worker also writes a heartbeat on its own machine, `$LANEKIT_HOME/host/heartbeat.json`, at every pass of its loop and every `runner.heartbeatSec` seconds, with its process id and the lanes it is working. The loop syncs the portfolio and the stores in the background, so a remote that stops answering does not hold it up: that project's sync fails after `LANEKIT_GIT_TIMEOUT_SEC`, the worker logs `lk run: demo: git fetch with origin (...) did not finish within 120 s ...`, goes on with the other projects and tries the remote again in the background on each pass until it answers. When that was the only project, the worker logs the line and waits for the next pass instead of stopping.
+
 Under "Lanes and hosts" the dashboard, the team report and the status page list a lane while it is registered on the machine that writes them, has a heartbeat record or holds a claim. A lane you removed, or an older name that landed tasks still carry, gets no line of its own; its work stays in the totals of its machine.
 
 At the end of every tick the worker writes the status page, `STATUS.md` in the store, so you can check progress on the git host from a phone. `lk portfolio` lists every host of every project with what it is doing.

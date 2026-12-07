@@ -531,12 +531,23 @@ a large transfer)`; a sync that fails this way prints no slow-sync line. A user 
 in a remote URL (`https://user:token@server/demo.git`) are left out of the line. A push in the
 sync that runs out of time fails the sync at once instead of being retried. A value of
 `LANEKIT_GIT_TIMEOUT_SEC` that is not a number of seconds, 0 or more, is refused with
-`LANEKIT_GIT_TIMEOUT_SEC must be a number of seconds, 0 or more, not "<value>"` (exit 1). When
-the worker serves more than one project and the store fetch of one runs out of time, it notes
-the line for that project and goes on with the others. When no project is left that pass (one
-project, or all of them out of time), `lk run` still stops with `lk run needs a project with a
-"run" block and a land branch: <project>: <line>`, even while ticks are running; it does
-not yet wait and try again on the next pass. A store write whose push runs out of time resets the checkout to
+`LANEKIT_GIT_TIMEOUT_SEC must be a number of seconds, 0 or more, not "<value>"` (exit 1). 
+
+The worker loop of `lk run` (8.13) runs the network git commands of its own syncs, the clone
+and fetch of the portfolio and the clone, fetch and push of each store, as child processes it
+does not wait on: ticks that are running go on, a tick that ends is logged at once, and the
+local heartbeat (8.10) keeps being written while a sync waits on its remote. A pass syncs the
+portfolio, then every store side by side, then starts ticks. A store whose sync fails, out of
+time or otherwise, is left out of that pass and its line goes to stderr as `lk run: <project>:
+<line>`; the other projects go on. A remote that ran out of time is not waited on again: while
+it is down, each pass tries it once more in the background and goes on without it, and the
+pass after a try that ended lets it in again; meanwhile a command of a tick that would talk to
+that remote synchronously fails at once with the same line and `; not tried again until the
+worker reaches it in the background`. So a remote that never answers costs the loop one time
+limit, not one per pass. When no project is left in a pass because every store sync failed,
+the worker writes the lines and waits `run.pollSec` for the next pass, ticks running or not;
+`lk run --once` stops with `lk run needs a project with a "run" block and a land branch:
+<project>: <line>` (exit 1), and `--until-empty` stops with the lines. A store write whose push runs out of time resets the checkout to
 the fetched branch and adds `; the change may not have been published, check and run again`:
 the push may have arrived, and the next sync fetches it back if it did. A caller that runs
 the command without needing it to succeed treats a timeout as a failed command.
@@ -1340,6 +1351,15 @@ percentage. `lk lane remove` deletes the lane's record.
 
 A heartbeat older than 20 minutes reads `no heartbeat since <UTC time>`: the worker died or
 lost the network. The row then shows the claim, not the worker's old phase.
+
+The loop of `lk run` also keeps a local heartbeat that does not depend on the network:
+`<LANEKIT_HOME>/host/heartbeat.json`, `{ "pid": <n>, "at": "<ISO>", "running": ["<project>:<lane>"] }`,
+written at the start and end of every pass and every `runner.heartbeatSec` seconds in between,
+with the lanes whose ticks are running. It is replaced whole (a temporary file renamed over
+it), so a reader never sees half of it. Because the loop does not wait on its syncs (4.1), a
+remote that never answers does not age it; a tick's own git commands still run in the loop,
+so a long local step of a tick can. A failed write prints `lk run: heartbeat write failed:
+<reason>` and never stops the worker.
 
 Readers (9.4, 9.6) ignore records of this machine's lanes that are no longer registered.
 

@@ -31,23 +31,38 @@ export function checkpoint() {
   if (live.stopping) throw new Stopped("stopping");
 }
 
-export function exec(argv, { cwd, env }) {
+// `timeoutMs` stops the child with SIGTERM at the limit and resolves with `timedOut` once it
+// exits, without waiting for a grandchild (git's ssh) that still holds its output open.
+export function exec(argv, { cwd, env, timeoutMs }) {
   checkpoint();
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
     const child = spawn(argv[0], argv.slice(1), { cwd, env: env ?? process.env, stdio: ["ignore", "pipe", "pipe"] });
     live.children.add(child);
     let stdout = "";
     let stderr = "";
+    let timedOut = false;
+    const end = (r) => {
+      clearTimeout(limit);
+      live.children.delete(child);
+      resolve(timedOut ? { ...r, timedOut } : r);
+    };
+    const exited = (code, signal) => {
+      child.stdout.destroy();
+      child.stderr.destroy();
+      end({ code: code ?? 128, signal, stdout, stderr });
+    };
+    const limit = timeoutMs
+      ? setTimeout(() => {
+          timedOut = true;
+          if (child.exitCode !== null || child.signalCode !== null) exited(child.exitCode, child.signalCode);
+          else child.kill("SIGTERM");
+        }, timeoutMs)
+      : null;
     child.stdout.on("data", (d) => (stdout += d));
     child.stderr.on("data", (d) => (stderr += d));
-    child.on("error", (e) => {
-      live.children.delete(child);
-      resolve({ code: 127, signal: null, stdout, stderr: `${stderr}${e.message}\n` });
-    });
-    child.on("close", (code, signal) => {
-      live.children.delete(child);
-      resolve({ code: code ?? 128, signal, stdout, stderr });
-    });
+    child.on("error", (e) => end({ code: 127, signal: null, stdout, stderr: `${stderr}${e.message}\n` }));
+    child.on("exit", (code, signal) => timedOut && exited(code, signal));
+    child.on("close", (code, signal) => end({ code: code ?? 128, signal, stdout, stderr }));
     if (live.stopping) child.kill("SIGTERM");
   }).then((r) => {
     checkpoint();

@@ -3,12 +3,47 @@ import path from "node:path";
 import { heartbeatStale } from "./activity.mjs";
 import { expandHome, laneActor } from "./config.mjs";
 import { eligibleTasks } from "./eligibility.mjs";
-import { gitTry } from "./git.mjs";
+import { GitError, GitTimeout, gitTry, gitTryAsync } from "./git.mjs";
 import { RECONCILE_ACTOR } from "./merged.mjs";
 import { PROFILE_DIR, hasProfileName, profileRefusal } from "./profile.mjs";
 import { weightOf } from "./progress.mjs";
 
 const DAY = 86400000;
+
+// The worker's sync of the portfolio checkout at `dir` (openPortfolio in portfolio.mjs), with
+// clone and fetch as child processes the event loop does not wait on. It throws as that sync
+// does; readPortfolio afterwards reads the checkout as it is.
+export async function syncPortfolioAsync(spec, dir) {
+  const must = async (args, cwd = dir) => {
+    const r = await gitTryAsync(args, { cwd });
+    if (r.timedOut) throw new GitTimeout(r.stderr);
+    if (r.code !== 0) throw new GitError(args, r);
+  };
+  if (!fs.existsSync(path.join(dir, ".git"))) {
+    fs.mkdirSync(path.dirname(dir), { recursive: true });
+    await must(["clone", "--quiet", spec.remote, dir], undefined);
+  }
+  await must(["remote", "set-url", "origin", spec.remote]);
+  await must(["fetch", "--quiet", "--prune", "origin"]);
+  const ref = `origin/${spec.branch}`;
+  if ((await gitTryAsync(["rev-parse", "--verify", "-q", ref], { cwd: dir })).code !== 0) return;
+  await must(["checkout", "--quiet", "-B", spec.branch, ref]);
+  await must(["reset", "--quiet", "--hard", ref]);
+}
+
+// The worker's local heartbeat (SPEC 8.10): one file on this machine, written by the loop of
+// lk run at every pass and every runner.heartbeatSec while it waits, so a watchdog on the same
+// host can tell a loop that stopped from one that waits on its remote.
+export const localHeartbeatFile = (home) => path.join(home, "host", "heartbeat.json");
+
+export function writeLocalHeartbeat(home, { now = new Date(), running = [] } = {}) {
+  const file = localHeartbeatFile(home);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify({ pid: process.pid, at: now.toISOString(), running }, null, 2)}\n`);
+  fs.renameSync(tmp, file);
+}
+
 export const MIN_DATED = 3;
 
 const ms = (v) => {

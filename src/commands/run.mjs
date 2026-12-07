@@ -4,9 +4,11 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { defaultBranches, expandHome, laneActor, loadMachine, loadProject, useStoreConfig } from "../config.mjs";
 import { pausedNow } from "../control.mjs";
-import { hostView, notWorked, pauseOf } from "../portfolio.mjs";
+import { hostView, notWorked, openPortfolio, pauseOf } from "../portfolio.mjs";
 import { UsageError } from "../errors.mjs";
 import { Stopped, installSignals, live, sleep } from "../exec.mjs";
+import { GitTimeout } from "../git.mjs";
+import { syncPortfolioAsync, writeLocalHeartbeat } from "../hosts.mjs";
 import { runFiles } from "../journal.mjs";
 import { claimedTasks, laneBusy, machineClaims, ownCheckout, requireKey, workerLane } from "../lanes.mjs";
 import { readProfile, useProfile } from "../profile.mjs";
@@ -137,6 +139,21 @@ function testClock(env = process.env) {
   return { wall: () => Date.now() + skew(), mono: () => performance.now() };
 }
 
+// The local heartbeat file (SPEC 8.10), written at every pass of the loop and every
+// runner.heartbeatSec in between. A failed write is logged, never fatal.
+function heartbeat(ctx, running) {
+  const beat = () => {
+    try {
+      writeLocalHeartbeat(ctx.home, { running: running() });
+    } catch (e) {
+      console.error(`lk run: heartbeat write failed: ${e.message.split("\n")[0]}`);
+    }
+  };
+  const timer = setInterval(beat, ctx.machine.runner.heartbeatSec * 1000);
+  timer.unref();
+  return { beat, stop: () => clearInterval(timer) };
+}
+
 const stopped = () => ({ text: live.parking ? "stopped; the running tasks are parked" : "stopped; the journal is kept", json: { status: "stopped-by-signal" } });
 const ended = (scope) => ({ text: `stopped: ${scope.why()}`, json: { status: "limit", why: scope.why() } });
 
@@ -182,7 +199,18 @@ async function oneLane(ctx) {
       throw e;
     }
   }
+  const hb = heartbeat(ctx, () => [`${ctx.project.project}:${lane.name}`]);
+  try {
+    return await laneLoop(ctx, { scope, rctx, look, after, beat: hb.beat });
+  } finally {
+    hb.stop();
+  }
+}
+
+async function laneLoop(ctx, { scope, rctx, look, after, beat }) {
+  const { awake } = ctx;
   while (!live.stopping && !scope.ending()) {
+    beat();
     let r;
     try {
       look();
@@ -212,11 +240,48 @@ function projectsOf(ctx, view) {
   return ctx.scope.projects ? all.filter((e) => ctx.scope.projects.includes(e.name)) : all;
 }
 
+// A project whose store sync failed this pass; the worker notes it and waits for the next.
+class Offline extends Error {}
+
+// A sync whose remote ran out of time is not waited on again: while that remote is down, each
+// pass tries it in the background and goes on without it, so a remote that never answers
+// costs the loop one time limit, not one per pass.
+function syncGuard() {
+  const down = new Map();
+  return async (key, fn) => {
+    const d = down.get(key);
+    if (d) {
+      d.retry ??= fn()
+        .then(
+          () => down.delete(key),
+          (e) => (e instanceof GitTimeout ? (d.error = e) : down.delete(key)),
+        )
+        .finally(() => (d.retry = null));
+      throw d.error;
+    }
+    try {
+      return await fn();
+    } catch (e) {
+      if (e instanceof GitTimeout) down.set(key, { error: e, retry: null });
+      throw e;
+    }
+  };
+}
+
+async function synced(guarded, name, store) {
+  try {
+    await guarded(name, () => store.syncAsync());
+  } catch (e) {
+    if (e instanceof Stopped) throw e;
+    throw new Offline(e.message.split("\n")[0]);
+  }
+}
+
 // The context of one project, its store synced. Another project gets its own machine
 // object, because a profile changes it, and the profile's environment apart.
-function contextOf(ctx, entry) {
+async function contextOf(ctx, entry, guarded) {
   if (entry.here) {
-    ctx.store.sync();
+    await synced(guarded, entry.name, ctx.store);
     useStoreConfig(ctx.project, ctx.store.dir);
     useProfile(ctx.machine, ctx.project, ctx.store.dir);
     return ctx;
@@ -224,7 +289,7 @@ function contextOf(ctx, entry) {
   const dir = expandHome(entry.path);
   const project = loadProject(dir, dir);
   const store = createStore(project, ctx.home);
-  store.sync();
+  await synced(guarded, entry.name, store);
   useStoreConfig(project, store.dir);
   const machine = loadMachine();
   const env = {};
@@ -235,23 +300,44 @@ function contextOf(ctx, entry) {
 
 // One look at every project: start a tick in each lane that has work to continue, then in
 // free lanes while the project has a task the worker may take and the machine has a slot.
-// A started tick runs to its claim before this returns, so the next lane sees it.
-function pass(ctx, running, rested, start) {
+// The syncs of the portfolio and of every store come first, side by side as child processes
+// the event loop does not wait on; from there on a pass does not wait, and a started tick
+// runs to its claim before this returns, so the next lane sees it.
+async function pass(ctx, running, rested, start, guarded) {
   const { scope } = ctx;
-  const seen = { projects: 0, paused: 0, pollSec: null, notes: [], claims: [], keepAwake: true };
+  const seen = { projects: 0, paused: 0, pollSec: null, notes: [], offline: [], claims: [], keepAwake: true };
   let active = null;
   const contexts = [];
   const unserved = [];
-  const view = hostView(ctx.machine, ctx.home, { sync: true });
-  for (const entry of projectsOf(ctx, view)) {
+  const spec = ctx.machine.portfolio;
+  if (spec) {
     try {
-      const pctx = contextOf(ctx, entry);
-      const lacks = lacksOf(pctx.project);
-      if (!lacks) contexts.push(pctx);
-      else if (scope.plans && !scope.checked) unserved.push({ name: entry.name, lacks, plans: plansOf(pctx.store.load({ strict: false })) });
+      await guarded("portfolio", () => syncPortfolioAsync(spec, openPortfolio(spec, ctx.home).dir));
     } catch (e) {
-      seen.notes.push(`${entry.name}: ${e.message.split("\n")[0]}`);
+      // offline: the checkout as it is
+      if (e instanceof Stopped) throw e;
     }
+  }
+  const view = hostView(ctx.machine, ctx.home);
+  const tried = await Promise.all(
+    projectsOf(ctx, view).map((entry) =>
+      contextOf(ctx, entry, guarded).then(
+        (pctx) => ({ entry, pctx }),
+        (error) => ({ entry, error }),
+      ),
+    ),
+  );
+  for (const { entry, pctx, error } of tried) {
+    if (error instanceof Stopped) throw error;
+    if (error) {
+      const note = `${entry.name}: ${error.message.split("\n")[0]}`;
+      seen.notes.push(note);
+      if (error instanceof Offline) seen.offline.push(note);
+      continue;
+    }
+    const lacks = lacksOf(pctx.project);
+    if (!lacks) contexts.push(pctx);
+    else if (scope.plans && !scope.checked) unserved.push({ name: entry.name, lacks, plans: plansOf(pctx.store.load({ strict: false })) });
   }
   if (scope.plans && !scope.checked) {
     checkPlans(scope, [...new Set(contexts.flatMap((c) => plansOf(c.store.load({ strict: false }))))], unserved);
@@ -318,6 +404,19 @@ async function everyProject(ctx) {
   const results = [];
   const { scope } = ctx;
   const fresh = new Set();
+  const guarded = syncGuard();
+  // A tick is settled the moment it ends, also while a pass waits on a sync, and wakes the loop.
+  let settled = 0;
+  let wake = null;
+  const settle = (key, r) => {
+    running.delete(key);
+    if (fresh.delete(key) && !r.id) scope.taken -= 1;
+    results.push({ lane: key, ...r });
+    if (RESTS.includes(r.status)) rested.add(key);
+    if (r.status !== "stopped-by-signal" && !once) console.log(line(r, key));
+    settled += 1;
+    wake?.(false);
+  };
   const start = (key, lctx, take, work = tick) => {
     if (take) {
       scope.taken += 1;
@@ -326,57 +425,69 @@ async function everyProject(ctx) {
     running.set(
       key,
       work(lctx).then(
-        (r) => ({ key, r }),
-        (e) => ({ key, r: e instanceof Stopped ? { status: "stopped-by-signal" } : { status: "error", note: e.message.split("\n")[0] } }),
+        (r) => settle(key, r),
+        (e) => settle(key, e instanceof Stopped ? { status: "stopped-by-signal" } : { status: "error", note: e.message.split("\n")[0] }),
       ),
     );
   };
-  const settle = ({ key, r }) => {
-    running.delete(key);
-    if (fresh.delete(key) && !r.id) scope.taken -= 1;
-    results.push({ lane: key, ...r });
-    if (RESTS.includes(r.status)) rested.add(key);
-    if (r.status !== "stopped-by-signal" && !once) console.log(line(r, key));
-  };
+  const hb = heartbeat(ctx, () => [...running.keys()]);
   let why = null;
   let status = "empty";
-  while (!live.stopping && !live.finishing) {
-    const seen = pass(ctx, running, rested, start);
-    if (seen.projects === 0) throw new UsageError(`lk run needs a project with a "run" block and a land branch${seen.notes.length ? `: ${seen.notes.join("; ")}` : ""}`);
-    ctx.watch(seen.claims);
-    ctx.awake.set(seen.keepAwake && (running.size > 0 || seen.claims.length > 0));
-    if (once) break;
-    if (running.size === 0) {
-      if (scope.ending()) {
-        why = scope.why();
-        status = "limit";
-        break;
+  try {
+    while (!live.stopping && !live.finishing) {
+      hb.beat();
+      let seen;
+      try {
+        seen = await pass(ctx, running, rested, start, guarded);
+      } catch (e) {
+        if (e instanceof Stopped) break;
+        throw e;
       }
-      if (untilEmpty) {
-        const held = results.filter((r) => rested.has(r.lane) && r.note).map((r) => `${r.lane}: ${r.note}`);
-        why = seen.paused === seen.projects ? "paused" : [...seen.notes, ...new Set(held)].join("; ") || "nothing is left";
-        break;
+      hb.beat();
+      // A pass in which every store failed to sync waits for the next one, unless it is the only one.
+      if (seen.projects === 0 && (once || !seen.offline.length)) {
+        throw new UsageError(`lk run needs a project with a "run" block and a land branch${seen.notes.length ? `: ${seen.notes.join("; ")}` : ""}`);
       }
-      rested.clear();
-      await sleep(scope.wait(seen.pollSec));
-      continue;
+      for (const note of seen.offline) console.error(`lk run: ${note}`);
+      ctx.watch(seen.claims);
+      ctx.awake.set(seen.keepAwake && (running.size > 0 || seen.claims.length > 0));
+      if (once) break;
+      const pollSec = seen.pollSec ?? ctx.project.run?.pollSec ?? 120;
+      if (running.size === 0) {
+        if (scope.ending()) {
+          why = scope.why();
+          status = "limit";
+          break;
+        }
+        if (untilEmpty) {
+          const held = results.filter((r) => rested.has(r.lane) && r.note).map((r) => `${r.lane}: ${r.note}`);
+          why = seen.projects > 0 && seen.paused === seen.projects ? "paused" : [...seen.notes, ...new Set(held)].join("; ") || "nothing is left";
+          break;
+        }
+        rested.clear();
+        settled = 0;
+        await sleep(scope.wait(pollSec));
+        continue;
+      }
+      if (settled === 0) {
+        const polled = await new Promise((resolve) => {
+          const timer = setTimeout(() => wake(true), scope.wait(pollSec) * 1000);
+          wake = (byPoll) => {
+            clearTimeout(timer);
+            wake = null;
+            live.wake = null;
+            resolve(byPoll);
+          };
+          live.wake = () => wake(true);
+        });
+        if (polled) rested.clear();
+      }
+      settled = 0;
     }
-    let wake;
-    const poll = new Promise((resolve) => {
-      const timer = setTimeout(resolve, scope.wait(seen.pollSec) * 1000, null);
-      wake = () => {
-        clearTimeout(timer);
-        resolve(null);
-      };
-    });
-    live.wake = wake;
-    const first = await Promise.race([...running.values(), poll]);
-    wake();
-    live.wake = null;
-    if (first === null) rested.clear();
-    else settle(first);
+    await Promise.all(running.values());
+  } finally {
+    hb.stop();
   }
-  for (const ended of await Promise.all(running.values())) settle(ended);
   if (once) return { text: results.map((r) => line(r, r.lane)).join("\n") || "tick: idle", json: { status: "once", ticks: results } };
   if (why !== null) return { text: `stopped: ${why}`, json: { status, why, ticks: results } };
   if (live.stopping) return stopped();

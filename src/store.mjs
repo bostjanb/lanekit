@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { GitTimeout, git, gitTry } from "./git.mjs";
+import { GitError, GitTimeout, git, gitTry, gitTryAsync } from "./git.mjs";
 import { loadState, requireClean } from "./items.mjs";
 import { Refused, UsageError } from "./errors.mjs";
 import { requireMinVersion } from "./version.mjs";
@@ -12,9 +12,9 @@ const freshMs = () => Number(process.env.LANEKIT_FRESH_SEC ?? 30) * 1000;
 export function createStore(project, home) {
   const dir = path.join(home, "stores", project.project);
   const { remote, branch } = project.store;
-  // While a sync runs, every git call is timed so a slow sync can name its slow step.
-  let steps = null;
-  const timed = (fn) => (args) => {
+  // A sync times its git calls so a slow sync can name its slow step; each sync keeps its own
+  // list, so one in the background and one in a tick do not mix.
+  const timed = (steps, fn) => (args) => {
     const t = performance.now();
     try {
       return fn(args, { cwd: dir });
@@ -22,19 +22,47 @@ export function createStore(project, home) {
       steps?.push({ name: args[0], ms: performance.now() - t });
     }
   };
-  const run = timed(git);
-  const attempt = timed(gitTry);
+  const run = timed(null, git);
+  const attempt = timed(null, gitTry);
   const syncMark = path.join(dir, ".git", "lanekit-synced");
-  const hasHead = () => attempt(["rev-parse", "--verify", "-q", "HEAD"]).code === 0;
   const remoteRef = `refs/remotes/origin/${branch}`;
   const hasRemoteBranch = () => attempt(["rev-parse", "--verify", "-q", remoteRef]).code === 0;
-  const push = () => attempt(["push", "origin", `HEAD:refs/heads/${branch}`]);
+  const pushArgs = ["push", "origin", `HEAD:refs/heads/${branch}`];
+  const push = () => attempt(pushArgs);
 
-  function ensure() {
+  // The network git commands of a sync (clone, fetch, push) are yielded to the driver, which
+  // runs them and sends the result back: sync() blocks on them, syncAsync() runs them as
+  // child processes and awaits them. The local commands run here.
+  function* net(args, steps) {
+    const t = performance.now();
+    const r = yield args;
+    if (args[0] !== "clone") steps?.push({ name: args[0], ms: performance.now() - t });
+    return r;
+  }
+
+  function must(args, r) {
+    if (r.timedOut) throw new GitTimeout(r.stderr);
+    if (r.code !== 0) throw new GitError(args, r);
+    return r.stdout;
+  }
+
+  function drive(gen) {
+    let step = gen.next();
+    while (!step.done) step = gen.next(gitTry(step.value, { cwd: step.value[0] === "clone" ? undefined : dir }));
+    return step.value;
+  }
+
+  async function driveAsync(gen) {
+    let step = gen.next();
+    while (!step.done) step = gen.next(await gitTryAsync(step.value, { cwd: step.value[0] === "clone" ? undefined : dir }));
+    return step.value;
+  }
+
+  function* ensureSteps() {
     if (fs.existsSync(path.join(dir, ".git"))) return;
     fs.mkdirSync(path.dirname(dir), { recursive: true });
     // Only the store's branch: the remote may be the project's own repository.
-    const cloned = gitTry(["clone", "--quiet", "--single-branch", "--branch", branch, remote, dir]);
+    const cloned = yield* net(["clone", "--quiet", "--single-branch", "--branch", branch, remote, dir]);
     if (cloned.code === 0) return;
     fs.rmSync(dir, { recursive: true, force: true });
     // A clone that ran out of time is not a missing branch: no empty checkout is left behind,
@@ -46,27 +74,29 @@ export function createStore(project, home) {
     run(["symbolic-ref", "HEAD", `refs/heads/${branch}`]);
   }
 
+  const ensure = () => drive(ensureSteps());
+
   function requireCheckout() {
     if (!fs.existsSync(path.join(dir, ".git"))) {
       throw new UsageError("store checkout does not exist yet: run without --offline once");
     }
   }
 
-  function commitAll(message) {
-    run(["add", "-A"]);
-    if (attempt(["diff", "--cached", "--quiet"]).code === 0) return false;
-    run(["commit", "--quiet", "-m", message.replace(/\s*\n\s*/g, " ")]);
+  function commitAll(message, t = { run, attempt }) {
+    t.run(["add", "-A"]);
+    if (t.attempt(["diff", "--cached", "--quiet"]).code === 0) return false;
+    t.run(["commit", "--quiet", "-m", message.replace(/\s*\n\s*/g, " ")]);
     return true;
   }
 
-  function sync({ maxAgeMs = 0 } = {}) {
-    ensure();
+  function* syncSteps({ maxAgeMs = 0 } = {}) {
+    yield* ensureSteps();
     if (maxAgeMs > 0 && fs.existsSync(syncMark) && Date.now() - fs.statSync(syncMark).mtimeMs < maxAgeMs) return;
-    steps = [];
+    const steps = [];
     const started = performance.now();
     let gaveUp = false;
     try {
-      fullSync();
+      yield* fullSteps(steps);
       fs.writeFileSync(syncMark, "");
     } catch (e) {
       gaveUp = e instanceof GitTimeout;
@@ -74,21 +104,29 @@ export function createStore(project, home) {
     } finally {
       const total = performance.now() - started;
       // A timeout names its step and remote itself.
-      if (total > slowSyncMs() && !gaveUp) {
+      if (total > slowSyncMs() && !gaveUp && steps.length) {
         const worst = steps.reduce((a, b) => (b.ms > a.ms ? b : a));
         console.error(`lk: sync took ${(total / 1000).toFixed(1)} s; slowest step: git ${worst.name} ${(worst.ms / 1000).toFixed(1)} s`);
       }
-      steps = null;
     }
   }
+
+  const sync = (opts) => drive(syncSteps(opts));
+  // The worker's sync: the event loop goes on while git talks to the remote.
+  const syncAsync = (opts) => driveAsync(syncSteps(opts));
 
   // Reads call this: a sync that finished less than LANEKIT_FRESH_SEC (default 30) ago is not repeated.
   const syncForRead = () => sync({ maxAgeMs: freshMs() });
 
-  function fullSync() {
-    if (run(["status", "--porcelain"]).trim() !== "") commitAll("edit: manual changes");
+  function* fullSteps(steps) {
+    const run = timed(steps, git);
+    const attempt = timed(steps, gitTry);
+    const hasHead = () => attempt(["rev-parse", "--verify", "-q", "HEAD"]).code === 0;
+    const hasRemoteBranch = () => attempt(["rev-parse", "--verify", "-q", remoteRef]).code === 0;
+    if (run(["status", "--porcelain"]).trim() !== "") commitAll("edit: manual changes", { run, attempt });
     for (let i = 0; ; i++) {
-      run(["fetch", "--quiet", "origin"]);
+      const fetch = ["fetch", "--quiet", "origin"];
+      must(fetch, yield* net(fetch, steps));
       const remoteHas = hasRemoteBranch();
       // An interrupted first clone leaves the branch fetched but never checked out.
       if (remoteHas && !hasHead()) {
@@ -111,7 +149,7 @@ export function createStore(project, home) {
           ? 1
           : 0;
       if (ahead === 0) return;
-      const pushed = push();
+      const pushed = yield* net(pushArgs, steps);
       if (pushed.code === 0) return;
       if (pushed.timedOut) throw new GitTimeout(pushed.stderr);
       if (i >= MAX_RETRIES) throw new Refused(`push rejected after ${MAX_RETRIES} retries: ${pushed.stderr.trim()}`);
@@ -175,5 +213,5 @@ export function createStore(project, home) {
     return strict ? requireClean(state) : state;
   }
 
-  return { dir, ensure, requireCheckout, sync, syncForRead, write, stage, load };
+  return { dir, ensure, requireCheckout, sync, syncAsync, syncForRead, write, stage, load };
 }
