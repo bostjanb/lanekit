@@ -8,8 +8,8 @@ import { hostView, notWorked, openPortfolio, pauseOf } from "../portfolio.mjs";
 import { UsageError } from "../errors.mjs";
 import { Stopped, installSignals, live, sleep } from "../exec.mjs";
 import { GitTimeout } from "../git.mjs";
-import { readActivities } from "../activity.mjs";
-import { hostSilentWrites, silentHosts, syncPortfolioAsync, writeLocalHeartbeat } from "../hosts.mjs";
+import { activityWrites, readActivity, readActivities } from "../activity.mjs";
+import { hostBeats, hostSilentWrites, silentHosts, syncPortfolioAsync, writeLocalHeartbeat } from "../hosts.mjs";
 import { runFiles } from "../journal.mjs";
 import { claimedTasks, laneBusy, machineClaims, ownCheckout, requireKey, workerLane } from "../lanes.mjs";
 import { readProfile, useProfile } from "../profile.mjs";
@@ -267,7 +267,10 @@ export function notify(command, item, spawnFn = spawn) {
 function watchHosts(c) {
   const self = c.machine.machine;
   const opts = { owner: c.machine.user, observer: self };
-  const plan = (state) => hostSilentWrites(state, silentHosts(state, readActivities(c.store.dir), self), opts);
+  const plan = (state) => {
+    const beats = hostBeats(state, readActivities(c.store.dir));
+    return hostSilentWrites(state, silentHosts(state, [], self, new Date(), beats), { ...opts, beats });
+  };
   if (!Object.keys(plan(c.store.load({ strict: false })).writes).length) return;
   let raised = [];
   try {
@@ -284,6 +287,32 @@ function watchHosts(c) {
   for (const item of raised) {
     console.log(`${c.project.project}: ${item.id} ${item.title}`);
     if (c.machine.profile?.notify) notify(c.machine.profile.notify, item);
+  }
+}
+
+// While this machine holds claims in the project, the pass keeps the heartbeat record (SPEC 8.10)
+// of each of its worker lanes that runs no tick: a lane holding a claim, and while a task is
+// claimed by the bare machine name every lane with a record. Only a tick writes the record
+// otherwise, so a paused worker, or one whose lane holds a claim made by hand, would look silent
+// to every other host. The phase stays as it was (`idle` for a lane without a record); a record
+// is written only when its heartbeat is due, all of a pass's in one store commit.
+function keepHeartbeats(c, running) {
+  const { machine, project, store } = c;
+  const state = store.load({ strict: false });
+  const bare = claimedTasks(state, (by) => by === machine.machine).length > 0;
+  const writes = {};
+  for (const lane of machine.lanes.filter((l) => l.project === project.project && workerLane(l))) {
+    if (running.has(`${project.project}:${lane.name}`)) continue;
+    const actor = laneActor(machine, lane);
+    const old = readActivity(store.dir, machine.machine, lane.name);
+    if (!claimedTasks(state, (by) => by === actor).length && !(bare && old)) continue;
+    Object.assign(writes, activityWrites(store.dir, actor, old?.activity ?? "idle", { heartbeatSec: machine.runner.heartbeatSec, force: false }));
+  }
+  if (!Object.keys(writes).length) return;
+  try {
+    createStore(project, c.home).write(() => ({ writes, message: `heartbeat(${machine.machine}): ${Object.keys(writes).length} lane(s) holding claims`, result: null }));
+  } catch (e) {
+    console.error(`lk run: ${project.project}: heartbeat write failed: ${e.message.split("\n")[0]}`);
   }
 }
 
@@ -406,7 +435,10 @@ async function pass(ctx, running, rested, start, guarded) {
     scope.checked = true;
   }
   for (const c of contexts) {
-    if (!guarded.isDown(storeKey(c.project.project))) watchHosts(c);
+    if (!guarded.isDown(storeKey(c.project.project))) {
+      keepHeartbeats(c, running);
+      watchHosts(c);
+    }
     seen.claims.push(...machineClaims(c.store.load({ strict: false }), c.machine).map((r) => r.stem));
     if (c.machine.profile?.keepAwake === false) seen.keepAwake = false;
   }
