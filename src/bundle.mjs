@@ -104,11 +104,15 @@ export function survey(ctx, cwd, plan = null) {
   return { start, tips, ...readyTasks(ctx.state, project, tips, inWork, { plan }) };
 }
 
-function conflicted(cwd) {
+// Bundle merges run with --no-verify: they are lanekit's own commits, and a repository
+// commit-msg hook (commitlint) would refuse "merge <id>: <title>" and stop the merge.
+function conflicted(cwd, stderr = "") {
   const files = lines(git(["diff", "--name-only", "--diff-filter=U"], { cwd }));
   gitTry(["merge", "--abort"], { cwd });
   gitTry(["reset", "--quiet", "--hard"], { cwd });
-  return files.join(", ") || "unknown files";
+  if (files.length) return files.join(", ");
+  const why = stderr.trim().split("\n").filter(Boolean).slice(-3).join(" / ");
+  return `no file (git: ${why || "unknown error"})`;
 }
 
 // One bundle (SPEC 7.3), in the clean checkout `cwd` of lane `ctx.lane`. Returns
@@ -130,9 +134,9 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
 
     git(["checkout", "--quiet", "--detach", start], { cwd });
     if (base && base !== work && shaOf(cwd, `refs/remotes/origin/${base}`) !== null) {
-      const merged = gitTry(["merge", "--no-ff", "--no-edit", "-m", `merge ${base} into ${work}`, `origin/${base}`], { cwd });
+      const merged = gitTry(["merge", "--no-ff", "--no-edit", "--no-verify", "-m", `merge ${base} into ${work}`, `origin/${base}`], { cwd });
       if (merged.code !== 0) {
-        throw new Refused(`merging origin/${base} into ${work} conflicts in ${conflicted(cwd)}; nothing was pushed and no task was touched. Merge ${base} into ${work} by hand, push it, and run lk bundle again`);
+        throw new Refused(`merging origin/${base} into ${work} conflicts in ${conflicted(cwd, merged.stderr)}; nothing was pushed and no task was touched. Merge ${base} into ${work} by hand, push it, and run lk bundle again`);
       }
     }
     const root = git(["rev-parse", "HEAD"], { cwd }).trim();
@@ -164,8 +168,8 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
           leave(rec, `needs ${lost}, which left the bundle`);
           continue;
         }
-        const r = gitTry(["merge", "--no-ff", "-m", `merge ${rec.stem}: ${rec.fm.title}`, tips.get(rec.stem)], { cwd });
-        if (r.code !== 0) sendBack(rec, `merging review/${rec.stem} into ${work} conflicts in ${conflicted(cwd)}: rebase onto origin/${work}`);
+        const r = gitTry(["merge", "--no-ff", "--no-edit", "--no-verify", "-m", `merge ${rec.stem}: ${rec.fm.title}`, tips.get(rec.stem)], { cwd });
+        if (r.code !== 0) sendBack(rec, `merging review/${rec.stem} into ${work} conflicts in ${conflicted(cwd, r.stderr)}: rebase onto origin/${work}`);
         else merged.push(rec);
       }
       return { tip: git(["rev-parse", "HEAD"], { cwd }).trim(), merged };
@@ -220,7 +224,7 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
 
     const ids = accepted.map((r) => r.stem);
     git(["checkout", "--quiet", "--detach", start], { cwd });
-    git(["merge", "--no-ff", "-m", `bundle: ${ids.join(", ")}`, tip], { cwd });
+    git(["merge", "--no-ff", "--no-edit", "--no-verify", "-m", `bundle: ${ids.join(", ")}`, tip], { cwd });
     const commit = git(["rev-parse", "HEAD"], { cwd }).trim();
     const pushed = gitTry(["push", "origin", `HEAD:refs/heads/${work}`], { cwd });
     if (pushed.code !== 0) throw new Refused(`the push of the bundle to ${work} failed, so no task landed: ${pushed.stderr.trim()}\nrun lk bundle again`);

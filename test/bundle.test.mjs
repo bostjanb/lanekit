@@ -77,6 +77,19 @@ test("a clean bundle lands every ready task under one bundle commit, and a secon
   assert.equal(tip(w, "main"), commit);
 });
 
+test("a commit-msg hook of the repository does not stop the bundle's merges", () => {
+  const w = world();
+  const hook = path.join(w.lane, ".git", "hooks", "commit-msg");
+  fs.mkdirSync(path.dirname(hook), { recursive: true });
+  fs.writeFileSync(hook, "#!/bin/sh\necho 'commitlint: type must be one of [feat, fix]' >&2\nexit 1\n", { mode: 0o755 });
+  const one = review(w, "one.txt");
+  const two = review(w, "two.txt");
+  const before = tip(w, "main");
+  lkOkIn(w.env, w.lane, ["bundle"]);
+  assert.notEqual(tip(w, "main"), before);
+  for (const id of [one, two]) assert.equal(state(w, id), "landed");
+});
+
 test("a task whose merge conflicts goes back to open, its dependent leaves the bundle, the rest lands", () => {
   const w = world();
   const first = review(w, "f.txt", { text: "from the task\n" });
