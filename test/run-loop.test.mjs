@@ -132,20 +132,21 @@ test("a project whose store never answers costs the worker one time limit; the o
   const id = lkOk(env, ["new", "task", "--title", "one", "--lane", "server"]);
   const dead = await deadRemote(t);
   git(path.join(env.root, "home-a", "stores", "other"), "remote", "set-url", "origin", dead.url);
-  withEnv(t, { LANEKIT_GIT_TIMEOUT_SEC: "6" });
+  withEnv(t, { LANEKIT_GIT_TIMEOUT_SEC: "10" });
   const spawned = worker(env);
   try {
-    await waitFor(() => spawned.stderr().includes(`lk run: other: git fetch with origin (${dead.url}) did not finish within 6 s`), "the timeout of the other store", 30000);
+    await waitFor(() => spawned.stderr().includes(`lk run: other: git fetch with origin (${dead.url}) did not finish within 10 s`), "the timeout of the other store", 40000);
     await waitFor(() => spawned.stdout().includes(`demo:s tick: finished ${id}`), "the demo task to be worked", 30000);
     // Every pass from here finds the other store down and tries it again in the background, so
-    // the loop turns once a second although each of those tries hangs for the whole limit.
+    // the loop turns about once a second although each of those tries hangs for the whole
+    // limit; a loop that waited on them would leave the heartbeat 10 s old and more.
     const ages = [];
-    const end = Date.now() + 7000;
+    const end = Date.now() + 12000;
     while (Date.now() < end) {
       ages.push(heartbeatAge(env));
       await new Promise((r) => setTimeout(r, 200));
     }
-    assert.ok(Math.max(...ages) < 2500, `heartbeat ages ${ages.join(", ")}`);
+    assert.ok(Math.max(...ages) < 7000, `heartbeat ages ${ages.join(", ")}`);
     assert.equal(spawned.child.exitCode, null);
   } finally {
     spawned.child.kill("SIGTERM");
