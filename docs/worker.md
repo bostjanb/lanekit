@@ -120,6 +120,18 @@ The service runs the node and the lk that installed it, with the `PATH` of the i
 
 On **macOS** the worker keeps the Mac awake while it has work: it runs `caffeinate -i -s -w <pid>` while any lane of the machine holds a claim or a task is running, also while the worker is paused, and stops it when the machine holds no claims and no task is running (a paused worker with nothing claimed included), so the Mac sleeps normally again. A worker for one lane (`--lane`) holds it while that lane holds a claim or has a journal, also while paused, or while it has a task it may take now (not while paused). A closed lid on battery still sleeps. `lk config set --machine laptop keepAwake false` turns it off. When the host sleeps anyway while it holds claims, `lk worker status` says so, for example `the host slept 2026-01-05T01:10:00.000Z to 2026-01-05T06:40:00.000Z (5h) while it held DEMO-0042`.
 
+On **Linux** the unit caps the memory of the worker with everything it starts: `MemoryHigh` and `MemoryMax` from the machine profile (`memoryHighMb`, `memoryMaxMb`), by default the host's RAM less 2 GB, with the soft limit 1 GB under it, and `OOMPolicy=continue`. When agents and test runs fill that, the kernel kills a process inside the unit, usually the biggest, and the worker goes on; the rest of the host keeps working. On a host that shares its RAM with other services, set a lower cap and reinstall:
+
+```
+lk config set --machine server memoryMaxMb 4096
+lk config set --machine server memoryHighMb 3584
+lk worker install
+```
+
+`memoryMaxMb 0` writes no limit. A user unit is limited only where systemd delegates the memory controller to user services (cgroup v2, the default on current distributions); `systemctl --user show lanekit-worker.service -p MemoryMax` shows what applies.
+
+On **macOS** launchd has no memory limit for an agent, so these keys change nothing there, and `lk worker install` says so when the profile sets them. Keep the Mac on power for overnight work: the worker holds `caffeinate` (above), but a closed lid on battery still sleeps; `sudo pmset -c sleep 0` keeps a Mac on power from sleeping at all.
+
 A plain `systemctl stop` or a reboot ends the agent at once and keeps the journal: the worker resumes the same session when it starts again. A lane's lock from before the reboot is taken over even when its pid now belongs to another process: a lock records the start time of its holder, and on Linux the boot id, and the log gets one line, `lk: took over the stale lock ... of pid <pid>, ...: <reason>`. Always run the worker under a supervisor; a worker killed outside one can leave its agent running.
 
 ## Pause from anywhere
@@ -158,6 +170,8 @@ lk config get --machine server
 | `set` | `full` | the check set: `full`, or the name of a set under `sets` in the project settings |
 | `whenIdle.gaps` | the project's | replaces the project's `run.whenIdle.gaps` on this machine; `{ "max": 0 }` makes no idle gap task here |
 | `keepAwake` | `true` | on macOS, keep the host awake with `caffeinate` while the worker has work; `false` lets it sleep |
+| `memoryMaxMb` | RAM less 2048 | on Linux, the hard memory limit in MB of the worker's systemd unit (`MemoryMax`); `0` for none. Takes effect at `lk worker install` |
+| `memoryHighMb` | 1024 under `memoryMaxMb` | on Linux, the soft limit in MB (`MemoryHigh`): above it the kernel reclaims memory hard and slows the worker down |
 | `bundle.after` | none | commands that run on this machine after each bundle, in the main checkout, for example a pull in a try-out checkout. Skipped with a warning when the workspace has no main checkout (SPEC 7.3) |
 
 **Lighter check sets.** A machine that cannot run the full gate picks a lighter one:

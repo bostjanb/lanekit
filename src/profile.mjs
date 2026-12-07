@@ -8,7 +8,7 @@ import { agentOf } from "./tiers.mjs";
 
 export const PROFILE_DIR = "config/machines";
 export const FULL_SET = "full";
-const KEYS = ["tiers", "roles", "provides", "lanes", "heavy", "heavySlots", "minFreeMemMb", "env", "set", "bundle", "whenIdle", "keepAwake"];
+const KEYS = ["tiers", "roles", "provides", "lanes", "heavy", "heavySlots", "minFreeMemMb", "env", "set", "bundle", "whenIdle", "keepAwake", "memoryMaxMb", "memoryHighMb"];
 
 export const profilePath = (machine) => `${PROFILE_DIR}/${machine}.json`;
 
@@ -40,6 +40,10 @@ export function parseProfile(file, json, project) {
     throw new UsageError(`${file}: "set" is ${JSON.stringify(set)}, which is not ${FULL_SET} or one of the project's sets (${Object.keys(project.sets ?? {}).join(", ") || "none"})`);
   }
   if (p.keepAwake !== undefined && typeof p.keepAwake !== "boolean") throw new UsageError(`${file}: "keepAwake" must be true or false`);
+  const memoryMaxMb = int(file, "memoryMaxMb", p.memoryMaxMb, undefined, 0);
+  const memoryHighMb = int(file, "memoryHighMb", p.memoryHighMb, undefined, 1);
+  if (memoryHighMb !== undefined && memoryMaxMb === 0) throw new UsageError(`${file}: "memoryHighMb" needs a memory limit, and "memoryMaxMb" is 0 (no limit)`);
+  if (memoryHighMb !== undefined && memoryMaxMb !== undefined && memoryHighMb > memoryMaxMb) throw new UsageError(`${file}: "memoryHighMb" (${memoryHighMb}) must not be above "memoryMaxMb" (${memoryMaxMb})`);
   const whenIdle = parseWhenIdle(file, p.whenIdle, "whenIdle", 0);
   if (whenIdle !== null && whenIdle.gaps.max > 0) checkWhenIdle(file, whenIdle, project.gaps, agentOf(project), "whenIdle");
   return {
@@ -55,6 +59,8 @@ export function parseProfile(file, json, project) {
     bundle: { after: stringList(file, "bundle.after", bundle.after) },
     whenIdle,
     ...(p.keepAwake === undefined ? {} : { keepAwake: p.keepAwake }),
+    ...(memoryMaxMb === undefined ? {} : { memoryMaxMb }),
+    ...(memoryHighMb === undefined ? {} : { memoryHighMb }),
   };
 }
 

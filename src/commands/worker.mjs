@@ -2,6 +2,7 @@ import { liveActivities, heartbeatStale } from "../activity.mjs";
 import { pausedNow } from "../control.mjs";
 import { UsageError } from "../errors.mjs";
 import { hostView, pauseOf } from "../portfolio.mjs";
+import { readProfile } from "../profile.mjs";
 import { makeIo } from "../service/io.mjs";
 import { serviceConfig, serviceFor } from "../service/index.mjs";
 import { ago } from "../term.mjs";
@@ -79,6 +80,14 @@ function shown(io, lines) {
   return io.dry ? ["would run, in order:", ...io.shown.map((s) => `  ${s}`), ...lines].join("\n") : lines.join("\n");
 }
 
+// The unit takes its memory cap from the machine profile, so install reads the latest store.
+function installProfile(ctx) {
+  try {
+    ctx.store.syncForRead();
+  } catch {}
+  return readProfile(ctx.store.dir, ctx.machine.machine, ctx.project);
+}
+
 export function run(ctx) {
   const [action, ...extra] = ctx.positionals;
   if (!ACTIONS.includes(action) || extra.length) throw new UsageError(`usage: ${USAGE}`);
@@ -88,7 +97,7 @@ export function run(ctx) {
   const lines = ctx.values.lines === undefined ? 50 : Number(ctx.values.lines);
   if (!Number.isInteger(lines) || lines < 1) throw new UsageError(`--lines ${ctx.values.lines}: use a whole number of 1 or more`);
   const svc = serviceFor();
-  const cfg = serviceConfig(ctx, ctx.home);
+  const cfg = serviceConfig(ctx, ctx.home, process.env, action === "install" ? installProfile(ctx) : null);
   const io = makeIo({ dry: ctx.values["dry-run"] === true });
   if (action === "status") return status(ctx, svc, cfg, io);
   if (action === "logs") {
