@@ -1,0 +1,249 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import test from "node:test";
+import { loadProject } from "../src/config.mjs";
+import { UsageError } from "../src/errors.mjs";
+import { GitTimeout, git as gitRun, gitTry, networkTimeoutMs } from "../src/git.mjs";
+import { createStore } from "../src/store.mjs";
+import { git, setup } from "./helpers.mjs";
+
+// A git:// server that takes the connection and never answers. The kernel accepts it even
+// while a synchronous git call blocks this process.
+// Pass sockets to count the connections it took.
+async function deadRemote(t, sockets = []) {
+  const server = net.createServer((s) => sockets.push(s));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    for (const s of sockets) s.destroy();
+    server.close();
+  });
+  return `git://127.0.0.1:${server.address().port}/demo.git`;
+}
+
+// Sets environment variables for one test. The value from before the test's first change of a
+// variable comes back after the test, however often the test changes it.
+const saved = new WeakMap();
+
+function withEnv(t, vars) {
+  if (!saved.has(t)) {
+    const before = new Map();
+    saved.set(t, before);
+    t.after(() => {
+      for (const [k, v] of before) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    });
+  }
+  const before = saved.get(t);
+  for (const [k, v] of Object.entries(vars)) {
+    if (!before.has(k)) before.set(k, process.env[k]);
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+}
+
+// An ssh on PATH that writes its arguments to a file and then hangs or fails.
+function fakeSsh(env, { hang }) {
+  const bin = path.join(env.root, "bin");
+  fs.mkdirSync(bin, { recursive: true });
+  const log = path.join(env.root, "ssh-args");
+  fs.writeFileSync(path.join(bin, "ssh"), `#!/bin/sh\necho "$@" >> '${log}'\n${hang ? "exec sleep 600" : "exit 1"}\n`, { mode: 0o755 });
+  return { bin, log };
+}
+
+test("a fetch from a remote that never answers fails within the time limit and names the remote", async (t) => {
+  const env = setup({ init: false });
+  const url = await deadRemote(t);
+  const repo = path.join(env.root, "repo");
+  git(env.root, "init", "-q", repo);
+  git(repo, "remote", "add", "origin", url);
+  withEnv(t, { LANEKIT_GIT_TIMEOUT_SEC: "1" });
+  const started = Date.now();
+  assert.throws(
+    () => gitRun(["fetch", "--quiet", "origin"], { cwd: repo }),
+    (e) => e instanceof GitTimeout && e.message === `git fetch with origin (${url}) did not finish within 1 s (raise LANEKIT_GIT_TIMEOUT_SEC for a large transfer)`,
+  );
+  assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
+});
+
+test("the time limit message leaves out the user and password of a remote URL", async (t) => {
+  const env = setup({ init: false });
+  const port = new URL(await deadRemote(t)).port;
+  const secret = `http://user:token@127.0.0.1:${port}/demo.git`;
+  const shown = `http://127.0.0.1:${port}/demo.git`;
+  const repo = path.join(env.root, "repo");
+  git(env.root, "init", "-q", repo);
+  git(repo, "remote", "add", "origin", secret);
+  withEnv(t, { LANEKIT_GIT_TIMEOUT_SEC: "1", GIT_TERMINAL_PROMPT: "0" });
+  const fetched = gitTry(["fetch", "--quiet", "origin"], { cwd: repo });
+  assert.equal(fetched.timedOut, true);
+  assert.ok(fetched.stderr.startsWith(`git fetch with origin (${shown}) did not finish within 1 s`), fetched.stderr);
+  const listed = gitTry(["ls-remote", secret], { cwd: repo });
+  assert.equal(listed.timedOut, true);
+  assert.ok(listed.stderr.startsWith(`git ls-remote with ${shown} did not finish within 1 s`), listed.stderr);
+  for (const r of [fetched, listed]) assert.ok(!r.stderr.includes("token"), r.stderr);
+});
+
+test("push and ls-remote have the time limit too; local commands have none", async (t) => {
+  const env = setup({ init: false });
+  const url = await deadRemote(t);
+  const repo = path.join(env.root, "repo");
+  git(env.root, "init", "-q", repo);
+  git(repo, "remote", "add", "origin", url);
+  withEnv(t, { LANEKIT_GIT_TIMEOUT_SEC: "1" });
+  const listed = gitTry(["ls-remote", url], { cwd: repo });
+  assert.equal(listed.timedOut, true);
+  assert.notEqual(listed.code, 0);
+  assert.ok(listed.stderr.startsWith(`git ls-remote with ${url} did not finish within 1 s`), listed.stderr);
+  git(repo, "commit", "-q", "--allow-empty", "-m", "one");
+  assert.throws(() => gitRun(["push", "origin", "HEAD:refs/heads/main"], { cwd: repo }), GitTimeout);
+  withEnv(t, { LANEKIT_GIT_TIMEOUT_SEC: "0.001" });
+  assert.equal(gitTry(["rev-parse", "HEAD"], { cwd: repo }).code, 0);
+});
+
+test("a hung ssh under git does not outlast the time limit; a clone gets ten times the limit", (t) => {
+  const env = setup({ init: false });
+  const { bin } = fakeSsh(env, { hang: true });
+  withEnv(t, { LANEKIT_GIT_TIMEOUT_SEC: "0.2", PATH: `${bin}:${process.env.PATH}`, HOME: env.root });
+  let started = Date.now();
+  assert.throws(
+    () => gitRun(["ls-remote", "ssh://server/demo.git"]),
+    (e) => e instanceof GitTimeout && e.message.startsWith("git ls-remote with ssh://server/demo.git did not finish within 0.2 s"),
+  );
+  assert.ok(Date.now() - started < 1500, `took ${Date.now() - started} ms`);
+  started = Date.now();
+  assert.throws(
+    () => gitRun(["clone", "--quiet", "--branch", "main", "ssh://server/demo.git", path.join(env.root, "clone")]),
+    (e) => e instanceof GitTimeout && e.message.startsWith("git clone with ssh://server/demo.git did not finish within 2 s"),
+  );
+  const took = Date.now() - started;
+  assert.ok(took >= 1900 && took < 5000, `took ${took} ms`);
+});
+
+test("LANEKIT_GIT_TIMEOUT_SEC that is not a number of seconds, 0 or more, is refused", (t) => {
+  const env = setup({ init: false });
+  const repo = path.join(env.root, "repo");
+  git(env.root, "init", "-q", repo);
+  for (const bad of ["-1", "abc", "1e3", "Infinity"]) {
+    withEnv(t, { LANEKIT_GIT_TIMEOUT_SEC: bad });
+    assert.throws(
+      () => gitTry(["fetch", "--quiet", "origin"], { cwd: repo }),
+      (e) => e instanceof UsageError && e.message === `LANEKIT_GIT_TIMEOUT_SEC must be a number of seconds, 0 or more, not "${bad}"`,
+    );
+  }
+  for (const [value, ms] of [[undefined, 120_000], ["", 120_000], ["0", 0], [" 30 ", 30_000], ["1.5", 1500], ["0.0004", 1], ["2.007", 2007]]) {
+    withEnv(t, { LANEKIT_GIT_TIMEOUT_SEC: value });
+    assert.equal(networkTimeoutMs(), ms, String(value));
+  }
+});
+
+test("ssh gets keepalives and a connect timeout unless the user's ssh config sets them", (t) => {
+  const env = setup({ init: false });
+  const { bin, log } = fakeSsh(env, { hang: false });
+  withEnv(t, { PATH: `${bin}:${process.env.PATH}`, HOME: env.root, GIT_SSH_COMMAND: undefined, GIT_SSH: undefined });
+  const args = () => {
+    const text = fs.readFileSync(log, "utf8");
+    fs.rmSync(log);
+    return text;
+  };
+  assert.notEqual(gitTry(["ls-remote", "ssh://server/demo.git"]).code, 0);
+  assert.match(args(), /-o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=20 /);
+
+  fs.mkdirSync(path.join(env.root, ".ssh"));
+  fs.writeFileSync(path.join(env.root, ".ssh", "config"), "Host server\n  serveraliveinterval 30\n");
+  gitTry(["ls-remote", "ssh://server/demo.git"]);
+  const seen = args();
+  assert.doesNotMatch(seen, /ServerAliveInterval/);
+  assert.match(seen, /-o ServerAliveCountMax=4 -o ConnectTimeout=20 /);
+
+  const own = path.join(env.root, "own");
+  git(env.root, "init", "-q", own);
+  git(own, "config", "core.sshCommand", "ssh -o BatchMode=yes");
+  gitTry(["ls-remote", "ssh://server/demo.git"], { cwd: own });
+  assert.doesNotMatch(args(), /ServerAlive|ConnectTimeout/);
+
+  withEnv(t, { GIT_SSH_COMMAND: "ssh -o BatchMode=yes" });
+  gitTry(["ls-remote", "ssh://server/demo.git"]);
+  assert.doesNotMatch(args(), /ServerAlive|ConnectTimeout/);
+});
+
+test("a store sync whose fetch runs out of time fails with one line that names the remote", async (t) => {
+  const env = setup();
+  const project = loadProject(env.proj, env.proj);
+  const store = createStore(project, path.join(env.root, "home-a"));
+  store.sync();
+  const url = await deadRemote(t);
+  git(store.dir, "remote", "set-url", "origin", url);
+  withEnv(t, { LANEKIT_GIT_TIMEOUT_SEC: "1", LANEKIT_SLOW_SYNC_SEC: "0" });
+  const said = [];
+  const error = console.error;
+  console.error = (...a) => said.push(a.join(" "));
+  try {
+    assert.throws(
+      () => store.sync(),
+      (e) => e instanceof GitTimeout && !e.message.includes("\n") && e.message.includes(url),
+    );
+  } finally {
+    console.error = error;
+  }
+  assert.deepEqual(said, []);
+});
+
+test("a store clone from a remote that never answers fails with the clone line and leaves no store directory", async (t) => {
+  const env = setup();
+  const project = loadProject(env.proj, env.proj);
+  const url = await deadRemote(t);
+  project.store.remote = url;
+  // A home with no store checkout yet, so the sync starts with a clone.
+  const store = createStore(project, path.join(env.root, "home-new"));
+  withEnv(t, { LANEKIT_GIT_TIMEOUT_SEC: "0.1", LANEKIT_SLOW_SYNC_SEC: "0" });
+  const started = Date.now();
+  assert.throws(
+    () => store.sync(),
+    (e) => e instanceof GitTimeout && !e.message.includes("\n") && e.message.startsWith(`git clone with ${url} did not finish within 1 s`),
+  );
+  const took = Date.now() - started;
+  assert.ok(took < 2500, `took ${took} ms`);
+  assert.equal(fs.existsSync(store.dir), false);
+});
+
+test("a store write whose push runs out of time says the change may not be out and keeps the store in step", async (t) => {
+  const env = setup();
+  const project = loadProject(env.proj, env.proj);
+  const store = createStore(project, path.join(env.root, "home-a"));
+  store.sync();
+  const before = git(store.dir, "rev-parse", "HEAD").trim();
+  const url = await deadRemote(t);
+  git(store.dir, "remote", "set-url", "--push", "origin", url);
+  withEnv(t, { LANEKIT_GIT_TIMEOUT_SEC: "1" });
+  assert.throws(
+    () => store.write(() => ({ writes: { "demo.txt": "one\n" }, message: "demo", result: null })),
+    (e) => e instanceof GitTimeout && e.message.includes(`git push with origin (${url}) did not finish within 1 s`) && e.message.endsWith("the change may not have been published, check and run again"),
+  );
+  assert.equal(git(store.dir, "rev-parse", "HEAD").trim(), before);
+  assert.equal(git(store.dir, "status", "--porcelain"), "");
+});
+
+test("a store sync whose push runs out of time fails after one push instead of retrying", async (t) => {
+  const env = setup();
+  const project = loadProject(env.proj, env.proj);
+  const store = createStore(project, path.join(env.root, "home-a"));
+  store.sync();
+  git(store.dir, "commit", "-q", "--allow-empty", "-m", "pending");
+  const sockets = [];
+  const url = await deadRemote(t, sockets);
+  git(store.dir, "remote", "set-url", "--push", "origin", url);
+  withEnv(t, { LANEKIT_GIT_TIMEOUT_SEC: "1", LANEKIT_SLOW_SYNC_SEC: "0" });
+  const started = Date.now();
+  assert.throws(
+    () => store.sync(),
+    (e) => e instanceof GitTimeout && e.message.startsWith(`git push with origin (${url}) did not finish within 1 s`),
+  );
+  const took = Date.now() - started;
+  assert.ok(took < 2500, `took ${took} ms`);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(sockets.length, 1);
+});

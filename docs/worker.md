@@ -48,7 +48,7 @@ flowchart TD
   take --> phase["implement: run the agent"]
   phase --> rv["review: a second agent,<br>when a review prompt is set"]
   rv -->|findings| phase
-  rv -->|pass| gate["precheck and gate"]
+  rv -->|pass| gate["precheck and gate<br>(precheck only with run.gate off)"]
   gate -->|red| phase
   gate -->|green| publish["publish to review/&lt;id&gt;<br>task state: review"]
   phase -->|"blocked, or out of attempts"| park["park the work,<br>task state: needs-input"]
@@ -64,6 +64,8 @@ When a task stops:
 - A usage limit pauses the machine until the time the limit resets, or `limitSleepSec` later. It does not count as an attempt.
 
 In each case the lane is reset and the worker goes on.
+
+With a `bundle` block in the project settings the worker does not run the full `gate` per task: a green `precheck` publishes the task for review, and the bundle gate is the one full gate, which splits a red bundle to find the red task. `run.gate` says otherwise: `true` gates each task as well, `false` skips the gate without a bundle block too.
 
 ## When there is nothing to do
 
@@ -109,12 +111,14 @@ The service runs the node and the lk that installed it, with the `PATH` of the i
 
 | Command | What it does |
 | --- | --- |
-| `lk worker status` | `worker: working`, `idle`, `paused`, `stopped` or `not installed`, with the task of each lane and the age of its heartbeat |
+| `lk worker status` | `worker: working`, `idle`, `paused`, `stopped` or `not installed`, with the task of each lane and the age of its heartbeat, and each time in the last day that the host slept while it held claims |
 | `lk worker logs` | follow the log (`--lines 100`, `--no-follow`) |
 | `lk worker stop` | the worker takes nothing new and ends when its running tasks have ended; it stays stopped |
 | `lk worker stop --now` | the running tasks are parked with their work, as after Ctrl-C twice |
 | `lk worker start` | start it again |
 | `lk worker uninstall` | stop it and remove the unit or the agent |
+
+On **macOS** the worker keeps the Mac awake while it has work: it runs `caffeinate -i -s -w <pid>` while any lane of the machine holds a claim or a task is running, also while the worker is paused, and stops it when the machine holds no claims and no task is running (a paused worker with nothing claimed included), so the Mac sleeps normally again. A worker for one lane (`--lane`) holds it while that lane holds a claim or has a journal, also while paused, or while it has a task it may take now (not while paused). A closed lid on battery still sleeps. `lk config set --machine laptop keepAwake false` turns it off. When the host sleeps anyway while it holds claims, `lk worker status` says so, for example `the host slept 2026-01-05T01:10:00.000Z to 2026-01-05T06:40:00.000Z (5h) while it held DEMO-0042`.
 
 A plain `systemctl stop` or a reboot ends the agent at once and keeps the journal: the worker resumes the same session when it starts again. Always run the worker under a supervisor; a worker killed outside one can leave its agent running.
 
@@ -153,6 +157,7 @@ lk config get --machine server
 | `env` | none | environment variables for every command lk runs on this machine |
 | `set` | `full` | the check set: `full`, or the name of a set under `sets` in the project settings |
 | `whenIdle.gaps` | the project's | replaces the project's `run.whenIdle.gaps` on this machine; `{ "max": 0 }` makes no idle gap task here |
+| `keepAwake` | `true` | on macOS, keep the host awake with `caffeinate` while the worker has work; `false` lets it sleep |
 | `bundle.after` | none | commands that run on this machine after each bundle, in the main checkout, for example a pull in a try-out checkout. Skipped with a warning when the workspace has no main checkout (SPEC 7.3) |
 
 **Lighter check sets.** A machine that cannot run the full gate picks a lighter one:

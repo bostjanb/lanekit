@@ -81,6 +81,7 @@ The worker serves a project only when it has a `run` block; `lk config set run '
 | `reviewRounds` | 2 | fix rounds after a review or a red gate before the task is parked |
 | `pollSec` | 120 | how long an idle worker waits before it looks at the stores again |
 | `reconcile` | `false` | each tick first lands the review tasks that git shows as merged |
+| `gate` | `true`, `false` with a `bundle` block | the worker runs the `gate` before it publishes a task for review. Off, a green `precheck` is enough and the bundle gate is the one full gate |
 | `maxTasksPerDay` | none | the most tasks a lane starts in one day |
 | `stopAfterFailures` | none | pause the machine after this many tasks in a row ended in `needs-input` |
 | `unansweredPolicy` | `next` | `next`: go on with the next task while one waits for an answer. `wait`: start nothing until it is answered |
@@ -255,4 +256,5 @@ With a portfolio, `lk pause --machine server` pauses that host for all its proje
 | `LANEKIT_MACHINE` | `~/.config/lanekit/machine.json` | the path of the machine file |
 | `LANEKIT_FRESH_SEC` | 30 | a read command skips the fetch when the last sync is younger; 0 always fetches |
 | `LANEKIT_SLOW_SYNC_SEC` | 5 | a slower sync prints which git step was slowest |
+| `LANEKIT_GIT_TIMEOUT_SEC` | 120 | a fetch, push, pull or ls-remote that runs longer, a transfer still running included, fails with one line naming the remote, without the user and password of its URL; a clone gets ten times the limit, and a first store clone that runs out of time leaves no store directory, so the next sync clones again; raise it for a large transfer over a slow link; 0 turns the limit off, while a positive value under a millisecond counts as one millisecond and never turns it off; anything but a number of seconds, 0 or more, is refused |
 | `NO_COLOR` | unset | turns colour off |

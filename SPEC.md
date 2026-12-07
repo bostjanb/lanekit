@@ -244,6 +244,7 @@ any machine. All keys are optional; an unknown key is a usage error.
 | `set` | `full` (default), or the name of a set of the project settings |
 | `bundle.after` | optional list of commands that run on this machine after a bundle (7.3) |
 | `whenIdle` | `{ "gaps": { "max", "severity", "paths", "tier" } }`, checked as `run.whenIdle` (8.12), except that `max` may be 0; replaces the project's `run.whenIdle.gaps` on this machine, and with `max` 0 the machine makes no fallback task (the other keys are then not checked, and no `gaps` register is needed). Absent: the project's rule |
+| `keepAwake` | `true` or `false`, default `true`: on macOS the worker keeps the host awake while it has work (8.13). `false` in the profile of any project the worker serves turns it off |
 
 Project settings key `sets`: `{ "<name>": { "gate"?: [...], "precheck"?: [...] } }`, the
 name lowercase and not `full`. On a machine whose profile names a set, the `gate` and the
@@ -278,8 +279,9 @@ All under `$LANEKIT_HOME`:
   appended log (see 8.2).
 
 Tests set `LANEKIT_HOME` and `LANEKIT_MACHINE` to temporary paths and use local bare
-repositories as remotes. `LANEKIT_FRESH_SEC` (default 30, 4.1) and `LANEKIT_SLOW_SYNC_SEC`
-(default 5, 4.1) tune the sync; tests set the first to 0.
+repositories as remotes. `LANEKIT_FRESH_SEC` (default 30, 4.1), `LANEKIT_SLOW_SYNC_SEC`
+(default 5, 4.1) and `LANEKIT_GIT_TIMEOUT_SEC` (default 120, 4.1) tune the sync; tests set the
+first to 0.
 
 ## 2. Item model and states
 
@@ -514,6 +516,35 @@ Write commands, `lk sync`, `lk portfolio`, `lk up` and the runner always sync in
 A sync that takes longer than `LANEKIT_SLOW_SYNC_SEC` seconds (default 5) prints one line
 to stderr, `lk: sync took 7.2 s; slowest step: git fetch 6.1 s`, naming the git subcommand
 that took longest.
+
+A network git command (`fetch`, `push`, `pull`, `ls-remote`, `clone`), in the sync and
+everywhere else lk runs git, has a time limit of `LANEKIT_GIT_TIMEOUT_SEC` seconds (default
+120; only 0 turns it off, and a positive value under a millisecond counts as one
+millisecond). The limit is on the whole command, a transfer that is still running
+included. A `clone` carries the whole history and gets ten times the limit (default 1200 s).
+A first clone of the store that runs out of time fails with the `git clone` line and leaves
+no store directory, so the next sync clones again with the clone's limit; only a clone that
+fails otherwise (the remote has no store branch yet) starts an empty checkout to fetch into.
+Git is stopped at the limit and the command fails with one line that names the remote,
+`git fetch with origin (<url>) did not finish within 120 s (raise LANEKIT_GIT_TIMEOUT_SEC for
+a large transfer)`; a sync that fails this way prints no slow-sync line. A user and password
+in a remote URL (`https://user:token@server/demo.git`) are left out of the line. A push in the
+sync that runs out of time fails the sync at once instead of being retried. A value of
+`LANEKIT_GIT_TIMEOUT_SEC` that is not a number of seconds, 0 or more, is refused with
+`LANEKIT_GIT_TIMEOUT_SEC must be a number of seconds, 0 or more, not "<value>"` (exit 1). When
+the worker serves more than one project and the store fetch of one runs out of time, it notes
+the line for that project and goes on with the others. When no project is left that pass (one
+project, or all of them out of time), `lk run` still stops with `lk run needs a project with a
+"run" block and a land branch: <project>: <line>`, even while ticks are running; it does
+not yet wait and try again on the next pass. A store write whose push runs out of time resets the checkout to
+the fetched branch and adds `; the change may not have been published, check and run again`:
+the push may have arrived, and the next sync fetches it back if it did. A caller that runs
+the command without needing it to succeed treats a timeout as a failed command.
+
+Network git commands run ssh with `-o ServerAliveInterval=15 -o ServerAliveCountMax=4
+-o ConnectTimeout=20` in `GIT_SSH_COMMAND`, so a connection that dies in sleep ends in about a
+minute. An option that `~/.ssh/config` names anywhere is left out, and nothing is added when
+`GIT_SSH_COMMAND` or `GIT_SSH` is set or git has `core.sshCommand`.
 
 The settings of the store (1.3) are read after the sync. A command that does not sync reads
 them from the checkout as it is, and clones the store first when a workspace file found it.
@@ -907,7 +938,9 @@ block and the machine runs the full check set: in a free dev lane, as a process 
 own, when `bundle.min` tasks are ready (default 3), or when at least one is and no lane of
 the project is working or can start a task. A run narrowed with `--plan` does not
 bundle. It does not bundle again until the work
-branch, the base branch or the ready tasks have changed.
+branch, the base branch or the ready tasks have changed. With a `bundle` block the worker
+does not gate each task (`run.gate`, 8.1): a task reaches `review` on its precheck, and the
+bundle gate is its full gate.
 
 ### 7.4 Migration chains
 
@@ -1030,6 +1063,7 @@ Project file `run` block (all keys optional; unknown keys are errors):
 | `whenIdle` | none | `{ "gaps": { "max", "severity", "paths", "tier" } }`; see 8.12 |
 | `pollSec` | 120 | number >= 0; how long the worker waits before it looks at the stores again when no lane ended (8.3) |
 | `reconcile` | `false` | `true`: each tick first runs `lk reconcile --apply` (never `--accept`); a failure is logged and the tick goes on |
+| `gate` | `true` without a `bundle` block, `false` with one | `false`: the gate phase (8.4) runs the `precheck` commands and not the `gate` commands; the bundle gate (7.3) is the one full gate |
 
 In prompt files `{id}`, `{item}` (the item file text), `{lane}`, `{target}` (the land
 branch), `{outcome}` (absolute path of the outcome file), `{result}` (absolute path of the result file, 13.1) and `{findings}` are replaced.
@@ -1180,7 +1214,9 @@ did nothing. An `own` lane without `worker` is refused. The scope options of thi
   the `gate` commands under `wrap`. A
   failure counts as a `fix` review round, with the failing command and the last 200 lines
   of its output as findings. After a successful rebase `base` is the new
-  `origin/<landBranch>`.
+  `origin/<landBranch>`. With `run.gate` `false` (the default when the project has a
+  `bundle` block) the `gate` commands are not run: a green precheck goes to publish, and
+  the run record says `gate=off`.
 - **publish**: `git push --force origin HEAD:refs/heads/review/<id>`; set the item to
   `review` with a run record appended to its body (lane, model, session ids, turns and cost
   summed from the agent results, commit range, review verdict, gate result) and, when the
@@ -1375,8 +1411,10 @@ false, `ThrottleInterval` 10).
 - `status` prints `worker: <state>` with the pid and the service kind: `not installed`,
   `stopped`, `restarting`, or, when running, `paused` (the store's control file, with its
   reason and time), `working` or `idle`, then one line per lane of this machine whose
-  activity record is not stale: the activity and the heartbeat age (SPEC 8.10). JSON:
-  `{ worker, service, pid, paused, lanes }`.
+  activity record is not stale: the activity and the heartbeat age (SPEC 8.10), then one line
+  per recorded sleep (below) that ended in the last 24 hours:
+  `the host slept <from> to <to> (<duration>) while it held <ids>`. JSON:
+  `{ worker, service, pid, paused, lanes, sleeps }`.
 - `logs` follows `journalctl --user -u lanekit-worker.service` or `tail -f` of the log file;
   `--lines <n>` (default 50) and `--no-follow` change it.
 - `--dry-run` (install, uninstall, start, stop) runs and writes nothing and prints the
@@ -1384,6 +1422,29 @@ false, `ThrottleInterval` 10).
 
 Every program is run through `src/service/io.mjs`; a test sets `LANEKIT_SERVICE_RUNNER` to a
 script that is run in its place and `LANEKIT_SERVICE_PLATFORM` to `linux` or `darwin`.
+
+**Keeping the host awake.** On macOS, `lk run` (any form) holds one
+`caffeinate -i -s -w <its pid>` (no idle sleep, and no system sleep on AC power) while the
+machine holds claims (any lane of it, any project served) or a tick is running, and kills it
+when a look at the projects finds neither; with one lane (`--lane`, or run in a lane) it holds
+it while that lane holds a claim, has a journal or has a task it may take now: not while the
+machine or the project is paused or not assigned here, nor while a dev lane is busy, so a
+lane that only rests is not held awake once per poll. With `-w`
+caffeinate also ends with the worker, so a crash leaves no assertion. A profile's
+`keepAwake: false` (1.4) turns this off; on other platforms nothing is run, and a missing
+`caffeinate` is tried once. Tests set `LANEKIT_KEEPAWAKE_PLATFORM` and `LANEKIT_CAFFEINATE`
+(the program run in its place).
+
+**Sleeps during a claim.** At each look the worker compares how far the wall clock and the
+monotonic clock (which stops while the host sleeps, on macOS and Linux) moved since the last
+look. When the wall clock moved at least 60 seconds further and the machine held claims (any
+lane of it, also with `--lane`) at the last look or at this one, it appends
+`{ from, to, claims }`, `claims` the ids of both looks, to `$LANEKIT_HOME/host/sleeps.json`
+(the last 20 are kept); `to` is the look after the wake, so both ends are late by at most one
+poll. With one lane the worker also looks right after each tick, counting the task the tick
+worked as held, because a tick that claims and lands a task holds no claim at the looks
+around it. An entry without a `from`, a `to` or a `claims` list is ignored. Tests set
+`LANEKIT_CLOCK_SKEW` to a file holding the milliseconds the wall clock is ahead.
 
 ## 9. Progress and forecast, dashboard, reports
 

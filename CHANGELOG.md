@@ -6,12 +6,31 @@ and command behaviour may change between minor versions.
 
 ## [Unreleased]
 
+### Changed
+
+- With a `bundle` block in the project settings, the worker publishes a task for review on a
+  green precheck and does not run the full `gate` for it; the bundle gate is the one full
+  gate and splits a red bundle to find the red task. The new `run.gate` setting (default
+  `true` without a bundle block, `false` with one) says otherwise. The run record shows
+  `gate=off`.
+
 ### Fixed
 
 - `lk status`, the status page and the team report list a lane only while it is registered on
   this machine, has a heartbeat record or holds a claim. An actor that only the history of the
   store names, such as a removed lane or a bare machine name, no longer shows as an idle lane;
   its work stays in the figures of its machine. In JSON each machine gains `idleSince`.
+- A network git command (fetch, push, pull, ls-remote, clone) has a time limit,
+  `LANEKIT_GIT_TIMEOUT_SEC` (default 120 s, a clone ten times that, only 0 turns it off, a positive value under
+  a millisecond counts as one; a value
+  that is not a number of seconds is refused). A connection that died while the
+  machine slept made a store fetch wait for hours and froze `lk run`; now the sync fails with
+  one line naming the remote and the limit, without the user and password of a remote URL,
+  and a worker with more projects goes on with the others; a push that runs out of time is not
+  retried. A first store clone that runs out of time fails with the clone line and leaves no
+  checkout behind, instead of falling back to a fetch with a tenth of the limit. ssh gets keepalives and a connect timeout
+  (`ServerAliveInterval=15`, `ServerAliveCountMax=4`, `ConnectTimeout=20`) unless
+  `~/.ssh/config`, `GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand` chooses them. See SPEC 4.1.
 - `lk workspace sync` writes the guide text into the workspace `CLAUDE.md` instead of an
   `@AGENTS.md` import. Claude Code started in a lane saw the import as one from outside its
   working directory and asked, for each lane, to allow it, which stopped background workers.
@@ -41,6 +60,14 @@ and command behaviour may change between minor versions.
   (on the base branch or a ref of `migrations.protect`) or new. A protected unit that the
   checkout added files to under the same key collides: it is listed and counted with its new
   files apart. A conflicted file in the middle of a rebase or merge is listed once.
+- On macOS the worker holds `caffeinate -i -s -w <pid>` while the machine holds claims or a
+  task is running, and releases it when idle, so the host no longer idle-sleeps in the middle
+  of a night's work; with `--lane` it holds it while that lane has a claim or a journal,
+  also while paused, or a task it may take now (not while paused). A machine profile's
+  `keepAwake: false` turns it off. The worker records each time the host slept while the
+  machine held claims (at the look before or after the sleep, and right after each tick with
+  the task it worked, so a task claimed and landed while the host slept counts), and
+  `lk worker status` shows those of the last 24 hours.
 - A machine profile may hold `whenIdle.gaps` (`max`, `severity`, `paths`, `tier`), which
   replaces the project's `run.whenIdle.gaps` on that machine; `max` 0 turns the idle gap work
   off there. `lk config set --machine <name> whenIdle.gaps.max 0` sets it from any machine.
