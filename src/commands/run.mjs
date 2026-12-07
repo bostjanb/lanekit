@@ -245,7 +245,12 @@ class Offline extends Error {}
 
 // A sync whose remote ran out of time is not waited on again: while that remote is down, each
 // pass tries it in the background and goes on without it, so a remote that never answers
-// costs the loop one time limit, not one per pass.
+// costs the loop one time limit, not one per pass. Keys are storeKey(name) and PORTFOLIO_KEY:
+// a project's name may be any string, "portfolio" included, so a store's key carries a prefix
+// the portfolio's key cannot match and the two never share a down state.
+const PORTFOLIO_KEY = "portfolio";
+const storeKey = (name) => `store:${name}`;
+
 function syncGuard() {
   const down = new Map();
   const guarded = async (key, fn) => {
@@ -277,9 +282,10 @@ function syncGuard() {
 // it. A remote that is down is still tried in the background, since the tick's writes to it
 // fail at once without touching the network until a try gets an answer (4.1).
 async function synced(guarded, name, store, busy = false) {
-  if (busy && !guarded.isDown(name)) return;
+  const key = storeKey(name);
+  if (busy && !guarded.isDown(key)) return;
   try {
-    await guarded(name, () => store.syncAsync());
+    await guarded(key, () => store.syncAsync());
   } catch (e) {
     if (e instanceof Stopped) throw e;
     throw new Offline(e.message.split("\n")[0]);
@@ -321,7 +327,7 @@ async function pass(ctx, running, rested, start, guarded) {
   const spec = ctx.machine.portfolio;
   if (spec) {
     try {
-      await guarded("portfolio", () => syncPortfolioAsync(spec, openPortfolio(spec, ctx.home).dir));
+      await guarded(PORTFOLIO_KEY, () => syncPortfolioAsync(spec, openPortfolio(spec, ctx.home).dir));
     } catch (e) {
       // offline: the checkout as it is
       if (e instanceof Stopped) throw e;

@@ -232,3 +232,40 @@ test("the worker does not sync a store while a tick of its project runs, and syn
   const r = await spawned.done;
   assert.equal(r.status, 0, r.stderr);
 });
+
+test("a project named portfolio is synced and worked while the portfolio remote is down", async (t) => {
+  const env = setup();
+  const origin = projectRepo(env, { project: "portfolio", run: { models: { default: "m1" }, pollSec: 1 } });
+  const bare = path.join(env.root, "portfolio.git");
+  git(env.root, "init", "--bare", "-q", "-b", "main", bare);
+  const seed = path.join(env.root, "seed");
+  git(env.root, "clone", "-q", bare, seed);
+  const entry = { name: "portfolio", repository: origin, store: { remote: env.remote, branch: "main" }, priority: 1 };
+  fs.writeFileSync(path.join(seed, "portfolio.json"), JSON.stringify({ projects: [entry], hosts: { m: { projects: { portfolio: { lanes: 1 } } } } }));
+  git(seed, "add", "-A");
+  git(seed, "commit", "-q", "-m", "portfolio");
+  git(seed, "push", "-q", "origin", "HEAD:main");
+  // The checkout holds the portfolio; its remote never answers from here on.
+  git(env.root, "clone", "-q", bare, path.join(env.root, "home-a", "portfolio"));
+  const dead = await deadRemote(t);
+  const runner = { bin: FAKE, minFreeMemMb: 0, minFreeDiskGb: 0 };
+  writeMachine(env, { runner, projects: [{ name: "portfolio", path: env.proj }] });
+  lkOk(env, ["config", "set", "--machine", "m", "lanes", "1"]);
+  makeLane(env, "s", ["--kind", "server"]);
+  const scenario = path.join(env.root, "scenario.json");
+  fs.writeFileSync(scenario, JSON.stringify({ steps: [done] }));
+  process.env.FAKE_SCENARIO = scenario;
+  const machine = JSON.parse(fs.readFileSync(env.machine, "utf8"));
+  fs.writeFileSync(env.machine, JSON.stringify({ ...machine, portfolio: { remote: dead.url, branch: "main", root: path.join(env.root, "ws") } }));
+  const id = lkOk(env, ["new", "task", "--title", "one", "--lane", "server"]);
+  withEnv(t, { LANEKIT_GIT_TIMEOUT_SEC: "1" });
+  const spawned = worker(env);
+  try {
+    await waitFor(() => spawned.stdout().includes(`portfolio:s tick: finished ${id}`), "the task of the project portfolio to be worked", 60000);
+    assert.ok(!spawned.stderr().includes(`lk run: portfolio: git fetch with origin (${dead.url})`), spawned.stderr());
+  } finally {
+    spawned.child.kill("SIGTERM");
+  }
+  const r = await spawned.done;
+  assert.equal(r.status, 0, r.stderr);
+});

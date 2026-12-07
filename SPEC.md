@@ -544,7 +544,9 @@ it is down, each pass tries it once more in the background and goes on without i
 pass after a try that ended lets it in again; meanwhile a command of a tick that would talk to
 that remote synchronously fails at once with the same line and `; not tried again until the
 worker reaches it in the background`. So a remote that never answers costs the loop one time
-limit, not one per pass. A pass does not sync the store of a project that has a tick running:
+limit, not one per pass. The portfolio and each store are held down apart, a project named
+`portfolio` included: a portfolio remote that is down leaves that project's store sync alone,
+and the other way round. A pass does not sync the store of a project that has a tick running:
 that tick's store writes commit, push and on a rejected push fetch in the same checkout
 without waiting on the loop, and a fetch or push of the pass beside them could fail either
 side on a locked ref (`cannot lock ref`) or turn a push that reached the remote into a failed

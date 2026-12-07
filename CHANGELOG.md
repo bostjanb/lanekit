@@ -27,7 +27,8 @@ and command behaviour may change between minor versions.
   `runner.heartbeatSec` seconds, `lk run --lane` included. A pass does not sync the store of a
   project while one of its ticks runs, so the pass's fetch or push never races the tick's
   store writes in the same checkout. A tick's own git commands still block the loop for up to
-  the time limit; SPEC 4.1 and 8.10 say so.
+  the time limit; SPEC 4.1 and 8.10 say so. The portfolio and the stores are held down apart,
+  so a project named `portfolio` is synced and worked while the portfolio remote is down.
 - `lk status`, the status page and the team report list a lane only while it is registered on
   this machine, has a heartbeat record or holds a claim. An actor that only the history of the
   store names, such as a removed lane or a bare machine name, no longer shows as an idle lane;
