@@ -9,6 +9,9 @@ export function unitFile(cfg) {
   return path.join(cfg.home, ".config", "systemd", "user", UNIT);
 }
 
+// The memory cap holds the worker with its agents and checks: past MemoryHigh the kernel
+// reclaims hard, at MemoryMax it kills the largest process inside the unit, and with
+// OOMPolicy=continue the worker goes on instead of the host freezing.
 export function unitText(cfg) {
   return [
     "[Unit]",
@@ -21,6 +24,8 @@ export function unitText(cfg) {
     `ExecStart=${quote(cfg.node)} ${quote(cfg.lk)} run`,
     "Restart=on-failure",
     "RestartSec=10",
+    ...(cfg.memory ? [`MemoryHigh=${cfg.memory.high}M`, `MemoryMax=${cfg.memory.max}M`] : []),
+    "OOMPolicy=continue",
     "",
     "[Install]",
     "WantedBy=default.target",

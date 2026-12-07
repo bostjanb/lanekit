@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 import { git, lk, lkIn, lkOk, makeLane, projectRepo, setup, storeDir, writeMachine } from "./helpers.mjs";
 import { unitText } from "../src/service/systemd.mjs";
 import { plistText } from "../src/service/launchd.mjs";
+import { memoryCap } from "../src/service/index.mjs";
+import { parseProfile } from "../src/profile.mjs";
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-service.mjs");
 const LK = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "lk.mjs");
@@ -212,4 +214,53 @@ test("lk pause and lk resume of another machine work through the store, whether 
   assert.deepEqual(JSON.parse(fs.readFileSync(control, "utf8")), { pausedUntil: null, reason: "deploy window" });
   assert.equal(lk(w.env, ["resume", "--machine", "server"]).status, 0);
   assert.equal(JSON.parse(fs.readFileSync(control, "utf8")).reason, "");
+});
+
+test("the unit caps the worker's memory from the machine profile and keeps the worker on an OOM kill", () => {
+  const w = world();
+  lkOk(w.env, ["config", "set", "--machine", "m", "memoryMaxMb", "4096"]);
+  lkOk(w.env, ["config", "set", "--machine", "m", "memoryHighMb", "3584"]);
+  w.ok(["install"], [{ match: "loginctl show-user", stdout: "yes\n" }]);
+  const text = fs.readFileSync(unit(w), "utf8");
+  assert.match(text, /^RestartSec=10\nMemoryHigh=3584M\nMemoryMax=4096M\nOOMPolicy=continue\n\n\[Install\]/m);
+  assert.match(w.ok(["install", "--dry-run"]), /^MemoryMax=4096M$/m);
+
+  const m = world("darwin");
+  lkOk(m.env, ["config", "set", "--machine", "m", "memoryMaxMb", "4096"]);
+  assert.match(m.ok(["install"]), /launchd has no memory limit: memoryMaxMb and memoryHighMb of the profile apply to systemd only$/);
+  assert.equal(fs.readFileSync(plist(m), "utf8").includes("4096"), false);
+  assert.doesNotMatch(world("darwin").ok(["install"]), /memory/);
+});
+
+test("without a profile the cap is the RAM of the host less 2 GB, and memoryMaxMb 0 turns it off", () => {
+  const totalMb = Math.floor(os.totalmem() / 1024 / 1024);
+  const { high, max } = memoryCap(null, totalMb);
+  const w = world();
+  w.ok(["install"], [{ match: "loginctl show-user", stdout: "yes\n" }]);
+  const text = fs.readFileSync(unit(w), "utf8");
+  assert.ok(text.includes(`MemoryHigh=${high}M\nMemoryMax=${max}M\nOOMPolicy=continue\n`), text);
+
+  assert.deepEqual(memoryCap(null, 8192), { high: 5120, max: 6144 });
+  assert.deepEqual(memoryCap(null, 2048), { high: 768, max: 1024 });
+  assert.deepEqual(memoryCap({ memoryMaxMb: 4096 }, 8192), { high: 3072, max: 4096 });
+  assert.deepEqual(memoryCap({ memoryHighMb: 7000 }, 8192), { high: 6144, max: 6144 });
+  assert.equal(memoryCap({ memoryMaxMb: 0 }, 8192), null);
+
+  const off = world();
+  lkOk(off.env, ["config", "set", "--machine", "m", "memoryMaxMb", "0"]);
+  off.ok(["install"], [{ match: "loginctl show-user", stdout: "yes\n" }]);
+  const plain = fs.readFileSync(unit(off), "utf8");
+  assert.doesNotMatch(plain, /^Memory/m);
+  assert.match(plain, /^OOMPolicy=continue$/m);
+});
+
+test("a profile refuses a memory cap that is not a whole number of MB or a soft limit above the hard one", () => {
+  const project = { agent: { tiers: ["fast", "standard", "deep"] } };
+  const parse = (json) => parseProfile("config/machines/m.json", json, project);
+  assert.deepEqual([parse({ memoryMaxMb: 4096, memoryHighMb: 3584 }).memoryMaxMb, parse({ memoryHighMb: 3584 }).memoryHighMb], [4096, 3584]);
+  assert.equal("memoryMaxMb" in parse({}), false);
+  assert.throws(() => parse({ memoryMaxMb: "4G" }), /"memoryMaxMb" must be an integer >= 0/);
+  assert.throws(() => parse({ memoryHighMb: 0 }), /"memoryHighMb" must be an integer >= 1/);
+  assert.throws(() => parse({ memoryMaxMb: 4096, memoryHighMb: 5000 }), /"memoryHighMb" \(5000\) must not be above "memoryMaxMb" \(4096\)/);
+  assert.throws(() => parse({ memoryMaxMb: 0, memoryHighMb: 1000 }), /"memoryMaxMb" is 0 \(no limit\)/);
 });

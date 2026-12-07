@@ -59,8 +59,10 @@ export const launchd = {
 
   // A launchd agent starts when the account logs in, not at boot: a Mac that restarts
   // without anybody logging in does not run the worker.
+  // launchd has no memory limit for an agent, so a profile's memoryMaxMb only gets a note.
   install(cfg, io) {
     const out = [];
+    if (cfg.memoryFromProfile) out.push("launchd has no memory limit: memoryMaxMb and memoryHighMb of the profile apply to systemd only");
     io.write(plistFile(cfg), plistText(cfg));
     io.run(["launchctl", "bootout", target(cfg)]);
     const r = io.run(["launchctl", "bootstrap", domain(cfg), plistFile(cfg)]);
