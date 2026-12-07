@@ -140,8 +140,9 @@ test("an item is dropped only when its host holds no claims or has a newer heart
 });
 
 // This machine (m) with lane a, a task claimed by hand there, and a heartbeat record of the lane
-// last written `min` minutes ago, as a worker that ticked long ago left it.
-function handClaim(min) {
+// last written `min` minutes ago, as a worker that ticked long ago left it, in phase `activity`.
+// With `bare` the task is claimed by the bare machine name m instead of lane a.
+function handClaim(min, { activity = "idle", bare = false } = {}) {
   const env = setup();
   projectRepo(env, { run: { models: { default: "m1" } } });
   writeMachine(env, { user: "sam", runner: { bin: RUNNER, minFreeMemMb: 0, minFreeDiskGb: 0 } });
@@ -149,12 +150,16 @@ function handClaim(min) {
   lkOk(env, ["new", "task", "--title", "work"]);
   const started = lkIn(env, lane, ["start", "DEMO-0001", "--tier", "deep"]);
   assert.equal(started.status, 0, started.stderr);
-  const age = (m) => {
+  const age = (m, phase = activity) => {
     const dir = storeDir(env);
     git(dir, "pull", "-q", "--rebase", "origin", "main");
     const at = new Date(Date.now() - m * 60000).toISOString();
     fs.mkdirSync(path.join(dir, "activity", "m"), { recursive: true });
-    fs.writeFileSync(path.join(dir, "activity", "m", "a.json"), JSON.stringify({ activity: "idle", since: at, heartbeat: at, heartbeatSec: 600 }));
+    fs.writeFileSync(path.join(dir, "activity", "m", "a.json"), JSON.stringify({ activity: phase, since: at, heartbeat: at, heartbeatSec: 600 }));
+    if (bare) {
+      const item = path.join(dir, "items", "DEMO-0001.md");
+      fs.writeFileSync(item, fs.readFileSync(item, "utf8").replace(/^claimed_by: m:a$/m, "claimed_by: m"));
+    }
     git(dir, "add", "-A");
     git(dir, "commit", "-q", "-m", `m beat ${m}`);
     git(dir, "push", "-q", "origin", "main");
@@ -187,4 +192,41 @@ test("a worker that runs no tick keeps the heartbeat of its lanes that hold clai
   const p = lkIn(w.env, w.env.proj, ["run", "--once"]);
   assert.equal(p.status, 0, p.stderr);
   assert.deepEqual(w.seen(), [], "paused");
+});
+
+const record = (env) => readActivities(storeDir(env)).find((a) => a.machine === "m" && a.lane === "a");
+
+test("a lane without a tick is kept as idle or paused, never as the working phase a killed tick left; since stays only while the phase is unchanged", () => {
+  const w = handClaim(45, { activity: "building DEMO-0001" });
+  assert.equal(w.seen().length, 1);
+  const r = lkIn(w.env, w.env.proj, ["run", "--once"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(w.seen(), []);
+  const kept = record(w.env);
+  assert.equal(kept.activity, "idle", "a stale building record is not refreshed as building");
+  assert.ok(Date.now() - Date.parse(kept.since) < 5 * 60000, "a new phase starts a new since");
+
+  w.age(45, "idle");
+  const before = record(w.env).since;
+  lkOk(w.env, ["run", "--once"]);
+  assert.equal(record(w.env).activity, "idle");
+  assert.equal(record(w.env).since, before, "an unchanged phase keeps its since");
+
+  w.age(45, "building DEMO-0001");
+  lkOk(w.env, ["pause", "--reason", "away"]);
+  const p = lkIn(w.env, w.env.proj, ["run", "--once"]);
+  assert.equal(p.status, 0, p.stderr);
+  assert.deepEqual(w.seen(), []);
+  assert.equal(record(w.env).activity, "paused: away", "paused, the lane says so");
+});
+
+test("while a task is claimed by the bare machine name, a worker lane with a record keeps its heartbeat though it holds no claim", () => {
+  const w = handClaim(45, { bare: true });
+  const dir = storeDir(w.env);
+  assert.match(fs.readFileSync(path.join(dir, "items", "DEMO-0001.md"), "utf8"), /^claimed_by: m$/m);
+  assert.equal(w.seen().length, 1, "the bare claim with an old record reads silent");
+  const r = lkIn(w.env, w.env.proj, ["run", "--once"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(w.seen(), [], "the lane's record is refreshed");
+  assert.ok(Date.now() - Date.parse(record(w.env).heartbeat) < 5 * 60000);
 });

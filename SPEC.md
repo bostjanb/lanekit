@@ -1388,8 +1388,11 @@ percentage. `lk lane remove` deletes the lane's record.
 A worker that runs no tick in a lane keeps that lane's heartbeat too, while the machine holds
 claims in the project: at every pass, paused or not, for each worker lane of this machine
 without a running tick that holds a claim (and, while a task is claimed by the bare machine
-name, each such lane that has a record), the record is rewritten with its phase unchanged
-(`idle` when it had none) once its heartbeat is due, all of a pass's in one store commit
+name, each such lane that has a record), the record is rewritten with the phase true for a
+lane without a tick: `paused: <reason>` (`paused` without a reason) while the machine or the
+project is paused there, else `idle`, never a working phase such as `building <id>` that a
+killed tick left. It is written when that phase differs from the record's or its heartbeat is
+due; `since` stays only while the phase is unchanged. All of a pass's writes go in one store commit
 `heartbeat(<machine>): <n> lane(s) holding claims`. So a paused worker, or one whose lane holds
 a claim made by hand, does not read as silent. Not for a store whose remote is down (4.1); a
 failed write prints `lk run: <project>: heartbeat write failed: <reason>`.
