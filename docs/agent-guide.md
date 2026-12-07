@@ -41,11 +41,9 @@ what you broke to test it and that you saw it fail. Under `unverified`, write wh
 did not check. Never leave out a failing check.
 
 Each `questions` entry files a question for the owner. To ask again a question that is
-already filed and still open, start the entry with its id
-(`questions: DEMO-0007 Is the limit 5 or 10?`): lk reuses it and files nothing new. An
-answered question is not asked again: its id alone, or with its own text, keeps the answered
-one. To follow up on an answer, write the new text after the id
-(`questions: DEMO-0007 still unclear: 5 or 10?`); lk files it as a new open question.
+still open, start the entry with its id (`questions: DEMO-0007 Is the limit 5 or 10?`):
+lk files nothing new. To follow up on an answered one, write new text after its id
+(`questions: DEMO-0007 still unclear?`): lk files it as a new open question.
 
 ## When you are stuck
 
