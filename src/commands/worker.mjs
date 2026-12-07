@@ -84,8 +84,10 @@ function shown(io, lines) {
 
 // One worker serves every project of the host, so the unit takes its memory cap from the
 // profiles of all of them (workerMemoryCap): this project's and each other project the machine
-// file lists, only those the portfolio assigns to the host when there is one. Install reads
-// the latest stores; a project whose profile cannot be read gets a note.
+// file lists, only those the portfolio assigns to the host when there is one. When the machine
+// file does not list this project, the worker serves this project alone (projectsOf in run.mjs),
+// so only its profile counts. Install reads the latest stores; a project whose profile cannot
+// be read gets a note.
 function installProfile(ctx) {
   const view = hostView(ctx.machine, ctx.home, { sync: true });
   const assigned = (name) => !view || view.error || Boolean(view.projects[name]);
@@ -97,7 +99,8 @@ function installProfile(ctx) {
     } catch {}
     profiles.push(readProfile(ctx.store.dir, ctx.machine.machine, ctx.project));
   }
-  for (const entry of ctx.machine.projects ?? []) {
+  const registered = (ctx.machine.projects ?? []).some((e) => e.name === ctx.project.project);
+  for (const entry of registered ? ctx.machine.projects : []) {
     if (entry.name === ctx.project.project || !assigned(entry.name)) continue;
     try {
       const dir = expandHome(entry.path);

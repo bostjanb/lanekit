@@ -265,13 +265,15 @@ test("a profile refuses a memory cap that is not a whole number of MB or a soft 
   assert.throws(() => parse({ memoryMaxMb: 0, memoryHighMb: 1000 }), /"memoryMaxMb" is 0 \(no limit\)/);
 });
 
-// A second project on the same machine, with its own store; the worker serves both.
-function withOther(w) {
+// A second project on the same machine, with its own store; the worker serves both. With
+// registered false the machine file lists only the other project, so a worker started from
+// this one serves this one alone.
+function withOther(w, { registered = true } = {}) {
   const other = setup({ init: false });
   const dir = other.proj;
   fs.writeFileSync(path.join(dir, "lanekit.json"), JSON.stringify({ ...other.config, project: "other", idPrefix: "OTH" }));
   lkIn(w.env, dir, ["store", "init"]);
-  writeMachine(w.env, { runner: { minFreeMemMb: 0, minFreeDiskGb: 0 }, projects: [{ name: "other", path: dir }] });
+  writeMachine(w.env, { runner: { minFreeMemMb: 0, minFreeDiskGb: 0 }, projects: [...(registered ? [{ name: "demo", path: w.env.proj }] : []), { name: "other", path: dir }] });
   w.other = (args) => {
     const r = lkIn(w.env, dir, args);
     assert.equal(r.status, 0, `${args.join(" ")}: ${r.stderr}`);
@@ -298,6 +300,12 @@ test("the worker serves every project of the host, so install takes the lowest m
   lkOk(off.env, ["config", "set", "--machine", "m", "memoryMaxMb", "4096"]);
   off.ok(["install"], linger);
   assert.match(fs.readFileSync(unit(off), "utf8"), /^MemoryMax=4096M$/m, "0 in one profile does not lift the cap of another");
+
+  const alone = withOther(world(), { registered: false });
+  alone.other(["config", "set", "--machine", "m", "memoryMaxMb", "4096"]);
+  lkOk(alone.env, ["config", "set", "--machine", "m", "memoryMaxMb", "5000"]);
+  alone.ok(["install"], linger);
+  assert.match(fs.readFileSync(unit(alone), "utf8"), /^MemoryMax=5000M$/m, "a project the machine file does not list is served alone, so the other profile does not count");
 
   assert.deepEqual(workerMemoryCap([null, { memoryMaxMb: 4096 }], 8192), { high: 3072, max: 4096 });
   assert.deepEqual(workerMemoryCap([{ memoryMaxMb: 6144, memoryHighMb: 3584 }, { memoryMaxMb: 4096 }], 8192), { high: 3072, max: 4096 });
