@@ -72,10 +72,12 @@ export function onlyKeys(file, name, obj, allowed) {
   }
 }
 
-function parseRun(file, v) {
+// run.gate defaults to on without a bundle block and to off with one: then the bundle gate
+// is the one full gate and a task goes to review on its precheck.
+function parseRun(file, v, bundle) {
   if (v === undefined) return null;
   const run = plainObject(file, "run", v);
-  onlyKeys(file, "run", run, ["models", "maxTurns", "implementPrompt", "reviewPrompt", "reviewModel", "reviewRounds", "attempts", "maxTasksPerDay", "stopAfterFailures", "unansweredPolicy", "whenIdle", "pollSec", "reconcile"]);
+  onlyKeys(file, "run", run, ["models", "maxTurns", "implementPrompt", "reviewPrompt", "reviewModel", "reviewRounds", "attempts", "maxTasksPerDay", "stopAfterFailures", "unansweredPolicy", "whenIdle", "pollSec", "reconcile", "gate"]);
   const models = plainObject(file, "run.models", run.models);
   for (const [stamp, model] of Object.entries(models)) {
     if (!nonEmptyString(model)) throw new UsageError(`${file}: "run.models.${stamp}" must be a non-empty string`);
@@ -94,6 +96,7 @@ function parseRun(file, v) {
     whenIdle: parseWhenIdle(file, run.whenIdle),
     pollSec: number(file, "run.pollSec", run.pollSec, 120),
     reconcile: bool(file, "run.reconcile", run.reconcile, false),
+    gate: bool(file, "run.gate", run.gate, bundle === null),
   };
 }
 
@@ -495,7 +498,8 @@ function parseSettings(file, json, agentsBase, where) {
   const branches = parseBranches(file, json);
   const lane = plainObject(file, "lane", json.lane);
   const services = plainObject(file, "services", json.services);
-  const run = parseRun(file, json.run);
+  const bundle = parseBundle(file, json.bundle);
+  const run = parseRun(file, json.run, bundle);
   const agent = parseAgent(file, json.agent, agentsBase, where);
   checkWhenIdle(file, run?.whenIdle, gaps, agent);
   return {
@@ -510,7 +514,7 @@ function parseSettings(file, json, agentsBase, where) {
     precheck: stringList(file, "precheck", json.precheck),
     sets: parseSets(file, json.sets),
     serialPaths: parseSerialPaths(file, json.serialPaths),
-    bundle: parseBundle(file, json.bundle),
+    bundle,
     migrations: parseMigrations(file, json.migrations, branches),
     run,
     agent,

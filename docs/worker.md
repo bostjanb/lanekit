@@ -48,7 +48,7 @@ flowchart TD
   take --> phase["implement: run the agent"]
   phase --> rv["review: a second agent,<br>when a review prompt is set"]
   rv -->|findings| phase
-  rv -->|pass| gate["precheck and gate"]
+  rv -->|pass| gate["precheck and gate<br>(precheck only with run.gate off)"]
   gate -->|red| phase
   gate -->|green| publish["publish to review/&lt;id&gt;<br>task state: review"]
   phase -->|"blocked, or out of attempts"| park["park the work,<br>task state: needs-input"]
@@ -64,6 +64,8 @@ When a task stops:
 - A usage limit pauses the machine until the time the limit resets, or `limitSleepSec` later. It does not count as an attempt.
 
 In each case the lane is reset and the worker goes on.
+
+With a `bundle` block in the project settings the worker does not run the full `gate` per task: a green `precheck` publishes the task for review, and the bundle gate is the one full gate, which splits a red bundle to find the red task. `run.gate` says otherwise: `true` gates each task as well, `false` skips the gate without a bundle block too.
 
 ## When there is nothing to do
 

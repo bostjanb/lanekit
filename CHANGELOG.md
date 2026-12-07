@@ -6,6 +6,14 @@ and command behaviour may change between minor versions.
 
 ## [Unreleased]
 
+### Changed
+
+- With a `bundle` block in the project settings, the worker publishes a task for review on a
+  green precheck and does not run the full `gate` for it; the bundle gate is the one full
+  gate and splits a red bundle to find the red task. The new `run.gate` setting (default
+  `true` without a bundle block, `false` with one) says otherwise. The run record shows
+  `gate=off`.
+
 ### Fixed
 
 - `lk status`, the status page and the team report list a lane only while it is registered on

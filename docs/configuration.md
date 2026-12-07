@@ -81,6 +81,7 @@ The worker serves a project only when it has a `run` block; `lk config set run '
 | `reviewRounds` | 2 | fix rounds after a review or a red gate before the task is parked |
 | `pollSec` | 120 | how long an idle worker waits before it looks at the stores again |
 | `reconcile` | `false` | each tick first lands the review tasks that git shows as merged |
+| `gate` | `true`, `false` with a `bundle` block | the worker runs the `gate` before it publishes a task for review. Off, a green `precheck` is enough and the bundle gate is the one full gate |
 | `maxTasksPerDay` | none | the most tasks a lane starts in one day |
 | `stopAfterFailures` | none | pause the machine after this many tasks in a row ended in `needs-input` |
 | `unansweredPolicy` | `next` | `next`: go on with the next task while one waits for an answer. `wait`: start nothing until it is answered |

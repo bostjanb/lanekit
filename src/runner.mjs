@@ -406,7 +406,7 @@ async function precheck(t, j) {
     save(t, j);
     return "next";
   }
-  if (t.ctx.project.precheck.length) t.stage(`gate ${j.id}`);
+  if (t.ctx.project.precheck.length && t.run.gate) t.stage(`gate ${j.id}`);
   if (t.ctx.project.precheck.length) recordPrecheck(t.ctx.store, j.id, lanGit(t, ["rev-parse", "HEAD"]).trim());
   return null;
 }
@@ -424,6 +424,12 @@ async function gate(t, j) {
   save(t, j);
   const pre = await precheck(t, j);
   if (pre !== null) return pre;
+  if (!t.run.gate) {
+    j.gate = "off";
+    j.phase = "publish";
+    save(t, j);
+    return "next";
+  }
   for (const command of t.ctx.project.gate) {
     const line = expandCommand(command, t.ctx.lane.name, t.target);
     const r = await execLine(t, line);
