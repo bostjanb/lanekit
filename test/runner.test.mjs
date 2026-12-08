@@ -731,16 +731,19 @@ test("with four busy lanes and three ready tasks, the first lane to free up bund
   }
 });
 
-test("a ready task that waited longer than bundle.maxWaitHours is bundled before a new task is taken", async () => {
-  const w = busyLanes({ bundle: { min: 3, maxWaitHours: 2 }, open: 1, steps: 2 });
+// One ready, pushed task whose review_at is first `early` hours ago and then `late` hours ago:
+// `lk run --once` takes the open task without bundling the first time and bundles before it takes
+// a new one the second time.
+async function overdueBundle(bundle, early, late) {
+  const w = busyLanes({ bundle, open: 1, steps: 2 });
   fs.writeFileSync(`${w.scratch}/go0`, "");
   const id = inReview(w, "old.txt");
   pushReview(w, id, "old.txt");
   const hoursAgo = (h) => `review_at=${new Date(Date.now() - h * 3600000).toISOString()}`;
-  lkOk(w.env, ["set", id, hoursAgo(1)]);
+  lkOk(w.env, ["set", id, hoursAgo(early)]);
   assert.equal(lkOkIn(w.env, w.env.proj, ["run", "--once"]), "demo:a tick: finished DEMO-0001");
   assert.equal(bundled(w), null);
-  lkOk(w.env, ["set", id, hoursAgo(3)]);
+  lkOk(w.env, ["set", id, hoursAgo(late)]);
   const next = lkOk(w.env, ["new", "task", "--title", "more work"]);
   // Lane b's agent waits until the bundle has landed, so the two do not write the store at once.
   const run = lkSpawn(w.env, w.env.proj, ["run", "--once"]);
@@ -752,4 +755,12 @@ test("a ready task that waited longer than bundle.maxWaitHours is bundled before
   const { stdout } = await within(run, 30000);
   assert.match(stdout, /^demo:a tick: finished \(bundle [0-9a-f]{7} on main: 2 task\(s\) landed/m);
   assert.match(stdout, new RegExp(`^demo:b tick: finished ${next}$`, "m"));
+}
+
+test("a ready task that waited longer than bundle.maxWaitHours is bundled before a new task is taken", async () => {
+  await overdueBundle({ min: 3, maxWaitHours: 2 }, 1, 3);
+});
+
+test("bundle.maxWaitHours defaults to 24: a task ready 23 hours waits, one ready 25 hours is bundled", async () => {
+  await overdueBundle({ min: 3 }, 23, 25);
 });
