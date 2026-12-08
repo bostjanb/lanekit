@@ -175,7 +175,7 @@ A top-level key of the settings other than those below is an error naming the ke
 | `precheck` | optional list of commands run by `lk precheck` and by the runner before it publishes for review (13.6) |
 | `sets` | optional named check sets that a machine profile picks with `set` (1.4) |
 | `serialPaths` | optional list of paths inside the project where two branches cannot both add a file, such as a migration chain (3) |
-| `bundle` | optional `{ min, maxGates }`, positive integers with defaults 3 and 4; with it the worker bundles by itself (7.3) |
+| `bundle` | optional `{ min, maxGates, maxWaitHours }`, positive integers with defaults 3, 4 and 24; with it the worker bundles by itself (7.3) |
 | `migrations` | optional; the migration chains of the project and what lanekit does with them (7.4). Absent means off |
 | `services.up`, `services.down` | optional lists of commands |
 | `run` | optional runner settings (see 8.1) |
@@ -982,8 +982,12 @@ gates, warnings }`; the dry run gives `{ work, ready, sentBack, left }`.
 
 **The worker** (8.3) bundles by itself only when the project settings have a `bundle`
 block and the machine runs the full check set: in a free dev lane, as a process of its
-own, when `bundle.min` tasks are ready (default 3), or when at least one is and no lane of
-the project is working or can start a task. A run narrowed with `--plan` does not
+own, when `bundle.min` tasks are ready (default 3), when the oldest ready task has been in
+`review` (its `review_at`) longer than `bundle.maxWaitHours` (default 24), or when at least
+one is and no lane of the project is working or can start a task. It looks before it
+claims: in each pass the first free dev lane that would take a new task bundles instead
+when a bundle is due, and takes a task in a later pass, so a machine whose lanes are never
+all free still bundles. A run narrowed with `--plan` does not
 bundle. It does not bundle again until the work
 branch, the base branch or the ready tasks have changed. With a `bundle` block the worker
 does not gate each task (`run.gate`, 8.1): a task reaches `review` on its precheck, and the

@@ -318,6 +318,8 @@ async function contextOf(ctx, entry, guarded, busy) {
 // The syncs of the portfolio and of every store without a running tick come first, side by
 // side as child processes the event loop does not wait on; from there on a pass does not
 // wait, and a started tick runs to its claim before this returns, so the next lane sees it.
+// The first free dev lane that would take a task bundles instead when a bundle is due, so
+// a machine whose lanes never all rest still bundles (SPEC 7.3).
 async function pass(ctx, running, rested, start, guarded) {
   const { scope } = ctx;
   const seen = { projects: 0, paused: 0, pollSec: null, notes: [], offline: [], claims: [], keepAwake: true };
@@ -379,6 +381,9 @@ async function pass(ctx, running, rested, start, guarded) {
     const cap = view?.projects[project.project].lanes ?? Infinity;
     if (scope.closed()) continue;
     const lanes = machine.lanes.filter((l) => l.project === project.project && workerLane(l)).map((l) => ({ ...l, path: expandHome(l.path) }));
+    let looked = false;
+    // Started after this pass's claims, so its store sync does not meet theirs.
+    let due = null;
     for (const lane of lanes) {
       const key = `${project.project}:${lane.name}`;
       if (running.has(key) || rested.has(key) || !fs.existsSync(lane.path)) continue;
@@ -391,6 +396,13 @@ async function pass(ctx, running, rested, start, guarded) {
         if (held || workerTasks(lctx, state, laneKind(lane)).length === 0) continue;
         if (scope.full()) continue;
         if (laneKind(lane) === "dev" && laneBusy({ ...lctx, state }, lane)) continue;
+        if (laneKind(lane) === "dev" && !ownCheckout(lane) && !scope.plans && !looked) {
+          looked = true;
+          if (bundleLane(pctx, state, [lane], false)) {
+            due = { key, lctx: { ...pctx, lane, actor } };
+            continue;
+          }
+        }
         if (machineClaims(state, machine).length >= cap) continue;
         active ??= claims();
         if (machine.maxActiveLanes !== null && active >= machine.maxActiveLanes) {
@@ -401,10 +413,15 @@ async function pass(ctx, running, rested, start, guarded) {
       }
       start(key, lctx, !resumes);
     }
+    if (due) {
+      start(due.key, due.lctx, false, bundleTick);
+      continue;
+    }
     if (scope.plans) continue;
     const state = store.load({ strict: false });
     const free = lanes.filter((l) => laneKind(l) === "dev" && !ownCheckout(l) && !running.has(`${project.project}:${l.name}`) && !rested.has(`${project.project}:${l.name}`) && fs.existsSync(l.path));
     const quiet = ![...running.keys()].some((k) => k.startsWith(`${project.project}:`));
+    if (looked && !quiet) continue;
     const at = bundleLane(pctx, state, free.filter((l) => !laneBusy({ ...pctx, state }, l)), quiet);
     if (at) start(`${project.project}:${at.name}`, { ...pctx, lane: at, actor: laneActor(machine, at) }, false, bundleTick);
   }

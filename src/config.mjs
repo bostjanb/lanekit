@@ -352,8 +352,12 @@ function parseSerialPaths(file, v) {
 function parseBundle(file, v) {
   if (v === undefined) return null;
   const b = plainObject(file, "bundle", v);
-  onlyKeys(file, "bundle", b, ["min", "maxGates"]);
-  return { min: int(file, "bundle.min", b.min, 3, 1), maxGates: int(file, "bundle.maxGates", b.maxGates, 4, 1) };
+  onlyKeys(file, "bundle", b, ["min", "maxGates", "maxWaitHours"]);
+  return {
+    min: int(file, "bundle.min", b.min, 3, 1),
+    maxGates: int(file, "bundle.maxGates", b.maxGates, 4, 1),
+    maxWaitHours: int(file, "bundle.maxWaitHours", b.maxWaitHours, 24, 1),
+  };
 }
 
 function nullable(v) {

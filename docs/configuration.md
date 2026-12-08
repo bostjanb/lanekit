@@ -43,7 +43,7 @@ Keep the gate itself in a script of the repository (`"gate": ["scripts/gate.sh"]
 | `precheck` | none | cheap commands for `lk precheck`; the worker runs them before it publishes |
 | `sets` | none | named lighter check sets, `{ "<name>": { "gate": [...], "precheck": [...] } }`; a machine profile picks one with `set` |
 | `serialPaths` | none | paths where two branches cannot both add a file; see [The daily loop](daily-loop.md#serial-paths) |
-| `bundle` | none | `{ "min": 3, "maxGates": 4 }`. With this block the worker bundles review work by itself. `maxGates` is the most gate runs one bundle spends on finding a red task |
+| `bundle` | none | `{ "min": 3, "maxGates": 4, "maxWaitHours": 24 }`. With this block the worker bundles review work by itself. `maxGates` is the most gate runs one bundle spends on finding a red task; `maxWaitHours` is how long the oldest ready task waits before a bundle is due with fewer than `min` ready |
 | `migrations` | none | the migration chains; see [The migrations block](#the-migrations-block) |
 | `lane.setup` | none | commands that `lk lane create` runs in the new clone |
 | `lane.copy` | none | files that `lk lane create` copies from the main checkout (from a lane when there is none), if they exist |
