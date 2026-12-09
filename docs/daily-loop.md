@@ -100,7 +100,7 @@ What can happen to a task in a bundle:
 - The gate is red: the bundle is split in half, in order, and each half gated, until the red task is found and sent back. After `bundle.maxGates` gate runs (4 by default) the undecided tasks stay in review for the next bundle.
 - The gate is green: every merged task is marked landed and its review branch deleted.
 
-A bundle writes each merge, each gate run's start and end with the step that was red, and each split to the lane's run log, `$LANEKIT_HOME/runs/<project>/<lane>.log`, as it goes. While it runs, `lk status` shows it under "Now" as `run c: bundle gate 2/4: DEMO-0041, DEMO-0042`, the gate run and the tasks it decides, and the worker's heartbeat for the lane says the same.
+A bundle writes each merge, each gate run's start and end with the step that was red, and each split to the lane's run log, `$LANEKIT_HOME/runs/<project>/<lane>.log`, as it goes. While it runs, `lk status` shows it under "Now" as `run c: bundle gate 2/4: DEMO-0041, DEMO-0042`, the gate run and the tasks it decides, and the worker's heartbeat for the lane says the same. Only the text of `lk status` has that row: bare `lk`, `lk status --json` and `lk ui` show only the worker's heartbeat for the lane, when the worker runs the bundle. A record left by a bundle that was killed is not read.
 
 With a `bundle` block in the project settings the [worker](worker.md) bundles by itself, when `bundle.min` tasks are ready, when the oldest ready task has waited longer than `bundle.maxWaitHours` (24 by default), or when some are and nothing else is left to do. It looks before it claims: the next free dev lane bundles instead of taking a new task, so a machine whose lanes are always busy still bundles.
 

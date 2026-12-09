@@ -13,8 +13,10 @@ and command behaviour may change between minor versions.
   and its end to the lane's run log, `runs/<project>/<lane>.log`, as it goes; before, the
   worker logged the output of `lk bundle` only when it ended. The worker's heartbeat for
   the lane reads `bundle gate <n>/<maxGates>: <ids>`, so the lane no longer looks idle
-  during a long gate, and `lk status` shows `run <lane>: bundle gate <n>/<maxGates>: <ids>`
-  under "Now" (SPEC 7.3, 8.10).
+  during a long gate (`bundle gate on <work> without any task` for the gate without any
+  task), and the text of `lk status` shows `run <lane>: bundle gate <n>/<maxGates>: <ids>`
+  under "Now"; bare `lk` and `--json` do not. A record left by a bundle whose process is gone
+  is not shown (SPEC 7.3, 8.10, 9.4).
 
 ### Changed
 

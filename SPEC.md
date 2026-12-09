@@ -640,7 +640,7 @@ failure.
 | `lk store init` | Creates the layout and `counters.json` in an empty remote; refuses if `items/` exists |
 | `lk sync` | Runs sync, then writes the workspace guide when it changed (1.3) |
 | `lk config get [--machine <name>] [<key>]`, `lk config set [--machine <name>] <key> <value>`, `lk config set [--machine <name>] <key> --unset`, `lk config migrate [--workspace <dir>]`, `lk workspace sync [--force]` | See 1.3 |
-| `lk status [--brief [--lane]]` | The dashboard of bare `lk`; `--brief` a few lines for an agent. See 9.4 |
+| `lk status [--brief [--lane]]` | The dashboard of bare `lk`, plus a row under "Now" for each bundle that runs in a lane of this machine (text only); `--brief` a few lines for an agent. See 9.4 |
 | `lk plans [--plan <key>]` | Per plan: state, bar and percent; per phase the counts by state, bar and percent, and each non-resolved item (`id state title`, plus `waits_on` and unresolved dependencies). Items with no plan last, and only the unresolved ones. JSON gains `progress` |
 | `lk next [--lane dev\|server] [-n N]` | The first N eligible tasks (default 5) with stamp, tier (when set) and paths. JSON gains `role`, `tier`, `effort` |
 | `lk next --take --max-tier <t> [--as <actor>] [--lane dev\|server] [--skip <ids>] [--allow-held]` | Claims the first task a session of tier `t` may take and prints `<id>:<plan>:<model>`; exit 3 when none fits, exit 2 while the actor holds a claimed task (unless `--allow-held`). See 3 |
@@ -985,9 +985,10 @@ reason, and the end (`pushed <sha> to <work>: <ids> after <n> gate run(s)`, `not
 after <n> gate run(s)` or `stopped: <reason>`). The gate without any task reads `gate on
 <work> without any task`. While it runs, `<LANEKIT_HOME>/runs/<project>/<lane>.bundle.json`,
 `{ "pid", "activity", "ids", "since" }`, holds what it does now: `bundle merging <ids>`, then
-`bundle gate <n>/<maxGates>: <ids>` for each gate run. The bundle deletes it when it ends; a
+`bundle gate <n>/<maxGates>: <ids>` for each gate run, or `bundle gate on <work> without any
+task` for the gate without any task. The bundle deletes it when it ends; a
 file whose process is gone is not read. `lk status` shows a bundle in a lane of this machine as
-`run <lane>: bundle gate <n>/<maxGates>: <ids>` under "Now".
+`run <lane>: bundle gate <n>/<maxGates>: <ids>` under "Now", in its text only (9.4).
 
 `--dry-run` fetches and prints the tasks it would bundle in order, the ones it would send
 back for a serial path, and why each other task in `review` waits. It changes nothing and
@@ -1378,8 +1379,9 @@ The store holds one more record, written only by the runner, the worker of a lan
 `activity/<machine>/<lane>.json`, `{ "activity": "<phase>", "since": "<ISO>", "heartbeat":
 "<ISO>", "heartbeatSec": <n> }`. `activity` is the worker's phase (`building <id>`, `review
 of <id>`, `gate <id>`, `precheck <id>`, `bundle merging <ids>`, `bundle gate <n>/<maxGates>:
-<ids>` (7.3), `idle`, `paused: <reason>`, `waiting for resources:
-<what>`); `since` is when it last changed; `heartbeat` is when the record was last written.
+<ids>`, `bundle gate on <work> without any task` (7.3), `idle`, `paused: <reason>`,
+`waiting for resources: <what>`); `since` is when it last changed; `heartbeat` is when the
+record was last written.
 `lk start`, `lk claim`, `lk next --take`, `lk precheck`, `lk land`, `lk accept`, `lk done` and
 `lk park` write no record. A record without a `heartbeatSec` (an older hand-written one) is
 not read.
@@ -1583,7 +1585,8 @@ exact at 0 and 100 percent and shows a full bar only when `done === total`.
 
 ### 9.4 Dashboard
 
-Bare `lk` and `lk status` print the dashboard. Colour is used only on a terminal with
+Bare `lk` and `lk status` print the dashboard; only the text of `lk status` adds the bundle rows
+under "Now" (below). Colour is used only on a terminal with
 `NO_COLOR` unset. It fits the terminal width and truncates titles with `…`. Sections:
 
 - header: `<project> · <machine> · <UTC time> · synced <age> ago` (the age of the last
@@ -1602,7 +1605,10 @@ Bare `lk` and `lk status` print the dashboard. Colour is used only on a terminal
   tasks in review: `<actor>  N in review, oldest <age>` and, when K of them need attention
   by 13.4, `, K need(s) a look: lk results`; the actor with the oldest task first. A task
   in review has no row of its own, and a landed task is never listed. Per registered lane
-  with a journal, `run <lane>: <phase> <id>`;
+  with a journal, `run <lane>: <phase> <id>`. `lk status` alone adds, per lane of this machine
+  where a bundle runs (7.3), `run <lane>: ` and the `activity` of the lane's `.bundle.json`,
+  for example `run a: bundle gate 2/4: <ids>`; bare `lk`, `--brief`, `--json`, `lk ui` and the
+  status page do not show it;
 - **Plans**: the plans with work left, one line each: bar, percent, weights, in-flight
   count, who is waited on (or `N task(s) blocked`) and the plan title when it differs from
   the key. Active first, then by plan priority, then key; the plans with nothing eligible

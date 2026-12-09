@@ -7,7 +7,7 @@ const USAGE = "lk status [--brief [--lane]]";
 
 export const meta = {
   usage: USAGE,
-  summary: "The dashboard of bare lk; --brief is a few lines for an agent, and with --lane nothing outside a lane",
+  summary: "The dashboard of bare lk, plus a row under Now for each bundle that runs in a lane of this machine; --brief is a few lines for an agent, and with --lane nothing outside a lane",
   mode: "read",
   options: { brief: { type: "boolean" }, lane: { type: "boolean" } },
 };
