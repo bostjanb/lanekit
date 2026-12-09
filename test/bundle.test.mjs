@@ -192,6 +192,10 @@ test("lk status does not read a bundle record whose process is gone", () => {
 });
 
 test("at bundle.maxGates the rest stays in review, and a gate that is red without any task sends nothing back", () => {
+  // The lines the bundle logged, without the time, the commits and the seconds.
+  const logged = (x) =>
+    fs.readFileSync(path.join(x.env.root, "home-a", "runs", "demo", "a.log"), "utf8").trim().split("\n")
+      .map((l) => l.replace(/^\S+ bundle /, "").replace(/ in \d+s/, " in Ns").replace(/ \([0-9a-f]{7}\)$/, ""));
   const w = world({ config: { bundle: { maxGates: 2 } } });
   const ids = [review(w, "one.txt"), review(w, "red.txt"), review(w, "three.txt")];
   const before = tip(w, "main");
@@ -200,8 +204,19 @@ test("at bundle.maxGates the rest stays in review, and a gate that is red withou
   assert.equal(out[1], `left in review ${ids[0]}: the bundle used its 2 gate run(s) (bundle.maxGates); run lk bundle again`);
   assert.deepEqual(ids.map((id) => state(w, id)), ["review", "review", "review"]);
   assert.equal(tip(w, "main"), before);
+  const spent = "the bundle used its 2 gate run(s) (bundle.maxGates); run lk bundle again";
+  assert.deepEqual(logged(w).slice(-7), [
+    `merged ${ids[0]}`,
+    `left ${ids[0]} in review: ${spent}`,
+    `merged ${ids[1]}`,
+    `left ${ids[1]} in review: ${spent}`,
+    `merged ${ids[2]}`,
+    `left ${ids[2]} in review: ${spent}`,
+    "nothing landed after 2 gate run(s)",
+  ]);
 
-  const r = world();
+  // The gate keeps what the bundle's record said while it ran.
+  const r = world({ config: { gate: ['cat "$LANEKIT_HOME/runs/demo/a.bundle.json" >> "$LANEKIT_HOME/seen.txt"', "test ! -f red.txt"] } });
   const id = review(r, "fine.txt");
   pushTo(r, "main", "red.txt", "x\n");
   const broken = tip(r, "main");
@@ -210,6 +225,16 @@ test("at bundle.maxGates the rest stays in review, and a gate that is red withou
   assert.match(res.stderr, /the gate fails on main, without any task of the bundle; nothing was pushed/);
   assert.equal(state(r, id), "review");
   assert.equal(tip(r, "main"), broken);
+  assert.deepEqual(logged(r).slice(1), [
+    `merged ${id}`,
+    `gate 1/4 start: ${id}`,
+    "gate 1/4 red in Ns: command failed: test ! -f red.txt",
+    "gate on main without any task start: no task",
+    "gate on main without any task red in Ns: command failed: test ! -f red.txt",
+    "stopped: the gate fails on main, without any task of the bundle; nothing was pushed. Fix main first",
+  ]);
+  const seen = fs.readFileSync(path.join(r.env.root, "home-a", "seen.txt"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual(seen.map((x) => [x.activity, x.ids]), [[`bundle gate 1/4: ${id}`, [id]], ["bundle gate on main without any task", []]]);
 });
 
 test("the base branch is merged in first, and a conflict there pushes nothing and touches no task", () => {
