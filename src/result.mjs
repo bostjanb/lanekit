@@ -4,7 +4,10 @@ import { Refused } from "./errors.mjs";
 export const SECTIONS = ["built", "checks", "proven", "gaps", "questions", "attack", "unverified"];
 const LISTS = SECTIONS.filter((s) => s !== "checks" && s !== "questions");
 const MODIFIERS = ["blocks", "waits_on"];
-const CHECK = /^(.+?): (\d+)\/(\d+)$/;
+const CHECK = /^(.+?): (\d+)\/(\d+)(?:, (\d+) skipped)?$/;
+
+const checkOf = (m) => ({ name: m[1], passed: Number(m[2]), total: Number(m[3]), ...(Number(m[4]) > 0 ? { skipped: Number(m[4]) } : {}) });
+const skippedOf = (c) => c.skipped ?? 0;
 const GAP_ID = /^[A-Z][A-Z0-9]*-\d+$/;
 const ITEM_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 
@@ -50,9 +53,9 @@ export function parseResult(text, file = "<result>") {
     for (const v of values) {
       if (key === "checks") {
         const m = CHECK.exec(v);
-        if (!m) err(`checks entry "${v}" is not "<name>: <passed>/<total>"`);
-        else if (Number(m[2]) > Number(m[3])) err(`checks entry "${v}" passes more than its total`);
-        else result.checks.push({ name: m[1], passed: Number(m[2]), total: Number(m[3]) });
+        if (!m) err(`checks entry "${v}" is not "<name>: <passed>/<total>" or "<name>: <passed>/<total>, <n> skipped"`);
+        else if (Number(m[2]) + Number(m[4] ?? 0) > Number(m[3])) err(`checks entry "${v}" ${m[4] ? "passes and skips" : "passes"} more than its total`);
+        else result.checks.push(checkOf(m));
       } else if (key === "gaps") {
         if (!GAP_ID.test(v)) err(`gaps entry "${v}" is not a gap id`);
         else result.gaps.push(v);
@@ -72,7 +75,7 @@ const entry = (key, v) => (/^[["]/.test(v) || v !== v.trim() ? formatLine(key, v
 export function canonical(result, questionIds = []) {
   const lines = [];
   for (const key of SECTIONS) {
-    if (key === "checks") for (const c of result.checks) lines.push(entry("checks", `${c.name}: ${c.passed}/${c.total}`));
+    if (key === "checks") for (const c of result.checks) lines.push(entry("checks", `${c.name}: ${c.passed}/${c.total}${skippedOf(c) ? `, ${c.skipped} skipped` : ""}`));
     else if (key === "questions") result.questions.forEach((q, i) => lines.push(entry("questions", `${questionIds[i]} ${q.text}`)));
     else for (const v of result[key]) lines.push(entry(key, v));
   }
@@ -98,7 +101,7 @@ export function readStored(body) {
     if (typeof value !== "string") continue;
     if (key === "checks") {
       const c = CHECK.exec(value);
-      if (c) result.checks.push({ name: c[1], passed: Number(c[2]), total: Number(c[3]) });
+      if (c) result.checks.push(checkOf(c));
     } else if (key === "questions") {
       const q = /^(\S+)(?: (.*))?$/.exec(value);
       if (q) result.questions.push({ id: q[1], text: q[2] ?? "" });
@@ -148,19 +151,24 @@ export function facts(state, rec) {
   };
 }
 
-export const failing = (result) => result.checks.filter((c) => c.passed < c.total);
+export const isRed = (c) => c.passed + skippedOf(c) < c.total;
+
+export const failing = (result) => result.checks.filter(isRed);
+
+export const checkText = (c) => `${c.passed}/${c.total}${skippedOf(c) ? ` (${c.skipped} skipped)` : ""}`;
 
 export function checkTotals(result) {
-  return result.checks.reduce((t, c) => ({ passed: t.passed + c.passed, total: t.total + c.total }), { passed: 0, total: 0 });
+  const t = result.checks.reduce((t, c) => ({ passed: t.passed + c.passed, total: t.total + c.total, skipped: t.skipped + skippedOf(c) }), { passed: 0, total: 0, skipped: 0 });
+  return t.skipped ? t : { passed: t.passed, total: t.total };
 }
 
 export function summaryOf(result) {
   const t = checkTotals(result);
-  return `${result.built.length} built${result.checks.length ? `, checks ${t.passed}/${t.total}` : ""}`;
+  return `${result.built.length} built${result.checks.length ? `, checks ${checkText(t)}` : ""}`;
 }
 
 export function refuseRed(rec, force) {
   if (rec.fm.result_red !== "true" || force) return;
-  const names = failing(readStored(rec.body) ?? emptyResult()).map((c) => `${c.name} ${c.passed}/${c.total}`);
+  const names = failing(readStored(rec.body) ?? emptyResult()).map((c) => `${c.name} ${checkText(c)}`);
   throw new Refused(`${rec.stem} has a red result (failing checks: ${names.join(", ") || "unknown"}); fix it, or use --force to land it anyway`);
 }

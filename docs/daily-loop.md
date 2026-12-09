@@ -87,7 +87,7 @@ Work in review lands in one of three ways:
 
 A full gate can take many minutes. With ten tasks in review, ten gate runs are a morning. `lk bundle` merges every *ready* task into a scratch copy of the work branch, runs the gate once and pushes one merge commit, `bundle: <ids>`, which can be reverted alone.
 
-A task is ready when it is in review with a pushed branch, has no red result, has a passing precheck for that tip (when the project has prechecks), and everything it depends on is landed or ready too.
+A task is ready when it is in review with a pushed branch, has no red result (a check is red when passed plus skipped tests are fewer than its total), has a passing precheck for that tip (when the project has prechecks), and everything it depends on is landed or ready too.
 
 ```
 lk bundle --dry-run     # what it would take, and why each other task waits

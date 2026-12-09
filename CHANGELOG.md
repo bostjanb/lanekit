@@ -8,6 +8,12 @@ and command behaviour may change between minor versions.
 
 ### Changed
 
+- A `checks` entry of a result may record skipped tests (`node --test: 740/743, 3 skipped`).
+  A result is red only when passed plus skipped is below the total, so a platform that skips
+  some tests no longer needs `--force` to land. `lk results` shows the skips in the checks
+  column (`checks 740/743 (3 skipped)`); they are not a reason to need attention. The old
+  form without a skip count parses as before.
+
 - With a `bundle` block in the project settings, the worker publishes a task for review on a
   green precheck and does not run the full `gate` for it; the bundle gate is the one full
   gate and splits a red bundle to find the red task. The new `run.gate` setting (default

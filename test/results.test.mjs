@@ -149,3 +149,20 @@ test("a landed task without a structured result is folded into the clean line wi
   lkOk(only, ["done", "DEMO-0001", "--landed"]);
   assert.deepEqual(lkOk(only, ["results", "--since", "1d"]).split("\n").slice(1), ["1 more finished cleanly (no result recorded)"]);
 });
+
+test("skipped tests show in the checks column and are not a need; a shortfall beyond them is red", () => {
+  const env = setup();
+  const file = path.join(env.proj, "r.txt");
+  for (const [id, text] of [["DEMO-0001", "built: ok\nchecks: node --test: 740/743, 3 skipped\nattack: x\n"], ["DEMO-0002", "built: ok\nchecks: node --test: 739/743, 3 skipped\nattack: x\n"]]) {
+    lkOk(env, ["new", "task", "--title", "t"]);
+    lkOk(env, ["claim", id]);
+    fs.writeFileSync(file, text);
+    lkOk(env, ["done", id, "--result-file", "r.txt"]);
+  }
+  const lines = lkOk(env, ["results", "--since", "1d", "--all"]).split("\n");
+  assert.equal(lines[1], "DEMO-0001  review  t  checks 740/743 (3 skipped)  questions 0  gaps 0  unverified 0");
+  assert.equal(lines[2], "DEMO-0002  review  t  checks 739/743 (3 skipped)  questions 0  gaps 0  unverified 0  needs: red result");
+  const json = JSON.parse(lkOk(env, ["results", "--since", "1d", "--all", "--json"]));
+  assert.deepEqual(json.tasks[0].checks, { passed: 740, total: 743, skipped: 3 });
+  assert.deepEqual(json.tasks[0].needs, []);
+});

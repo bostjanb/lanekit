@@ -2,7 +2,7 @@ import { eligibleTasks } from "./eligibility.mjs";
 import { gapSummary } from "./gaps.mjs";
 import { holders, staleReviews } from "./hygiene.mjs";
 import { bar, calloutText, fmt, comparePlans, overall, planProgress, roughNote } from "./progress.mjs";
-import { checkTotals, readStored } from "./result.mjs";
+import { checkText, checkTotals, readStored } from "./result.mjs";
 import { hostsLines, lanesAndHosts } from "./hosts.mjs";
 import { ago } from "./term.mjs";
 
@@ -125,7 +125,7 @@ function gapFacts(g) {
 
 const pct = (g) => (g.nothingPlanned ? "nothing planned" : `${g.percent}%`);
 const counts = (g) => `${g.done.count} of ${g.total.count} items`;
-const doneLine = (e) => `${line(e)}${e.built?.length ? ` - built: ${e.built.join("; ")}` : ""}${e.checks ? ` - checks ${e.checks.passed}/${e.checks.total}` : ""}`;
+const doneLine = (e) => `${line(e)}${e.built?.length ? ` - built: ${e.built.join("; ")}` : ""}${e.checks ? ` - checks ${checkText(e.checks)}` : ""}`;
 const line = (e) => (e.id ? `${e.title} (${e.id}${e.actor ? `, ${e.actor}` : ""}${e.stackedOn?.length ? `, stacked on ${e.stackedOn.join(" ")}` : ""})` : e.title);
 
 export function renderMarkdown(m, project) {

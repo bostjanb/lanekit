@@ -5,7 +5,7 @@ import { gitTry } from "../git.mjs";
 import { hasPassed } from "../precheck.mjs";
 import { useTaskLane } from "../lanes.mjs";
 import { appendRun, asList, buildEntries, countersText, ensureValid, getRecord, oneId, recordText, replaceSection, updated } from "../items.mjs";
-import { canonical, failing, parseResult, refuseRed, reusedQuestion, summaryOf } from "../result.mjs";
+import { canonical, checkText, failing, parseResult, refuseRed, reusedQuestion, summaryOf } from "../result.mjs";
 
 const USAGE = "lk done <id> [--landed] [--commits <range>] [--result <text>] [--result-file <path>] [--note <text>] [--nothing-to-merge] [--force]";
 
@@ -148,6 +148,6 @@ export function run(ctx) {
   const empty = nothingToMerge(ctx, id);
   const { to, openGaps, questions, reused, red, warnings } = markDone(ctx.store, id, ctx.actor, { ...values, resultDoc, empty, override: values["nothing-to-merge"] === true, user: ctx.machine.user, head: head.code === 0 ? head.stdout.trim() : null });
   const lines = [`${id} -> ${to}`, ...questions.map((q) => `question ${q} created`), ...reused.map((q) => `question ${q} reused`), ...reminderLines(id, openGaps), ...warnings.map((w) => `warning: ${w}`)];
-  if (red.length) lines.push(`result is red: ${red.map((c) => `${c.name} ${c.passed}/${c.total}`).join(", ")}; landing needs --force`);
+  if (red.length) lines.push(`result is red: ${red.map((c) => `${c.name} ${checkText(c)}`).join(", ")}; landing needs --force`);
   return { text: lines.join("\n"), json: { id, state: to, openGaps, questions, reused, red, warnings } };
 }

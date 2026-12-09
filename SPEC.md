@@ -2421,7 +2421,7 @@ ignored. A section may repeat; each line, or each element of an inline list, is 
 | Section | Entry |
 | --- | --- |
 | `built` | what was built |
-| `checks` | `<name>: <passed>/<total>`; `passed` may not exceed `total` |
+| `checks` | `<name>: <passed>/<total>` or `<name>: <passed>/<total>, <n> skipped`; `passed` plus `skipped` may not exceed `total`; without a count nothing was skipped (`, 0 skipped` is read as none) |
 | `proven` | `<guard> -> <what was broken and seen red>` (free text) |
 | `gaps` | a gap id, filed or closed |
 | `questions` | the question text; a `blocks: <id>` and a `waits_on: <name>` line directly after one `questions` line belong to it |
@@ -2449,10 +2449,10 @@ question. `blocks` adds the reused id to the target. `lk show --json` gains `res
 (`null` without a section). The run line (2.4) gets `result=<N> built, checks <p>/<t>` unless
 `--result <text>` is given, which wins; `--result` alone keeps working.
 
-A `checks` entry with `passed < total` sets `result_red: true` on the item; a result without
+A check is red when `passed + skipped < total`; a skipped test counts as not failed. A `checks` entry that is red sets `result_red: true` on the item; a result without
 one removes the key; `reject` removes it. `lk done --landed`, `lk land` and `lk accept`
 refuse an item with `result_red` (exit 2, `DEMO-0001 has a red result (failing checks: unit
-3/5)`) unless `--force` is given. `lk land` and `lk accept` refuse before anything is pushed.
+3/5)`; a check with skips names them: `unit 3/5 (1 skipped)`) unless `--force` is given. `lk land` and `lk accept` refuse before anything is pushed.
 
 Readers: the dashboard **Now** row of a `review` task shows `red`, the number of open
 questions and `unverified` when the `unverified` section is not empty; the team report adds
@@ -2533,8 +2533,8 @@ row of a review task uses the same classification (9.4). A landed task without a
 result does not need attention: what landed is no longer waiting for a reader.
 
 The output is a line `since <UTC date time>` and one line per task that needs attention: `<id>
-<state> <title> checks <passed>/<total> questions <n> gaps <n> unverified <n> needs: <reasons>`
-(`checks -` without checks), then `N more finished cleanly`, followed by `(no result
+<state> <title> checks <passed>/<total>[ (<n> skipped)] questions <n> gaps <n> unverified <n> needs: <reasons>`
+(`checks -` without checks; the skips of all checks are summed in `(<n> skipped)`, and JSON `checks` gains `skipped` when it is above 0; skipped tests are never a reason in `needs`), then `N more finished cleanly`, followed by `(no result
 recorded)` when none of them has a structured result or `(M with no result recorded)` when
 some do not. `--all` lists the clean tasks as well, a clean one without a result ending in
 `(no result recorded)`, and leaves out the last line. JSON: `{ since, needsAttention, clean,
