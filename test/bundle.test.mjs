@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -174,6 +175,19 @@ test("a bundle logs its merges, each gate's start, end and red step, and each sp
   const status = fs.readFileSync(path.join(home, "status.txt"), "utf8");
   assert.match(status, new RegExp(`run a: bundle gate 2/4: ${one}, ${bad}`));
   assert.equal(fs.existsSync(path.join(home, "runs", "demo", "a.bundle.json")), false);
+  assert.doesNotMatch(lkOkIn(w.env, w.lane, ["status"]), /run a: bundle/);
+});
+
+test("lk status does not read a bundle record whose process is gone", () => {
+  const w = world();
+  const file = path.join(w.env.root, "home-a", "runs", "demo", "a.bundle.json");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const record = (pid) => fs.writeFileSync(file, `${JSON.stringify({ pid, activity: "bundle gate 1/4: DEMO-0001", ids: ["DEMO-0001"], since: new Date().toISOString() })}\n`);
+  record(process.pid);
+  assert.match(lkOkIn(w.env, w.lane, ["status"]), /run a: bundle gate 1\/4: DEMO-0001/);
+  const gone = spawnSync(process.execPath, ["-e", ""]);
+  assert.equal(gone.status, 0);
+  record(gone.pid);
   assert.doesNotMatch(lkOkIn(w.env, w.lane, ["status"]), /run a: bundle/);
 });
 
