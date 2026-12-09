@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { UsageError } from "../errors.mjs";
 import { NEEDS_TEXT, needsAttention } from "../hygiene.mjs";
-import { checkTotals, readStored } from "../result.mjs";
+import { checkText, checkTotals, readStored } from "../result.mjs";
 
 const USAGE = "lk results [--since <date|duration>] [--all]";
 
@@ -50,7 +50,7 @@ export function resultsModel(state, since, now = new Date()) {
 }
 
 const NO_RESULT = "(no result recorded)";
-const factsText = (t) => `checks ${t.checks ? `${t.checks.passed}/${t.checks.total}` : "-"}  questions ${t.questions}  gaps ${t.gaps}  unverified ${t.unverified}`;
+const factsText = (t) => `checks ${t.checks ? checkText(t.checks) : "-"}  questions ${t.questions}  gaps ${t.gaps}  unverified ${t.unverified}`;
 
 export function run(ctx) {
   if (ctx.positionals.length) throw new UsageError(`usage: ${USAGE}`);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { canonical, parseResult, readStored, refuseRed } from "../src/result.mjs";
+import { canonical, checkText, checkTotals, failing, parseResult, readStored, refuseRed } from "../src/result.mjs";
 import { commitIn, git, lk, lkIn, lkOk, lkOkIn, makeLane, projectRepo, setup, storeDir } from "./helpers.mjs";
 
 const GOOD = `built: Parsed the file
@@ -273,4 +273,35 @@ test("the same text as an open question of another task is a new question", () =
   lkOk(env, ["claim", "DEMO-0002"]);
   write("built: x\nquestions: Which vendor?\n");
   assert.equal(lkOk(env, ["done", "DEMO-0002", "--result-file", "result.txt"]), "DEMO-0002 -> review\nquestion DEMO-0004 created");
+});
+
+test("a checks entry may record skipped tests; the result is red only when passed + skipped < total", () => {
+  const parse = (t) => parseResult(t, "r.txt");
+  const ok = parse("checks: node --test: 740/743, 3 skipped\nchecks: lint: 1/1\n");
+  assert.deepEqual(ok.issues, []);
+  assert.deepEqual(ok.result.checks, [{ name: "node --test", passed: 740, total: 743, skipped: 3 }, { name: "lint", passed: 1, total: 1 }]);
+  assert.deepEqual(failing(ok.result), []);
+  assert.deepEqual(failing(parse("checks: node --test: 739/743, 3 skipped\n").result).map((c) => c.name), ["node --test"]);
+  assert.deepEqual(failing(parse("checks: unit: 3/5\n").result).map((c) => c.name), ["unit"]);
+  assert.match(parse("checks: unit: 4/5, 2 skipped\n").issues[0], /passes and skips more than its total/);
+  assert.deepEqual(parse("checks: unit: 5/5, 0 skipped\n").result.checks, [{ name: "unit", passed: 5, total: 5 }]);
+  assert.equal(canonical(ok.result), "checks: node --test: 740/743, 3 skipped\nchecks: lint: 1/1");
+  assert.deepEqual(readStored(`\n## Result\n\n${canonical(ok.result)}\n`).checks[0], { name: "node --test", passed: 740, total: 743, skipped: 3 });
+  assert.deepEqual(checkTotals(ok.result), { passed: 741, total: 744, skipped: 3 });
+  assert.equal(checkText({ passed: 740, total: 743, skipped: 3 }), "740/743 (3 skipped)");
+});
+
+test("lk done stores skipped tests without marking the result red, and a shortfall beyond them is red", () => {
+  const { env, write } = claimed();
+  write("built: x\nchecks: node --test: 740/743, 3 skipped\n");
+  const out = lkOk(env, ["done", "DEMO-0001", "--result-file", "result.txt"]);
+  assert.doesNotMatch(out, /red/);
+  assert.doesNotMatch(item(env, "DEMO-0001"), /result_red/);
+  assert.match(item(env, "DEMO-0001"), /^checks: node --test: 740\/743, 3 skipped$/m);
+  assert.match(lkOk(env, ["brief", "DEMO-0001"]), /node --test 740\/743 \(3 skipped\)(?! \(red\))/);
+  lkOk(env, ["reject", "DEMO-0001", "--note", "again"]);
+  lkOk(env, ["claim", "DEMO-0001"]);
+  write("built: x\nchecks: node --test: 739/743, 3 skipped\n");
+  assert.match(lkOk(env, ["done", "DEMO-0001", "--result-file", "result.txt"]), /result is red: node --test 739\/743 \(3 skipped\)/);
+  assert.match(item(env, "DEMO-0001"), /^result_red: true$/m);
 });

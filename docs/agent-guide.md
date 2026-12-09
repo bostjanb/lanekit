@@ -35,10 +35,10 @@ attack: the empty-file path
 questions: Is the limit 5 or 10?
 ```
 
-`checks` entries are `name: passed/total`. A check that does not pass marks the result
-red, and a red result cannot be landed without `--force`. Under `proven`, write each guard,
-what you broke to test it and that you saw it fail. Under `unverified`, write what you
-did not check. Never leave out a failing check.
+`checks`: `name: passed/total`, plus the runner's skips (`unit: 740/743, 3 skipped`). A check
+is red when passed plus skipped is below total; a red result cannot land without `--force`.
+Under `proven`, write each guard, what you broke and that you saw it fail. Under
+`unverified`, write what you did not check. Never leave out a failing check.
 
 Each `questions` entry files a question for the owner. To ask again a question that is
 still open, start the entry with its id (`questions: DEMO-0007 Is the limit 5 or 10?`):

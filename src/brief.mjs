@@ -5,7 +5,7 @@ import { UsageError } from "./errors.mjs";
 import { findGap, gapMatches, readRegister } from "./gaps.mjs";
 import { asList } from "./items.mjs";
 import { ownCheckout } from "./lanes.mjs";
-import { readStored } from "./result.mjs";
+import { checkText, isRed, readStored } from "./result.mjs";
 import { agentOf } from "./tiers.mjs";
 
 export const DEFAULT_BUDGET = 8000;
@@ -95,7 +95,7 @@ function resultSection(state, rec) {
   list("Attack first", r.attack);
   list("Unverified", r.unverified);
   list("Built", r.built);
-  list("Checks", r.checks.map((c) => `${c.name} ${c.passed}/${c.total}${c.passed < c.total ? " (red)" : ""}`));
+  list("Checks", r.checks.map((c) => `${c.name} ${checkText(c)}${isRed(c) ? " (red)" : ""}`));
   list("Proven", r.proven);
   list("Questions", r.questions.map((q) => `${q.id} ${state.byId.get(q.id)?.fm.state ?? "?"}: ${q.text}`));
   list("Gaps", r.gaps);
