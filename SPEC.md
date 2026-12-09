@@ -975,6 +975,21 @@ A task is **sent back** as `lk reject` does it (8.6): to `open`, with the reason
 `## Rejected`, its branch moved to `refs/wip/rejected/<id>`. The lane ends on
 `lane/<name>` at the tip of the work branch. A second run with nothing new does nothing.
 
+**Progress.** A bundle writes what it does, as it does it, to the lane's run log,
+`<LANEKIT_HOME>/runs/<project>/<lane>.log`, one `<ISO time> bundle <what>` line each: its
+start (`start on <work> <sha>: <ids>`), each merge (`merged <id> (<sha>)`), each gate run's
+start (`gate <n>/<maxGates> start: <ids>`, the tasks it decides) and end (`gate <n>/<maxGates>
+green in <s>s` or `red in <s>s: <the red step>`), each split (`split <ids>: <ids> first, then
+<ids>`), a combination not gated again, each task sent back or left in `review` with the
+reason, and the end (`pushed <sha> to <work>: <ids> after <n> gate run(s)`, `nothing landed
+after <n> gate run(s)` or `stopped: <reason>`). The gate without any task reads `gate on
+<work> without any task`. While it runs, `<LANEKIT_HOME>/runs/<project>/<lane>.bundle.json`,
+`{ "pid", "activity", "ids", "since" }`, holds what it does now: `bundle merging <ids>`, then
+`bundle gate <n>/<maxGates>: <ids>` for each gate run. The bundle deletes it when it ends; a
+file whose process is gone is not read. `lk status` shows each one of this machine's lanes as
+`run <lane>: bundle gate <n>/<maxGates>: <ids>` under "Now", and `--json` lists them as
+`bundles: [{ lane, activity, ids, since }]`.
+
 `--dry-run` fetches and prints the tasks it would bundle in order, the ones it would send
 back for a serial path, and why each other task in `review` waits. It changes nothing and
 runs on any machine and in any lane. `--json`: `{ work, commit, landed, sentBack, left,
@@ -991,7 +1006,9 @@ all free still bundles. A run narrowed with `--plan` does not
 bundle. It does not bundle again until the work
 branch, the base branch or the ready tasks have changed. With a `bundle` block the worker
 does not gate each task (`run.gate`, 8.1): a task reaches `review` on its precheck, and the
-bundle gate is its full gate.
+bundle gate is its full gate. While its bundle runs, the worker reads the bundle's
+`.bundle.json` every second and keeps the lane's heartbeat (8.10) on its `activity`, and
+appends the output of `lk bundle` to the lane's log when it ends.
 
 ### 7.4 Migration chains
 
@@ -1361,7 +1378,8 @@ cannot outlive the claim it describes.
 The store holds one more record, written only by the runner, the worker of a lane:
 `activity/<machine>/<lane>.json`, `{ "activity": "<phase>", "since": "<ISO>", "heartbeat":
 "<ISO>", "heartbeatSec": <n> }`. `activity` is the worker's phase (`building <id>`, `review
-of <id>`, `gate <id>`, `precheck <id>`, `idle`, `paused: <reason>`, `waiting for resources:
+of <id>`, `gate <id>`, `precheck <id>`, `bundle merging <ids>`, `bundle gate <n>/<maxGates>:
+<ids>` (7.3), `idle`, `paused: <reason>`, `waiting for resources:
 <what>`); `since` is when it last changed; `heartbeat` is when the record was last written.
 `lk start`, `lk claim`, `lk next --take`, `lk precheck`, `lk land`, `lk accept`, `lk done` and
 `lk park` write no record. A record without a `heartbeatSec` (an older hand-written one) is

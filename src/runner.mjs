@@ -27,7 +27,7 @@ import { shortOf } from "./resources.mjs";
 import { expandCommand } from "./shell.mjs";
 import { agentEnv, heavyOf, hold } from "./heavy.mjs";
 import { FULL_SET, profileRefusal } from "./profile.mjs";
-import { survey } from "./bundle.mjs";
+import { bundleNow, survey } from "./bundle.mjs";
 import { waitingLine } from "./lock.mjs";
 import { recordPrecheck } from "./commands/precheck.mjs";
 import { tailOf } from "./precheck.mjs";
@@ -734,7 +734,11 @@ export function bundleLane(ctx, state, lanes, quiet) {
   return lanes[0];
 }
 
-// One lk bundle in the lane, as a process of its own, so a gate does not hold the worker.
+// How often the worker reads what its bundle does now.
+const BUNDLE_POLL_MS = 1000;
+
+// One lk bundle in the lane, as a process of its own, so a gate does not hold the worker. The
+// lane's heartbeat follows the bundle: `bundle gate <n>/<maxGates>: <ids>` while a gate runs.
 export async function bundleTick(ctx) {
   const { project, home, lane } = ctx;
   const files = runFiles(home, project.project, lane.name);
@@ -746,13 +750,33 @@ export async function bundleTick(ctx) {
     if (e instanceof Refused) return { status: "locked", note: e.message };
     throw e;
   }
+  const heartbeatSec = ctx.machine.runner.heartbeatSec;
+  const record = (text) => {
+    try {
+      setActivity(ctx.store, ctx.actor, text, { heartbeatSec });
+    } catch (e) {
+      appendLog(files.log, `${new Date().toISOString()} activity write failed: ${e.message.split("\n")[0]}`);
+    }
+  };
+  let shown = false;
+  const follow = () => {
+    const now = bundleNow(home, project.project, lane.name);
+    if (now === null) return;
+    shown = true;
+    record(now.activity);
+  };
+  let beat = null;
   try {
+    beat = setInterval(follow, BUNDLE_POLL_MS);
     const r = await exec([process.execPath, process.argv[1], "bundle"], { cwd: lane.path, env: { ...process.env, ...ctx.env } });
+    clearInterval(beat);
+    if (shown) record("idle");
     appendLog(files.log, `${new Date().toISOString()} lk bundle -> ${r.code}\n${r.stdout}${r.stderr}`);
     if (r.code !== 0) return { status: "error", note: `lk bundle: ${r.stderr.trim().split("\n")[0] || `exit ${r.code}`}` };
     const landed = /^bundle [0-9a-f]{7} on .*$/m.exec(r.stdout);
     return landed ? { status: "finished", note: landed[0] } : { status: "idle", note: /^nothing bundled.*$/m.exec(r.stdout)?.[0] };
   } finally {
+    clearInterval(beat);
     release();
   }
 }

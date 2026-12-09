@@ -7,6 +7,7 @@ import { bundleOrder, readyTasks } from "../src/bundle.mjs";
 import { commitIn, git, lkIn, lkOk, lkOkIn, makeLane, projectRepo, setup, storeDir, writeMachine } from "./helpers.mjs";
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-claude.mjs");
+const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "lk.mjs");
 
 // A project whose gate is red while red.txt exists, a dev lane `a` to bundle in, and a
 // plain clone `work` where the tests build review branches.
@@ -124,6 +125,57 @@ test("a red bundle is split in order: the green part lands, the task that is red
   assert.deepEqual([one, bad, three].map((id) => state(w, id)), ["landed", "open", "landed"]);
   assert.deepEqual(files(w, "main").sort(), ["lanekit.json", "one.txt", "three.txt"]);
   assert.equal(git(w.origin, "rev-list", "--count", "--first-parent", "main").trim(), "2");
+});
+
+test("a bundle logs its merges, each gate's start, end and red step, and each split, and lk status shows the gate that runs", () => {
+  // Each gate run keeps what the bundle's record and lk status said while it ran.
+  const gate = ['cat "$LANEKIT_HOME/runs/demo/a.bundle.json" >> "$LANEKIT_HOME/seen.txt"', `"${process.execPath}" "${BIN}" status >> "$LANEKIT_HOME/status.txt"`, "test ! -f red.txt"];
+  const w = world({ config: { gate } });
+  const [one, bad, three] = [review(w, "one.txt"), review(w, "red.txt"), review(w, "three.txt")];
+  const home = path.join(w.env.root, "home-a");
+  const out = lkOkIn(w.env, w.lane, ["bundle"]).split("\n");
+  assert.match(out[0], new RegExp(`landed \\(${one}, ${three}\\) after 4 gate run\\(s\\)$`));
+  const commit = tip(w, "main").slice(0, 7);
+
+  const log = fs.readFileSync(path.join(home, "runs", "demo", "a.log"), "utf8").trim().split("\n");
+  for (const line of log) assert.match(line, /^\d{4}-\d\d-\d\dT\S+ bundle /);
+  const lines = log.map((l) => l.replace(/^\S+ bundle /, "").replace(/ in \d+s/, " in Ns"));
+  assert.match(lines[0], new RegExp(`^start on main [0-9a-f]{7}: ${one}, ${bad}, ${three}$`));
+  assert.deepEqual(
+    lines.slice(1).map((l) => l.replace(/ \([0-9a-f]{7}\)$/, "")),
+    [
+      `merged ${one}`,
+      `merged ${bad}`,
+      `merged ${three}`,
+      `gate 1/4 start: ${one}, ${bad}, ${three}`,
+      "gate 1/4 red in Ns: command failed: test ! -f red.txt",
+      `split ${one}, ${bad}, ${three}: ${one}, ${bad} first, then ${three}`,
+      `merged ${one}`,
+      `merged ${bad}`,
+      `gate 2/4 start: ${one}, ${bad}`,
+      "gate 2/4 red in Ns: command failed: test ! -f red.txt",
+      `split ${one}, ${bad}: ${one} first, then ${bad}`,
+      `merged ${one}`,
+      `gate 3/4 start: ${one}`,
+      "gate 3/4 green in Ns",
+      `merged ${bad}`,
+      `not gated again, red before: ${one}, ${bad}`,
+      `sent back ${bad}: the gate failed with ${bad} merged into main after ${one}; command failed: test ! -f red.txt`,
+      `merged ${three}`,
+      `gate 4/4 start: ${three}`,
+      "gate 4/4 green in Ns",
+      `pushed ${commit} to main: ${one}, ${three} after 4 gate run(s)`,
+    ],
+  );
+
+  const seen = fs.readFileSync(path.join(home, "seen.txt"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual(seen.map((s) => s.activity), [`bundle gate 1/4: ${one}, ${bad}, ${three}`, `bundle gate 2/4: ${one}, ${bad}`, `bundle gate 3/4: ${one}`, `bundle gate 4/4: ${three}`]);
+  assert.deepEqual(seen[3].ids, [three]);
+  const status = fs.readFileSync(path.join(home, "status.txt"), "utf8");
+  assert.match(status, new RegExp(`run a: bundle gate 2/4: ${one}, ${bad}`));
+  assert.equal(fs.existsSync(path.join(home, "runs", "demo", "a.bundle.json")), false);
+  assert.doesNotMatch(lkOkIn(w.env, w.lane, ["status"]), /run a: bundle/);
+  assert.deepEqual(JSON.parse(lkOkIn(w.env, w.lane, ["status", "--json"])).bundles, []);
 });
 
 test("at bundle.maxGates the rest stays in review, and a gate that is red without any task sends nothing back", () => {
@@ -256,4 +308,20 @@ test("the worker bundles when bundle.min tasks are ready, or when some are and n
   assert.equal(state(w, one), "landed");
   assert.equal(state(w, waiting), "open");
   assert.equal(worker(), "tick: idle");
+});
+
+test("while the worker bundles, the lane's heartbeat names the gate that runs and the tasks it decides", () => {
+  // The gate is green only once the heartbeat record in the store names it, within 10 seconds.
+  const beat = '"$LANEKIT_HOME/stores/demo/activity/m/a.json"';
+  const wait = `for i in $(seq 100); do grep -q '"activity": "bundle gate 1/4: ' ${beat} 2>/dev/null && cp ${beat} "$LANEKIT_HOME/beat.json" && exit 0; sleep 0.1; done; exit 1`;
+  const w = world({ config: { gate: [wait], run: { models: { default: "m1" } }, bundle: { min: 2 } }, machine: { runner: { bin: FAKE, minFreeMemMb: 0, minFreeDiskGb: 0 } } });
+  const ids = [review(w, "one.txt"), review(w, "two.txt")];
+  assert.match(lkOkIn(w.env, w.env.proj, ["run", "--once"]), /^demo:a tick: finished \(bundle [0-9a-f]{7} on main: 2 task\(s\) landed/);
+  const home = path.join(w.env.root, "home-a");
+  const seen = JSON.parse(fs.readFileSync(path.join(home, "beat.json"), "utf8"));
+  assert.equal(seen.activity, `bundle gate 1/4: ${ids.join(", ")}`);
+  assert.equal(seen.heartbeatSec, 600);
+  const now = JSON.parse(fs.readFileSync(path.join(storeDir(w.env), "activity", "m", "a.json"), "utf8"));
+  assert.equal(now.activity, "idle");
+  assert.match(fs.readFileSync(path.join(home, "runs", "demo", "a.log"), "utf8"), new RegExp(`bundle gate 1/4 start: ${ids.join(", ")}\\n.*bundle gate 1/4 green in \\d+s\\n`));
 });

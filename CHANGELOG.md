@@ -6,6 +6,16 @@ and command behaviour may change between minor versions.
 
 ## [Unreleased]
 
+### Added
+
+- A bundle can be followed while it runs. It writes its start, each merge, each gate run's
+  start and end with the step that was red, each split, each task it sends back or leaves
+  and its end to the lane's run log, `runs/<project>/<lane>.log`, as it goes; before, the
+  worker logged the output of `lk bundle` only when it ended. The worker's heartbeat for
+  the lane reads `bundle gate <n>/<maxGates>: <ids>`, so the lane no longer looks idle
+  during a long gate, and `lk status` shows `run <lane>: bundle gate <n>/<maxGates>: <ids>`
+  under "Now" and `bundles` in `--json` (SPEC 7.3, 8.10).
+
 ### Changed
 
 - With a `bundle` block in the project settings, the worker publishes a task for review on a
