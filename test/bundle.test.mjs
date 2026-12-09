@@ -175,7 +175,6 @@ test("a bundle logs its merges, each gate's start, end and red step, and each sp
   assert.match(status, new RegExp(`run a: bundle gate 2/4: ${one}, ${bad}`));
   assert.equal(fs.existsSync(path.join(home, "runs", "demo", "a.bundle.json")), false);
   assert.doesNotMatch(lkOkIn(w.env, w.lane, ["status"]), /run a: bundle/);
-  assert.deepEqual(JSON.parse(lkOkIn(w.env, w.lane, ["status", "--json"])).bundles, []);
 });
 
 test("at bundle.maxGates the rest stays in review, and a gate that is red without any task sends nothing back", () => {

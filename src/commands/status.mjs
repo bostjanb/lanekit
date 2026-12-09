@@ -19,7 +19,7 @@ function bundles(ctx) {
     .filter((l) => l.project === project.project)
     .map((l) => ({ lane: l.name, now: bundleNow(home, project.project, l.name) }))
     .filter((b) => b.now)
-    .map((b) => ({ lane: b.lane, activity: b.now.activity, ids: b.now.ids ?? [], since: b.now.since ?? null }));
+    .map((b) => ({ lane: b.lane, activity: b.now.activity }));
 }
 
 export function run(ctx) {
@@ -29,5 +29,5 @@ export function run(ctx) {
   const running = bundles(ctx);
   // A bundle reads as a run of its lane: `run <lane>: bundle gate <n>/<maxGates>: <ids>`.
   const shown = { ...m, runs: [...m.runs, ...running.map((b) => ({ lane: b.lane, phase: "bundle", id: b.activity.replace(/^bundle /, "") }))] };
-  return { text: ctx.values.brief ? renderBrief(m) : renderDashboard(shown, { width: widthOf(), color: colourWanted() }), json: { ...dashboardJson(ctx, m), bundles: running } };
+  return { text: ctx.values.brief ? renderBrief(m) : renderDashboard(shown, { width: widthOf(), color: colourWanted() }), json: dashboardJson(ctx, m) };
 }

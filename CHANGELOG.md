@@ -14,7 +14,7 @@ and command behaviour may change between minor versions.
   worker logged the output of `lk bundle` only when it ended. The worker's heartbeat for
   the lane reads `bundle gate <n>/<maxGates>: <ids>`, so the lane no longer looks idle
   during a long gate, and `lk status` shows `run <lane>: bundle gate <n>/<maxGates>: <ids>`
-  under "Now" and `bundles` in `--json` (SPEC 7.3, 8.10).
+  under "Now" (SPEC 7.3, 8.10).
 
 ### Changed
 

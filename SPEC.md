@@ -986,9 +986,8 @@ after <n> gate run(s)` or `stopped: <reason>`). The gate without any task reads 
 <work> without any task`. While it runs, `<LANEKIT_HOME>/runs/<project>/<lane>.bundle.json`,
 `{ "pid", "activity", "ids", "since" }`, holds what it does now: `bundle merging <ids>`, then
 `bundle gate <n>/<maxGates>: <ids>` for each gate run. The bundle deletes it when it ends; a
-file whose process is gone is not read. `lk status` shows each one of this machine's lanes as
-`run <lane>: bundle gate <n>/<maxGates>: <ids>` under "Now", and `--json` lists them as
-`bundles: [{ lane, activity, ids, since }]`.
+file whose process is gone is not read. `lk status` shows a bundle in a lane of this machine as
+`run <lane>: bundle gate <n>/<maxGates>: <ids>` under "Now".
 
 `--dry-run` fetches and prints the tasks it would bundle in order, the ones it would send
 back for a serial path, and why each other task in `review` waits. It changes nothing and
