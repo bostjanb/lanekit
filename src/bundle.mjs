@@ -167,9 +167,9 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
   const work = project.landBranch;
   const base = project.integrationBranch;
   const maxGates = project.bundle?.maxGates ?? DEFAULTS.maxGates;
+  const track = tracker(ctx);
   const release = takeLock(ctx.home, "land.lock", "landing");
   const out = { commit: null, landed: [], sentBack: [], left: [], gates: 0, warnings: [] };
-  const track = tracker(ctx);
   const names = (recs) => recs.map((r) => r.stem).join(", ");
   try {
     git(["fetch", "--quiet", "--prune", "origin"], { cwd });
