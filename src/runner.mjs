@@ -17,7 +17,7 @@ import { asList } from "./items.mjs";
 import { run as reconcile } from "./commands/reconcile.mjs";
 import { run as parkTask } from "./commands/park.mjs";
 import { appendLog, readJournal, readLaneState, runFiles, writeJournal } from "./journal.mjs";
-import { takeLock, tryLock } from "./lock.mjs";
+import { takeLock } from "./lock.mjs";
 import { readActive } from "./machine-state.mjs";
 import { hostView, notWorked, pauseOf, startDecision } from "./portfolio.mjs";
 import { createIdleTask, idleGapCandidates, openIdleTask } from "./idle-work.mjs";
@@ -512,13 +512,25 @@ export function workingPhase(text) {
 
 const runLock = (project, lane) => `run-${project.project}-${lane.name}.lock`;
 
-// Whether a runner is at work in the lane, in this process or another: a tick or a bundle
-// holds the lane's run lock from its start to its end. The lock is tried and given back at
-// once, so the lock's own test of a holder that died decides.
+// Whether a runner may be at work in the lane, in this process or another: a tick or a bundle
+// holds the lane's run lock from its start to its end. The lock file is only read, never taken
+// or removed: no file, or one whose pid is not running, is no runner; a file that cannot be
+// read or names no pid, as one caught between its creation and its write, may be one.
 export function runnerIn(home, project, lane) {
-  const r = tryLock(home, runLock(project, lane));
-  r.release?.();
-  return !r.release;
+  let text;
+  try {
+    text = fs.readFileSync(path.join(home, "locks", runLock(project, lane)), "utf8");
+  } catch (e) {
+    return e.code !== "ENOENT";
+  }
+  const pid = Number(text.split("\n")[0].trim());
+  if (!Number.isInteger(pid) || pid <= 0) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
 }
 
 function newJournal(t, rec) {

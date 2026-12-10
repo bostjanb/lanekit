@@ -288,14 +288,26 @@ export function notify(command, item, { spawnFn = spawn, limitMs = NOTIFY_MS, lo
   child.on("exit", (code, signal) => end(killed ?? (code === 0 ? null : code === null ? `signal ${signal}` : `exit ${code}`)));
 }
 
+const headOf = (cwd, rev = "HEAD") => {
+  const r = gitTry(["rev-parse", "--verify", "--quiet", rev], { cwd });
+  return r.code === 0 ? r.stdout.trim() : null;
+};
+
 // store.write leaves its commit in the checkout when the push fails and the remote cannot be
-// fetched either. What a pass wrote from a view that may be old by the time the remote is back
-// is not kept for a later sync to push: the commit is taken back.
-function takeBack(c, message) {
-  if (message === null) return;
-  const cwd = c.store.dir;
-  const unpushed = gitTry(["log", "-1", "--format=%s", `refs/remotes/origin/${c.project.store.branch}..HEAD`], { cwd });
-  if (unpushed.code === 0 && unpushed.stdout.trim() === message) gitTry(["reset", "--quiet", "--hard", "HEAD~1"], { cwd });
+// fetched either. An item raised from a view that may be old by the time the remote is back is
+// not kept for a later sync to push: the commit is taken back, but only when it is the one
+// commit made since `before` (the HEAD before the write) and holds exactly `files`, the files
+// of that write. A commit that also took other changes of the checkout with it, or any other
+// history, stays, with one line. Returns that line, or null.
+export function takeBack(cwd, before, files) {
+  const head = headOf(cwd);
+  if (before === null || head === null || head === before) return null;
+  const left = `the commit ${head.slice(0, 7)} stays in the store checkout unpushed`;
+  if (headOf(cwd, "HEAD~1") !== before) return `${left}: it is not the only one since the write began`;
+  const changed = gitTry(["diff", "--name-only", "-z", "HEAD~1", "HEAD"], { cwd });
+  const names = changed.code === 0 ? changed.stdout.split("\0").filter(Boolean).sort() : null;
+  if (names === null || names.join("\0") !== [...files].sort().join("\0")) return `${left}: it holds other changes of the checkout`;
+  return gitTry(["reset", "--quiet", "--hard", "HEAD~1"], { cwd }).code === 0 ? null : `${left}: git reset failed`;
 }
 
 // Another host whose heartbeat went quiet while it holds claims gets one owner inbox item in
@@ -320,17 +332,19 @@ async function watchHosts(c, guarded, now) {
     return;
   }
   let raised = [];
-  let message = null;
+  let files = [];
+  const before = headOf(c.store.dir);
   try {
     createStore(c.project, c.home).write((state) => {
       const p = plan(state);
       raised = p.raised;
+      files = Object.keys(p.writes);
       const what = [...p.raised.map((r) => `${r.id} ${r.host} silent`), ...p.dropped.map((id) => `${id} host returned`)].join(", ");
-      message = `host-silent(${self}): ${what}`;
-      return { writes: p.writes, message, result: null };
+      return { writes: p.writes, message: `host-silent(${self}): ${what}`, result: null };
     });
   } catch (e) {
-    takeBack(c, message);
+    const left = takeBack(c.store.dir, before, files);
+    if (left) console.error(`lk run: ${c.project.project}: ${left}`);
     throw e;
   }
   for (const item of raised) {
@@ -380,12 +394,7 @@ function keepHeartbeats(c, view, worked) {
   }
   if (!Object.keys(writes).length) return;
   const message = `heartbeat(${machine.machine}): ${Object.keys(writes).length} lane(s) holding claims`;
-  try {
-    createStore(project, home).write(() => ({ writes, message, result: null }));
-  } catch (e) {
-    takeBack(c, message);
-    throw e;
-  }
+  createStore(project, home).write(() => ({ writes, message, result: null }));
 }
 
 // What a pass does beside its ticks: a failure is one line, and the pass goes on.
@@ -710,7 +719,7 @@ export async function run(ctx) {
   } finally {
     ctx.awake.set(false);
     off();
-    // A worker that ends waits for a notify command that still runs; one stopped by a signal stops it.
-    if (live.stopping) for (const stop of [...notifying]) stop("stopped with the worker");
+    // A worker that ends waits for a notify command that still runs; one a signal stops or ends stops it.
+    if (live.stopping || live.finishing) for (const stop of [...notifying]) stop("stopped with the worker");
   }
 }

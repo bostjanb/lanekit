@@ -100,9 +100,11 @@ and command behaviour may change between minor versions.
   heartbeat older than 30 minutes while that host holds claims raises one owner inbox item, `Host
   <host> is silent: no heartbeat since <time> while it holds <ids>`, with the claims and the last
   heartbeat in its body. The item is raised once per silence, whichever workers see it, and
-  dropped when the host's heartbeat reads fresh again or its claims end; a host whose every
-  heartbeat reads silent, as with a clock far behind, keeps that one item. Before an item is
-  raised or dropped the store is synced, and nothing is raised while the remote does not answer.
+  dropped when the host's heartbeat reads fresh again or its claims end. The check compares the
+  host's heartbeat with the clock of the worker that looks, so the hosts' clocks must agree to
+  within a few minutes: with a larger difference a healthy host can be reported, and again at
+  each of its heartbeats. Before an item is raised or dropped the store is synced, and nothing is
+  raised while the remote does not answer.
   The new profile key `notify` is a command the worker runs once for each item it raises, with the
   title as `$1`, to put the news on a phone; its process group is killed when it still runs after
   a minute, and a command that fails is one line, `lk run: notify for <id> failed: <reason>`.

@@ -332,11 +332,13 @@ const silentItems = (state) => state.records.filter((r) => r.fm.kind === "questi
 // question unless it has an open one already or one, answered or dropped, for the same last
 // heartbeat. An open item is `dropped` when its host is back: it holds no claims, or its newest
 // heartbeat (`beats`, from hostBeats) is not the item's last heartbeat and does not read silent
-// either. So one silence is one item however the clocks differ: a host whose every heartbeat
-// reads silent to the observer keeps the item it has, not a new one per heartbeat, and an
-// observer whose clock runs behind does not drop what another worker raised for the heartbeat
-// that is still the newest, which would keep that silence from being raised again. The
-// observer's own item is dropped: its worker runs. `raised` names the new ones.
+// either. So an open item stays while its host still reads silent to the observer, with no new
+// one per heartbeat, and an observer whose clock runs behind does not drop what another worker
+// raised for the heartbeat that is still the newest, which would keep that silence from being
+// raised again. The observer's own item is dropped: its worker runs. That is one item per
+// silence only while the hosts' clocks agree (SPEC 8.10): a host reported because its clock is
+// far behind drops the item at its own pass, and the observer raises the next for the newer
+// heartbeat. `raised` names the new ones.
 export function hostSilentWrites(state, silent, { owner, observer, beats = new Map() }) {
   const items = silentItems(state);
   const beatOf = (r) => LAST_BEAT.exec(r.body ?? "")?.[1] ?? null;
