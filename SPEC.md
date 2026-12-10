@@ -1164,7 +1164,10 @@ sh -c <command>`, with `{lane}` and `{base}` expanded first.
   `phase` is `implement`, `review`, `gate` or `publish`. `precheckRounds` counts the precheck
   fix rounds (13.6). `onBase` is present only while the lane is checked out at `base` for a
   rerun (8.4) and holds what to go back to: the lane's branch, or the commit when HEAD was
-  detached. `redOnBase` lists, during the gate phase, the commands that failed on the base too.
+  detached. `redOnBase` lists the commands the current gate phase passed as red on the base
+  (8.4). It is emptied when a gate phase starts and when the gate result is written; between
+  the two, through a fix round, it stays in the journal and nothing reads it, so a mark of an
+  earlier gate run never reaches a gate result.
   `gate` is the gate result of the run record (8.4).
 - Outcome `$LANEKIT_HOME/runs/<project>/<lane>.outcome.json`, written by the agent.
   Implement: `{ "status": "done" | "blocked", "summary": "...", "question": "..." }`. Review:
@@ -1286,27 +1289,65 @@ did nothing. An `own` lane without `worker` is refused. The scope options of thi
 - **gate**: fetch, rebase onto `origin/<landBranch>` (a conflict aborts the rebase, blocks
   the item naming the files and parks the work), run the `precheck` commands (13.6), then
   the `gate` commands under `wrap`. After a successful rebase `base` is the new
-  `origin/<landBranch>`. A failing precheck or gate command is run again once **alone**: under
-  every heavy slot (`heavy`, `heavy-2` to `heavy-N`, taken in that order and whatever the
-  command, 13.5), so no heavy command of another lane runs beside it. Green alone: the runner
-  notes `<precheck|gate> command passed when run again alone, after failing beside other work:
-  <command>` on the task (a `## Log` line as `lk note` writes it) and goes on. Red alone: still
-  holding the slots, it checks the lane out at `base` (detached, forced; the journal keeps the
-  branch in `onBase` until it is back; a stop or park goes back before it parks, and a tick
-  after a runner killed there goes back first), runs the command there and checks the task's
-  commits out again. Red on the base too: the failure is not the task's; the runner notes
-  `<precheck|gate> command fails on the base <short> too, so it is not the task's and was
-  passed: <command>` and goes on, and the gate result of the run record names it:
-  `pass(red on base <short>: <command>; precheck <command>)` (after the check set, as in
-  `pass(light; red on base ...)`), where a plain green gate is `pass`. Only the exit codes are
-  compared: a task that adds new failures to a command already red on the base passes too. No
-  command reads the mark; it is there for whoever reviews and lands the task. Green on the
-  base, or the lane cannot be checked out at `base`: a gate failure counts as a `fix` review
-  round, with the failing command and the last 200 lines of the lone run's output as findings
-  (a precheck failure as in 13.6). The runner log holds each run with its exit code. With `run.gate`
-  `false` (the default when the project has a `bundle` block) the `gate` commands are not run:
-  a green precheck goes to publish, and the run record says `gate=off`, or
-  `gate=off(red on base <short>: precheck <command>)` when a precheck command was passed
+  `origin/<landBranch>`. A red precheck or gate command becomes a fix round only when it is
+  the task's. The runner finds out with two reruns, and its log holds every run of them with
+  its exit code.
+  - **Alone.** The command is run again once under every heavy slot (`heavy`, `heavy-2` to
+    `heavy-N`, taken in that order and whatever the command, 13.5), so no heavy command of
+    another lane runs beside it. When the command starts with `lk exclusive` and names a lock
+    with `--name <x>` before its `--`, the runner takes `<x>` first, then the slots, and
+    names both as held, so the `lk exclusive` of the command runs its command directly. The
+    order is then that of every other holder, a named lock and then a heavy slot; the locks
+    are released in reverse. The locks that the commands before it in the list name this way
+    are taken with it, in the order of the list, because those commands run under the same
+    slots on the base. A named lock taken deeper in a command, in a script for example,
+    cannot be seen: such a command can wait on a holder that waits for a heavy slot, so put
+    the lock at the start of the command. Green alone: the runner notes `<precheck|gate>
+    command passed when run again alone, after failing beside other work: <command>` on the
+    task (a `## Log` line as `lk note` writes it) and goes on.
+  - **On the base.** Red alone: still holding the slots, the runner checks the lane out at
+    `base` (detached, forced; the journal keeps the branch in `onBase` until it is back; a
+    stop or park goes back before it parks, and a tick after a runner killed there goes back
+    first, before the sync, also a tick that then ends paused, offline, unassigned or short
+    of resources). There it runs the commands of the same list (precheck or gate) from the
+    first up to and including the red one: the red command may read what the earlier ones
+    leave in the tree, a build output for example, and on the base it must read the base's
+    output, not what the task's commits left there. Then it checks the task's commits out
+    again.
+    - Red on the base too, with an exit code below 126: the failure is not the task's. The
+      commands before it are run again on the task's commits, so that the tree holds the
+      task's output for the commands that follow; one of them that is red now is a failure
+      of that command as any other, with that run's output. Otherwise the runner notes
+      `<precheck|gate> command fails on the base <short> too, so it is not the task's and was
+      passed: <command>` and goes on, and the gate result of the run record names the
+      command: `pass(red on base <short>: precheck <command>; <command>)`, in the order the
+      commands were passed, so the precheck entries first (after the check set, as in
+      `pass(light; red on base ...)`), where a plain green gate is `pass`. The note is not
+      written again when the task's `## Log` already holds it for the same base and command.
+    - Green on the base: the failure is the task's.
+    - The base cannot tell, and the failure stays the task's, with a line in the runner log
+      that says why: a command before the red one is red on the base (the line names it);
+      the run on the base ended with an exit code of 126 or more, which is a command that
+      did not run to its end (the shell could not run it, or a signal ended it); or the lane
+      could not be checked out at `base`.
+    - The task has no commits of its own left on `base` (`HEAD` is `base`, as after a
+      rebase that dropped them): the run alone was a run on the base, and the lane is not
+      checked out again. The command is passed as above, with the note `<precheck|gate>
+      command fails on the base <short>, and the task has no commits of its own on it, so it
+      is not the task's and was passed: <command>`; with an exit code of 126 or more the
+      failure stays the task's.
+
+  Only the exit codes are compared. A task that adds new failures to a command already red on
+  the base passes too, and so does a command that is red on the base for another reason than
+  on the task, for example a script that only the task adds. No command reads the mark; it is
+  there for whoever reviews and lands the task. A failure that is the task's: a gate failure
+  counts as a `fix` review round, with the failing command and the last 200 lines of its
+  output (of the lone run, or of the run after the base) as findings; a precheck failure as
+  in 13.6. A command passed by a rerun counts as no round. A note of the runner is no change
+  of the item text: `bodyHash` follows it, so the next prompt does not say the item changed.
+  With `run.gate` `false` (the default when the project has a `bundle` block) the `gate`
+  commands are not run: a green precheck goes to publish, and the run record says `gate=off`,
+  or `gate=off(red on base <short>: precheck <command>)` when a precheck command was passed
   because it is red on the base too.
 - **publish**: `git push --force origin HEAD:refs/heads/review/<id>`; set the item to
   `review` with a run record appended to its body (lane, model, session ids, turns and cost
@@ -2767,8 +2808,8 @@ JSON holds `warnings`. The state change still happens.
 
 The runner runs the `precheck` commands itself in the `gate` phase, after the rebase and before
 the `gate` commands, and records the pass on the item. A failing command is first run again
-alone and then on the base (8.4); a failure that passes alone or also fails on the base is
-noted on the task and passed. A failure that remains the task's is fed back like a review
+alone and then, after the precheck commands before it, on the base (8.4); a failure that
+passes alone or also fails on the base is noted on the task and passed. A failure that remains the task's is fed back like a review
 finding: the phase returns to `implement` with `precheck failed: <command>` and the last 40
 lines as the finding. At most 2 such rounds are made (the count is separate from
 `run.reviewRounds` and kept in the journal); a third failure moves the item to `needs-input`

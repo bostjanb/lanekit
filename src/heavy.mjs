@@ -35,18 +35,36 @@ export async function hold(heavy, line, { onWait = tell, between } = {}) {
   return { release, env: envWith(HEAVY_LOCK) };
 }
 
-// Every heavy slot, in order, whatever the command: no heavy command runs beside it.
-export async function holdAlone(heavy, line, { onWait = tell, between } = {}) {
+// The lock a command line names at its start: `lk exclusive --name <x> ... -- <command>`.
+// A lock taken deeper in the line, or inside a script, cannot be seen.
+export function namedLock(line) {
+  const words = line.trim().split(/\s+/);
+  if (words[0] !== "lk" || words[1] !== "exclusive") return null;
+  for (let i = 2; i < words.length && words[i] !== "--"; i++) {
+    const name = words[i] === "--name" ? words[i + 1] : words[i].startsWith("--name=") ? words[i].slice("--name=".length) : null;
+    if (name != null) return /^[a-z0-9][a-z0-9._-]*$/.test(name) ? name : null;
+  }
+  return null;
+}
+
+// Every heavy slot, in order, whatever the command: no heavy command runs beside it. The
+// locks `named` (those the commands run under it name at their start) are taken first, in
+// the order given, so the order is that of every other holder: a named lock, then a heavy
+// slot. The environment names every lock taken, so a nested lk exclusive does not wait for
+// itself.
+export async function holdAlone(heavy, line, { onWait = tell, between, named = [] } = {}) {
   if (heldNames().includes(HEAVY_LOCK)) return { release: () => {}, env: process.env };
+  const slots = slotNames(heavy.slots);
+  const names = [...new Set([...named.filter((n) => !slots.includes(n)), ...slots])].filter((n) => !heldNames().includes(n));
   const held = [];
   const release = () => held.splice(0).reverse().forEach((r) => r());
   try {
-    for (const name of slotNames(heavy.slots)) held.push(await waitLock(heavy.home, name, { info: holderInfo(heavy, line), onWait, between }));
+    for (const name of names) held.push(await waitLock(heavy.home, name, { info: holderInfo(heavy, line), onWait, between }));
   } catch (e) {
     release();
     throw e;
   }
-  return { release, env: envWith(HEAVY_LOCK) };
+  return { release, env: names.reduce((env, name) => envWith(name, env), process.env) };
 }
 
 export function runChild(argv, env) {

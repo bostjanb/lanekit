@@ -56,7 +56,16 @@ and command behaviour may change between minor versions.
   owner. A command passed because it is red on the base too shows in the run record as
   `gate=pass(red on base <short>: <command>)`, or `gate=off(red on base ...)` when no gate
   runs (`run.gate` off); only exit codes are compared, so new failures
-  added to a command already red on the base are not caught there.
+  added to a command already red on the base are not caught there. On the base the worker
+  runs the commands of the list up to the red one, so the red command reads the base's build
+  output and not the task's, and runs the earlier ones again on the task's commits before it
+  goes on. The failure stays the task's when the base cannot tell: an earlier command is red
+  there, the run there ends with exit code 126 or more, or the lane cannot be checked out. A
+  task with no commits of its own left on the base has its red command passed as red on the
+  base. A command that starts with `lk exclusive --name <x>` has `<x>` taken before the heavy slots
+  for these reruns, as every other holder takes them. A tick after a worker killed on the
+  base goes back to the task's commits first, also when it is paused. The notes are written
+  once per base and command and do not make the next prompt say the item text changed.
 - `lk status`, the status page and the team report list a lane only while it is registered on
   this machine, has a heartbeat record or holds a claim. An actor that only the history of the
   store names, such as a removed lane or a bare machine name, no longer shows as an idle lane;

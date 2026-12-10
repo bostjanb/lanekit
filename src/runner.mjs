@@ -13,7 +13,7 @@ import { Refused } from "./errors.mjs";
 import { Stopped, checkpoint, exec, live } from "./exec.mjs";
 import { git, gitTry } from "./git.mjs";
 import { claimedTasks, laneBusy, machineClaims, ownCheckout, workerLane } from "./lanes.mjs";
-import { appendLog as appendItemLog, asList, getRecord, saveOne } from "./items.mjs";
+import { appendLog as appendItemLog, asList, getRecord, logLines, saveOne } from "./items.mjs";
 import { run as reconcile } from "./commands/reconcile.mjs";
 import { run as parkTask } from "./commands/park.mjs";
 import { appendLog, readJournal, readLaneState, runFiles, writeJournal } from "./journal.mjs";
@@ -25,7 +25,7 @@ import { writeStatusPage } from "./status-page.mjs";
 import { resolveModel } from "./tiers.mjs";
 import { shortOf } from "./resources.mjs";
 import { expandCommand } from "./shell.mjs";
-import { agentEnv, heavyOf, hold, holdAlone } from "./heavy.mjs";
+import { agentEnv, heavyOf, hold, holdAlone, namedLock } from "./heavy.mjs";
 import { FULL_SET, profileRefusal } from "./profile.mjs";
 import { survey } from "./bundle.mjs";
 import { waitingLine } from "./lock.mjs";
@@ -379,6 +379,9 @@ async function review(t, j) {
 }
 
 const PRECHECK_ROUNDS = 2;
+// From this exit code up a command did not run to its own end: the shell could not run it
+// (126, 127) or a signal ended it (128 and up).
+const NOT_COMPLETED = 126;
 
 async function execLine(t, line, merge = false, alone = null) {
   const held = alone ? { env: alone.env, release: () => {} } : await hold(heavyOf(t.ctx), line, { onWait: (holder) => t.log(waitingLine(holder)), between: checkpoint });
@@ -389,21 +392,34 @@ async function execLine(t, line, merge = false, alone = null) {
   }
 }
 
-function noteTask(t, j, text) {
+// A line in the item's ## Log from the runner. With `once`, a note the log already holds is
+// not written again. The journal's hash of the item text follows the note, so the next
+// prompt does not call the runner's own line a change of the item text.
+function noteTask(t, j, text, { once = false } = {}) {
   t.log(text);
   try {
+    if (once && logLines(itemRecord(t, j.id)?.body).some((l) => l.endsWith(`: ${text}`))) return;
     const line = `- ${new Date().toISOString().slice(0, 10)} ${t.ctx.actor}: ${text}`;
+    let before;
+    let after;
     t.ctx.store.write((state) => {
       const rec = getRecord(state, j.id);
-      return saveOne(state, { ...rec, body: appendItemLog(rec.body, line) }, `note(${j.id}): ${text.length > 60 ? `${text.slice(0, 57)}...` : text}`);
+      before = rec.body;
+      after = appendItemLog(rec.body, line);
+      return saveOne(state, { ...rec, body: after }, `note(${j.id}): ${text.length > 60 ? `${text.slice(0, 57)}...` : text}`);
     });
+    if (hash(before) === j.bodyHash) {
+      j.bodyHash = hash(after);
+      save(t, j);
+    }
   } catch (e) {
     t.log(`note on ${j.id} failed: ${e.message.split("\n")[0]}`);
   }
 }
 
-// Back to the task's commits after a run on the base, and at the next tick after a runner
-// killed there. A stop or park comes through the finally of runOnBase, so it is back already.
+// Back to the task's commits after a run on the base, and first thing in the next tick after
+// a runner killed there. A stop or park comes through the finally of runOnBase, so it is
+// back already.
 function backFromBase(t, j) {
   if (!j.onBase) return;
   lanGit(t, ["checkout", "--quiet", "--force", j.onBase]);
@@ -411,38 +427,89 @@ function backFromBase(t, j) {
   save(t, j);
 }
 
-// The command run in the lane checked out at `base`, or null when that cannot be done.
+// Runs `run` with the lane checked out, detached and forced, at the base, and goes back to
+// the task's commits. null when the lane could not be checked out there.
 async function runOnBase(t, j, run) {
   const head = lanGit(t, ["rev-parse", "HEAD"]).trim();
-  if (!j.base || head === j.base) return null;
   j.onBase = lanTry(t, ["symbolic-ref", "--quiet", "--short", "HEAD"]).stdout.trim() || head;
   save(t, j);
+  const out = lanTry(t, ["checkout", "--quiet", "--force", "--detach", j.base]);
+  if (out.code !== 0) {
+    t.log(`could not check out the base ${j.base.slice(0, 7)}: ${out.stderr.trim().split("\n")[0]}`);
+    if (lanGit(t, ["rev-parse", "HEAD"]).trim() !== head) backFromBase(t, j);
+    else {
+      // git moves HEAD last: the lane is still at the task's commits, the tree may not be.
+      lanTry(t, ["checkout", "--quiet", "--force", j.onBase]);
+      delete j.onBase;
+      save(t, j);
+    }
+    return null;
+  }
   try {
-    if (lanTry(t, ["checkout", "--quiet", "--force", "--detach", j.base]).code !== 0) return null;
     return await run();
   } finally {
     backFromBase(t, j);
   }
 }
 
-// A red precheck or gate command is the task's only when it is red again alone, under every
-// heavy slot, and green on the base (SPEC 8.4). Returns the failing run, or null to go on.
-async function redAgain(t, j, what, line, merge) {
+// A red command, entry `at` of the precheck or gate list `lines` (SPEC 8.4). Returns null
+// when the task goes on, or the failure that is the task's: `{ line, r }`.
+async function redAgain(t, j, what, lines, at, merge) {
+  const line = lines[at];
+  const upTo = lines.slice(0, at + 1);
   t.log(`${what} failed: ${line}; running it again alone under the heavy lock`);
-  const alone = await holdAlone(heavyOf(t.ctx), line, { onWait: (holder) => t.log(waitingLine(holder)), between: checkpoint });
+  const alone = await holdAlone(heavyOf(t.ctx), line, {
+    onWait: (holder) => t.log(waitingLine(holder)),
+    between: checkpoint,
+    named: upTo.map(namedLock).filter(Boolean),
+  });
+  const run = async (how, l) => {
+    const r = await execLine(t, l, merge, alone);
+    appendLog(t.files.log, `${what} ${how} ${l} -> ${r.code}\n${r.stdout}${r.stderr}`);
+    return r;
+  };
   try {
-    const again = await execLine(t, line, merge, alone);
-    appendLog(t.files.log, `${what} alone ${line} -> ${again.code}\n${again.stdout}${again.stderr}`);
+    const again = await run("alone", line);
     if (again.code === 0) {
       noteTask(t, j, `${what} command passed when run again alone, after failing beside other work: ${line}`);
       return null;
     }
-    const base = await runOnBase(t, j, () => execLine(t, line, merge, alone));
-    if (base === null) return again;
+    const mine = { line, r: again };
+    if (!j.base) return mine;
     const short = j.base.slice(0, 7);
-    appendLog(t.files.log, `${what} on base ${short} ${line} -> ${base.code}\n${base.stdout}${base.stderr}`);
-    if (base.code === 0) return again;
-    noteTask(t, j, `${what} command fails on the base ${short} too, so it is not the task's and was passed: ${line}`);
+    const cannotTell = (why) => {
+      t.log(`${what}: cannot tell whether ${line} fails on the base ${short} too, so the failure stays the task's: ${why}`);
+      return mine;
+    };
+    let note = `${what} command fails on the base ${short} too, so it is not the task's and was passed: ${line}`;
+    if (lanGit(t, ["rev-parse", "HEAD"]).trim() === j.base) {
+      // No commit of the task is left on the base: the run alone was a run on the base.
+      if (again.code >= NOT_COMPLETED) return cannotTell(`the run did not complete (exit ${again.code})`);
+      note = `${what} command fails on the base ${short}, and the task has no commits of its own on it, so it is not the task's and was passed: ${line}`;
+    } else {
+      // The commands before it run on the base first: the base's output for it to read, not
+      // what the task's commits left in the tree.
+      const base = await runOnBase(t, j, async () => {
+        for (const earlier of upTo.slice(0, -1)) {
+          const r = await run(`on base ${short}`, earlier);
+          if (r.code !== 0) return { earlier, code: r.code };
+        }
+        return run(`on base ${short}`, line);
+      });
+      if (base === null) return cannotTell("the lane could not be checked out at the base");
+      if (base.earlier !== undefined) return cannotTell(`the earlier command ${base.earlier} is red on the base (exit ${base.code})`);
+      if (base.code >= NOT_COMPLETED) return cannotTell(`the run on the base did not complete (exit ${base.code})`);
+      if (base.code === 0) return mine;
+      // Back on the task's commits the tree holds the base's output of the earlier commands:
+      // they run again for the commands that follow. One that is red now is a failure as any.
+      for (const earlier of upTo.slice(0, -1)) {
+        const r = await run("again after the base", earlier);
+        if (r.code === 0) continue;
+        t.log(`${what} failed when run again after the base: ${earlier}`);
+        return { line: earlier, r };
+      }
+    }
+    noteTask(t, j, note, { once: true });
     j.redOnBase = [...(j.redOnBase ?? []), what === "gate" ? line : `${what} ${line}`];
     save(t, j);
     return null;
@@ -453,14 +520,14 @@ async function redAgain(t, j, what, line, merge) {
 
 async function precheck(t, j) {
   if (t.ctx.project.precheck.length) t.activity(PRECHECKING(j.id));
-  for (const command of t.ctx.project.precheck) {
-    const line = expandCommand(command, t.ctx.lane.name, t.target);
-    let r = await execLine(t, line, true);
+  const lines = t.ctx.project.precheck.map((command) => expandCommand(command, t.ctx.lane.name, t.target));
+  for (const [at, line] of lines.entries()) {
+    const r = await execLine(t, line, true);
     appendLog(t.files.log, `precheck ${line} -> ${r.code}\n${r.stdout}`);
     if (r.code === 0) continue;
-    r = await redAgain(t, j, "precheck", line, true);
-    if (r === null) continue;
-    const finding = `precheck failed: ${line}${tailOf(r.stdout) ? `\n${tailOf(r.stdout)}` : ""}`;
+    const red = await redAgain(t, j, "precheck", lines, at, true);
+    if (red === null) continue;
+    const finding = `precheck failed: ${red.line}${tailOf(red.r.stdout) ? `\n${tailOf(red.r.stdout)}` : ""}`;
     j.precheckRounds = (j.precheckRounds ?? 0) + 1;
     if (j.precheckRounds > PRECHECK_ROUNDS) return blockAndPark(t, j, `${finding}\n(gave up after ${PRECHECK_ROUNDS} fix rounds)`);
     j.findings = [finding];
@@ -499,15 +566,15 @@ async function gate(t, j) {
     save(t, j);
     return "next";
   }
-  for (const command of t.ctx.project.gate) {
-    const line = expandCommand(command, t.ctx.lane.name, t.target);
-    let r = await execLine(t, line);
+  const lines = t.ctx.project.gate.map((command) => expandCommand(command, t.ctx.lane.name, t.target));
+  for (const [at, line] of lines.entries()) {
+    const r = await execLine(t, line);
     appendLog(t.files.log, `gate ${line} -> ${r.code}\n${r.stdout}${r.stderr}`);
     if (r.code === 0) continue;
-    r = await redAgain(t, j, "gate", line, false);
-    if (r === null) continue;
-    j.gate = `fail: ${line}`;
-    return fixRound(t, j, [`gate command failed: ${line}\n${tailLines(`${r.stdout}${r.stderr}`, 200)}`], `gate failed (${line})`);
+    const red = await redAgain(t, j, "gate", lines, at, false);
+    if (red === null) continue;
+    j.gate = `fail: ${red.line}`;
+    return fixRound(t, j, [`gate command failed: ${red.line}\n${tailLines(`${red.r.stdout}${red.r.stderr}`, 200)}`], `gate failed (${red.line})`);
   }
   const marks = [
     ...(t.ctx.project.checkSet && t.ctx.project.checkSet !== "full" ? [t.ctx.project.checkSet] : []),
@@ -692,6 +759,10 @@ function idleWork(t, state) {
 async function locked(t) {
   const { ctx, files } = t;
   const { store, machine, lane, actor, home, project } = ctx;
+  // A runner killed while the lane was on the base (SPEC 8.4): the lane goes back to the
+  // task's commits before anything else, also in a tick that ends early below.
+  const left = readJournal(files.journal);
+  if (left?.onBase) backFromBase(t, left);
   try {
     store.sync();
   } catch (e) {
@@ -738,7 +809,6 @@ async function locked(t) {
         `journal ${files.journal} was written by agent ${journal.agent} but the machine file selects ${t.agent.name}; select ${journal.agent} again to finish it or delete the journal to discard that run`,
       );
     }
-    backFromBase(t, journal);
     const rec = state.byId.get(journal.id);
     if (rec?.fm.state === "claimed" && rec.fm.claimed_by === actor) {
       // the journal and the store agree

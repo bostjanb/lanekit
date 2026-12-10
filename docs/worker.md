@@ -51,9 +51,9 @@ flowchart TD
   rv -->|pass| gate["precheck and gate<br>(precheck only with run.gate off)"]
   gate -->|red| alone["run the red command again<br>alone, under every heavy slot"]
   alone -->|green: noted| gate
-  alone -->|red| onbase["run it on the base<br>the task was rebased onto"]
+  alone -->|red| onbase["run the list up to it on the base<br>the task was rebased onto"]
   onbase -->|"red there too: noted"| gate
-  onbase -->|green| phase
+  onbase -->|"green, or the base cannot tell"| phase
   gate -->|green| publish["publish to review/&lt;id&gt;<br>task state: review"]
   phase -->|"blocked, or out of attempts"| park["park the work,<br>task state: needs-input"]
 ```
@@ -66,9 +66,22 @@ When a task stops:
 - Any other failure is tried `run.attempts` times (3 by default), then the task is `needs-input` and parked the same way.
 - The agent asks a question (`lk block`): the task waits for its answer. With `unansweredPolicy` `next`, the default, the lane goes on with the next task; with `wait` it starts nothing until the answer.
 - A usage limit pauses the machine until the time the limit resets, or `limitSleepSec` later. It does not count as an attempt.
-- A precheck or gate command fails: before that counts against the task, the worker runs the command once more **alone**, holding every heavy slot so no heavy command of another lane runs beside it. Green alone, the task goes on with the note `<precheck|gate> command passed when run again alone, after failing beside other work: <command>`. Red alone, the worker checks the lane out at the base the task was rebased onto and runs the command there. Red on the base too, the failure is not the task's: the task goes on with the note `<precheck|gate> command fails on the base <short> too, so it is not the task's and was passed: <command>`, and the run record shows it as `gate=pass(red on base <short>: <command>)` (`gate=off(...)` without a gate run). Only exit codes are compared, so read `red on base` in the run record when you review: new failures in a command already red on the base are not caught there. Green on the base, the failure is the task's: the command and the end of its output go back to the agent as a fix round. A precheck failing after two such fix rounds, or a gate failing after `run.reviewRounds` fix rounds (2 by default, shared with the review), makes the task `needs-input`. The worker's log holds each run with its exit code.
+- A precheck or gate command is red and the failure is the task's ([below](#a-red-precheck-or-gate-command)): the command and the end of its output go back to the agent as a fix round. A precheck failing after two such fix rounds, or a gate failing after `run.reviewRounds` fix rounds (2 by default, shared with the review), makes the task `needs-input` and parks the work.
 
-In each case the lane is reset and the worker goes on.
+Whenever a task ends as `needs-input`, the lane is reset and the worker goes on.
+
+### A red precheck or gate command
+
+A red command counts against the task only when the failure is the task's. The worker finds out with two reruns, and its log holds every run with its exit code.
+
+1. **Alone.** The worker runs the command once more holding every heavy slot, so no heavy command of another lane runs beside it. Green now, the task goes on with the note `<precheck|gate> command passed when run again alone, after failing beside other work: <command>`.
+2. **On the base.** Red again, the worker checks the lane out at the base the task was rebased onto and runs the commands of the same list (precheck or gate) from the first up to the red one. The earlier commands run too because the red one may read what they leave in the tree, a build output for example: on the base it has to read the base's output, not the task's. Green on the base, the failure is the task's. Red on the base too, it is not: back on the task's commits the worker runs the earlier commands again, so the tree holds the task's output for the commands that follow, and the task goes on with the note `<precheck|gate> command fails on the base <short> too, so it is not the task's and was passed: <command>`. The run record shows it as `gate=pass(red on base <short>: <command>)` (`gate=off(...)` without a gate run).
+
+The base cannot always tell. The failure stays the task's, and the log says why, when a command before the red one is red on the base, when the run on the base ends with exit code 126 or more (the command could not be run, or a signal ended it), or when the lane cannot be checked out at the base. An earlier command that is red when it runs again after the base is a failure like any other. A task whose commits are all in the base already has nothing to compare: its red command was run on the base, and is passed as red on the base.
+
+Only exit codes are compared, so read `red on base` in the run record when you review. New failures in a command already red on the base are not caught there, and a command that is red on the base for another reason than on the task, for example a script only the task adds, is passed too.
+
+Put a named lock at the start of the command: `lk exclusive --name <x> -- <command>`. The reruns then take `<x>` before the heavy slots, the order every other holder uses. A named lock taken inside a script is not seen, and the rerun can then wait on a holder that itself waits for a heavy slot.
 
 With a `bundle` block in the project settings the worker does not run the full `gate` per task: a green `precheck` publishes the task for review, and the bundle gate is the one full gate, which splits a red bundle to find the red task. `run.gate` says otherwise: `true` gates each task as well, `false` skips the gate without a bundle block too.
 

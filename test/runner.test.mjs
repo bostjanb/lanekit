@@ -8,6 +8,7 @@ import { parseVmStat } from "../src/resources.mjs";
 import { git, lk, lkIn, lkOk, lkOkIn, lkSpawn, makeLane, projectRepo, setup, storeDir, waitFor, writeMachine } from "./helpers.mjs";
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-claude.mjs");
+const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "lk.mjs");
 
 function world({ steps = [], gate = [], run = {}, runner = {}, tasks = 1, extra = {}, reviewPrompt = false } = {}) {
   const env = setup();
@@ -63,6 +64,13 @@ const within = async (spawned, ms = 15000) => {
     clearTimeout(timer);
   }
 };
+// One tick as a child of its own, killed after `ms`: a tick that would never end fails its test.
+const tickWithin = async (w, ms = 60000) => {
+  const r = await within(lkSpawn(w.env, w.lane, ["run", "--once"]), ms);
+  assert.equal(r.status, 0, `${r.signal ?? ""}${r.stderr}${r.stdout}`);
+  return r.stdout;
+};
+const runLog = (w) => fs.readFileSync(path.join(w.home, "runs", "demo", "s.log"), "utf8");
 const done = { commit: [{ file: "a.txt" }], outcome: { status: "done", summary: "ok" } };
 const pass = { outcome: { verdict: "pass", findings: [] } };
 
@@ -608,9 +616,11 @@ test("a gate command of the runner that matches runner.heavy waits for the machi
   await hold.done;
 });
 
-test("a precheck or gate command that fails on the base too is noted on the task and passed, without a fix round", () => {
+// The second rerun of this tick waits for the heavy slot: the tick is a child with a time limit,
+// so a slot the first rerun did not release fails the test instead of holding the suite.
+test("a precheck or gate command that fails on the base too is noted on the task and passed, without a fix round", { timeout: 90000 }, async () => {
   const w = world({ steps: [done], gate: ["echo gate-red; exit 1"], extra: { precheck: ["echo pre-red; exit 1"] } });
-  assert.match(tick(w), /tick: finished DEMO-0001/);
+  assert.match(await tickWithin(w), /tick: finished DEMO-0001/);
   assert.equal(state(w), "review");
   assert.equal(calls(w).length, 1);
   assert.match(item(w), /^- \d{4}-\d\d-\d\d m:s: precheck command fails on the base [0-9a-f]{7} too, so it is not the task's and was passed: echo pre-red; exit 1$/m);
@@ -737,6 +747,258 @@ test("a park while the lane is on the base keeps the task's commits on the wip r
   assert.equal(git(w.origin, "show", "refs/wip/m/s/DEMO-0001:a.txt"), "x\n");
   assert.equal(fs.existsSync(journalPath(w)), false);
   laneClean(w);
+});
+
+test("a gate command green on the base only by its own output there is the task's: the earlier commands run on the base first", { timeout: 90000 }, async () => {
+  const w = world({
+    steps: [
+      { commit: [{ file: "src.txt", text: "bad\n" }], outcome: done.outcome },
+      { commit: [{ file: "src.txt", text: "good again\n" }], outcome: done.outcome },
+    ],
+    gate: ["cp src.txt dist.out", "grep -q good dist.out"],
+  });
+  fs.writeFileSync(path.join(w.env.proj, "src.txt"), "good\n");
+  fs.writeFileSync(path.join(w.env.proj, ".gitignore"), "dist.out\n");
+  git(w.env.proj, "add", "-A");
+  git(w.env.proj, "commit", "-q", "-m", "a source and its ignored output");
+  git(w.env.proj, "push", "-q", "origin", "main");
+  assert.match(await tickWithin(w), /tick: finished DEMO-0001/);
+  assert.equal(state(w), "review");
+  const c = calls(w);
+  assert.equal(c.length, 2);
+  assert.match(c[1].prompt, /gate command failed: grep -q good dist\.out/);
+  assert.match(item(w), /gate=pass$/m);
+  assert.doesNotMatch(item(w), /fails on the base/);
+  const log = runLog(w);
+  assert.match(log, /gate on base [0-9a-f]{7} cp src\.txt dist\.out -> 0\n/);
+  assert.match(log, /gate on base [0-9a-f]{7} grep -q good dist\.out -> 0\n/);
+  assert.equal(git(w.origin, "show", "refs/heads/review/DEMO-0001:src.txt"), "good again\n");
+});
+
+test("an earlier command red on the base: the base cannot tell, the failure stays the task's and the log names the command", { timeout: 90000 }, async () => {
+  const w = world({ steps: [done, { commit: [{ file: "b.txt" }], outcome: done.outcome }], gate: ["test -f a.txt", "test -f b.txt"] });
+  assert.match(await tickWithin(w), /tick: finished DEMO-0001/);
+  assert.equal(state(w), "review");
+  const c = calls(w);
+  assert.equal(c.length, 2);
+  assert.match(c[1].prompt, /gate command failed: test -f b\.txt/);
+  assert.match(item(w), /gate=pass$/m);
+  assert.doesNotMatch(item(w), /fails on the base/);
+  const log = runLog(w);
+  assert.match(log, /gate on base [0-9a-f]{7} test -f a\.txt -> 1\n/);
+  assert.doesNotMatch(log, /gate on base [0-9a-f]{7} test -f b\.txt/);
+  assert.match(log, /gate: cannot tell whether test -f b\.txt fails on the base [0-9a-f]{7} too, so the failure stays the task's: the earlier command test -f a\.txt is red on the base \(exit 1\)/);
+});
+
+test("after a command red on the base the earlier commands run again on the task's commits, for the commands that follow", { timeout: 90000 }, async () => {
+  const w = world({
+    steps: [{ commit: [{ file: "src.txt", text: "task\n" }], outcome: done.outcome }],
+    gate: ["cp src.txt dist.out", "echo base-red; exit 1", "grep -q task dist.out"],
+  });
+  fs.writeFileSync(path.join(w.env.proj, "src.txt"), "base\n");
+  fs.writeFileSync(path.join(w.env.proj, ".gitignore"), "dist.out\n");
+  git(w.env.proj, "add", "-A");
+  git(w.env.proj, "commit", "-q", "-m", "a source and its ignored output");
+  git(w.env.proj, "push", "-q", "origin", "main");
+  assert.match(await tickWithin(w), /tick: finished DEMO-0001/);
+  assert.equal(state(w), "review");
+  assert.equal(calls(w).length, 1);
+  assert.match(item(w), /gate=pass\(red on base [0-9a-f]{7}: echo base-red; exit 1\)$/m);
+  const log = runLog(w);
+  assert.match(log, /gate on base [0-9a-f]{7} cp src\.txt dist\.out -> 0\n/);
+  assert.match(log, /gate on base [0-9a-f]{7} echo base-red; exit 1 -> 1\n/);
+  assert.match(log, /gate again after the base cp src\.txt dist\.out -> 0\n/);
+  assert.equal(fs.readFileSync(path.join(w.lane, "dist.out"), "utf8"), "task\n");
+});
+
+test("an earlier command that is red when run again after the base is a failure as any: a fix round, no note, no mark", { timeout: 90000 }, async () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "lk-again-"));
+  // Green on the base and once on the task's commits, red on those from the second run on, green with b.txt.
+  const flaky = `test -f b.txt && exit 0; test -f a.txt || exit 0; n=$(cat ${scratch}/n 2>/dev/null || echo 0); echo $((n + 1)) > ${scratch}/n; test $n -lt 1 || { echo second-run-red; exit 1; }`;
+  const w = world({ steps: [done, { commit: [{ file: "b.txt" }], outcome: done.outcome }], gate: [flaky, "echo base-red; exit 1"] });
+  assert.match(await tickWithin(w), /tick: finished DEMO-0001/);
+  assert.equal(state(w), "review");
+  const c = calls(w);
+  assert.equal(c.length, 2);
+  assert.match(c[1].prompt, /gate command failed: test -f b\.txt && exit 0; [^\n]*\nsecond-run-red/);
+  assert.doesNotMatch(c[1].prompt, /gate command failed: echo base-red/);
+  assert.match(runLog(w), /gate failed when run again after the base: test -f b\.txt && exit 0/);
+  // The note and the mark are those of the second gate run, where the earlier command stayed green.
+  assert.equal(item(w).match(/gate command fails on the base/g).length, 1);
+  assert.match(item(w), /gate=pass\(red on base [0-9a-f]{7}: echo base-red; exit 1\)$/m);
+});
+
+test("a base run that did not complete cannot tell: a command ended by a signal there stays the task's failure", { timeout: 90000 }, async () => {
+  const w = world({
+    steps: [done, { commit: [{ file: "b.txt" }], outcome: done.outcome }],
+    gate: ["test -f b.txt && exit 0; if [ -f a.txt ]; then echo task-red; exit 1; fi; kill -9 $$"],
+  });
+  assert.match(await tickWithin(w), /tick: finished DEMO-0001/);
+  assert.equal(state(w), "review");
+  const c = calls(w);
+  assert.equal(c.length, 2);
+  assert.match(c[1].prompt, /gate command failed: test -f b\.txt && exit 0; [^\n]*\ntask-red/);
+  assert.match(item(w), /gate=pass$/m);
+  assert.doesNotMatch(item(w), /fails on the base/);
+  assert.match(runLog(w), /cannot tell whether test -f b\.txt [^\n]* fails on the base [0-9a-f]{7} too, so the failure stays the task's: the run on the base did not complete \(exit 128\)/);
+});
+
+test("a lane that cannot be checked out at the base: the failure stays the task's", { timeout: 90000 }, async () => {
+  const lock = '"$(git rev-parse --git-dir)/index.lock"';
+  const w = world({
+    steps: [done, { shell: `rm -f ${lock}`, commit: [{ file: "b.txt" }], outcome: done.outcome }],
+    gate: [`if [ -f a.txt ] && [ ! -f b.txt ]; then touch ${lock}; echo task-red; exit 1; fi`],
+  });
+  assert.match(await tickWithin(w), /tick: finished DEMO-0001/);
+  assert.equal(state(w), "review");
+  const c = calls(w);
+  assert.equal(c.length, 2);
+  assert.match(c[1].prompt, /gate command failed: if \[ -f a\.txt \][^\n]*\ntask-red/);
+  assert.match(item(w), /gate=pass$/m);
+  assert.doesNotMatch(item(w), /fails on the base/);
+  const log = runLog(w);
+  assert.match(log, /could not check out the base [0-9a-f]{7}: /);
+  assert.match(log, /so the failure stays the task's: the lane could not be checked out at the base/);
+  assert.doesNotMatch(log, /gate on base/);
+});
+
+test("the base is checked out over what the command left in the lane: a changed tracked file does not stand in the way", { timeout: 90000 }, async () => {
+  const w = world({ steps: [done], gate: ["echo more >> a.txt; exit 1"] });
+  assert.match(await tickWithin(w), /tick: finished DEMO-0001/);
+  assert.equal(state(w), "review");
+  assert.equal(calls(w).length, 1);
+  assert.match(item(w), /gate=pass\(red on base [0-9a-f]{7}: echo more >> a\.txt; exit 1\)$/m);
+  assert.equal(git(w.origin, "show", "refs/heads/review/DEMO-0001:a.txt"), "x\n");
+  laneClean(w);
+});
+
+test("a mark of an earlier gate run does not reach the gate result after a fix round", { timeout: 90000 }, async () => {
+  const w = world({
+    steps: [done, { commit: [{ file: "b.txt" }, { file: "c.txt" }], outcome: done.outcome }],
+    gate: ["test -f c.txt", "test ! -f a.txt || test -f b.txt"],
+  });
+  assert.match(await tickWithin(w), /tick: finished DEMO-0001/);
+  assert.equal(state(w), "review");
+  assert.equal(calls(w).length, 2);
+  // The first gate run passed `test -f c.txt` as red on the base; the second finds it green.
+  assert.equal(item(w).match(/gate command fails on the base [0-9a-f]{7} too[^\n]*: test -f c\.txt$/gm).length, 1);
+  assert.match(item(w), /gate=pass$/m);
+});
+
+test("the run on the base holds the heavy slots", { timeout: 90000 }, async () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "lk-slots-"));
+  const w = world({ steps: [done], gate: [`if [ -f a.txt ]; then exit 1; fi; ls "$LANEKIT_HOME/locks" > ${scratch}/locks; echo "$LANEKIT_EXCLUSIVE_HELD" > ${scratch}/held; exit 1`] });
+  assert.match(await tickWithin(w), /tick: finished DEMO-0001/);
+  assert.equal(state(w), "review");
+  assert.match(fs.readFileSync(`${scratch}/locks`, "utf8"), /^heavy$/m);
+  assert.equal(fs.readFileSync(`${scratch}/held`, "utf8").trim(), "heavy");
+  assert.equal(fs.existsSync(path.join(w.home, "locks", "heavy")), false);
+});
+
+test("a command passed as red on the base is no review round, and its note is written once for a base", { timeout: 90000 }, async () => {
+  const w = world({
+    steps: [done, { commit: [{ file: "b.txt" }], outcome: done.outcome }],
+    gate: ["echo base-red; exit 1", "test ! -f a.txt || test -f b.txt"],
+    run: { reviewRounds: 1 },
+  });
+  assert.match(await tickWithin(w), /tick: finished DEMO-0001/);
+  assert.equal(state(w), "review");
+  assert.equal(calls(w).length, 2);
+  assert.equal(item(w).match(/gate command fails on the base/g).length, 1);
+  assert.equal(runLog(w).match(/gate command fails on the base/g).length, 2);
+  assert.match(item(w), /gate=pass\(red on base [0-9a-f]{7}: echo base-red; exit 1\)$/m);
+});
+
+test("with the gate on, a precheck command red on the base is named in the gate result", { timeout: 90000 }, async () => {
+  const w = world({ steps: [done], gate: ["true"], extra: { precheck: ["echo pre-red; exit 1"] } });
+  assert.match(await tickWithin(w), /tick: finished DEMO-0001/);
+  assert.equal(state(w), "review");
+  assert.equal(calls(w).length, 1);
+  assert.match(item(w), /gate=pass\(red on base [0-9a-f]{7}: precheck echo pre-red; exit 1\)$/m);
+});
+
+test("a task with no commits of its own left on the base: a red command was run on the base, so it is passed", { timeout: 90000 }, async () => {
+  const upstream = "echo x > a.txt && git add -A && git commit -qm 'feat: a upstream' && git push -q origin HEAD:main && git reset -q --hard HEAD~1";
+  const w = world({ steps: [{ shell: upstream, ...done }], gate: ["echo always-red; exit 1"] });
+  assert.match(await tickWithin(w), /tick: finished DEMO-0001/);
+  assert.equal(state(w), "review");
+  assert.equal(calls(w).length, 1);
+  assert.match(item(w), /^- \d{4}-\d\d-\d\d m:s: gate command fails on the base [0-9a-f]{7}, and the task has no commits of its own on it, so it is not the task's and was passed: echo always-red; exit 1$/m);
+  assert.match(item(w), /gate=pass\(red on base [0-9a-f]{7}: echo always-red; exit 1\)$/m);
+  const log = runLog(w);
+  assert.match(log, /gate alone echo always-red; exit 1 -> 1\n/);
+  assert.doesNotMatch(log, /gate on base/);
+});
+
+test("a paused tick after a runner killed on the base still takes the lane back to the task's commits", { timeout: 90000 }, async () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "lk-onbase-"));
+  const w = world({ steps: [done], gate: [baseHangGate(scratch)] });
+  const run = lkSpawn(w.env, w.lane, ["run", "--once"]);
+  await waitFor(() => fs.existsSync(`${scratch}/base.pid`), "the gate on the base");
+  run.child.kill("SIGKILL");
+  await run.done;
+  try {
+    process.kill(Number(fs.readFileSync(`${scratch}/base.pid`, "utf8")), "SIGKILL");
+  } catch {}
+  assert.equal(journal(w).onBase, "lane/s");
+  assert.equal(git(w.lane, "rev-parse", "HEAD").trim(), journal(w).base);
+  lkOk(w.env, ["pause", "--reason", "deploy window"]);
+  assert.match(await tickWithin(w), /paused/);
+  assert.equal("onBase" in journal(w), false);
+  assert.equal(git(w.lane, "symbolic-ref", "--short", "HEAD").trim(), "lane/s");
+  assert.equal(fs.readFileSync(path.join(w.lane, "a.txt"), "utf8"), "x\n");
+  assert.equal(state(w), "claimed");
+});
+
+test("the runner's own note is no change of the item text for the next prompt, and is not written twice for a base", { timeout: 90000 }, async () => {
+  const w = world({
+    steps: [done, { exit: 1, error: "boom" }, { commit: [{ file: "b.txt" }], outcome: done.outcome }],
+    extra: { precheck: ["echo pre-red; exit 1", "test ! -f a.txt || test -f b.txt || { echo b.txt is missing; exit 1; }"] },
+  });
+  await tickWithin(w);
+  assert.equal(state(w), "claimed");
+  assert.equal(journal(w).bodyChanged, false);
+  assert.match(await tickWithin(w), /tick: finished DEMO-0001/);
+  assert.equal(state(w), "review");
+  const c = calls(w);
+  assert.equal(c.length, 3);
+  assert.match(c[2].prompt, /precheck failed: test ! -f a\.txt/);
+  assert.doesNotMatch(c[2].prompt, /the item text changed/);
+  assert.equal(item(w).match(/precheck command fails on the base/g).length, 1);
+});
+
+test("a command that starts with lk exclusive --name: the lone rerun takes that lock before the heavy slots", { timeout: 90000 }, async () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "lk-named-"));
+  fs.mkdirSync(`${scratch}/bin`);
+  fs.writeFileSync(`${scratch}/bin/lk`, `#!/bin/sh\nexec '${process.execPath}' '${BIN}' "$@"\n`, { mode: 0o755 });
+  const w = world({ steps: [done], gate: ["lk exclusive --name db --wait 1 -- true"] });
+  const log = path.join(w.home, "runs", "demo", "s.log");
+  const path0 = process.env.PATH;
+  process.env.PATH = `${scratch}/bin${path.delimiter}${path0}`;
+  let holder;
+  let runner;
+  try {
+    // Another process holds db and will ask for a heavy slot while it does.
+    holder = lkSpawn(w.env, w.env.proj, ["exclusive", "--name", "db", "--", "sh", "-c", `touch ${scratch}/has-db; while [ ! -e ${scratch}/go ]; do sleep 0.05; done; lk exclusive --wait 10 -- true; echo inner=$?`]);
+    await waitFor(() => fs.existsSync(`${scratch}/has-db`), "the holder of db");
+    runner = lkSpawn(w.env, w.lane, ["run", "--once"]);
+    await waitFor(() => fs.existsSync(log) && /running it again alone under the heavy lock\n\S+ waiting for tester \(sh -c touch /.test(fs.readFileSync(log, "utf8")), "the lone rerun waiting for db");
+    assert.equal(fs.existsSync(path.join(w.home, "locks", "heavy")), false);
+    assert.equal(fs.existsSync(path.join(w.home, "locks", "db")), true);
+  } finally {
+    process.env.PATH = path0;
+    fs.writeFileSync(`${scratch}/go`, "");
+  }
+  const held = await within(holder);
+  assert.match(held.stdout, /inner=0/);
+  const r = await within(runner, 30000);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /tick: finished DEMO-0001/);
+  assert.equal(state(w), "review");
+  assert.equal(calls(w).length, 1);
+  assert.match(item(w), /gate command passed when run again alone, after failing beside other work: lk exclusive --name db --wait 1 -- true/);
+  assert.match(item(w), /gate=pass$/m);
+  for (const name of ["db", "heavy"]) assert.equal(fs.existsSync(path.join(w.home, "locks", name)), false);
 });
 
 test("the runner records runs, turns, cost, its unit and the tier on the item, summed across runs", () => {
