@@ -97,13 +97,16 @@ and command behaviour may change between minor versions.
 ### Added
 
 - A result file takes `verdict` (`pass`, `fix` or `block`) and `findings`. Lines outside the
-  grammar are kept as `notes` with a warning instead of a refusal, up to 4000 characters in
-  all (their text and one line break between two notes); the rest is cut and the warning then
-  says how many of the lines were kept. A line that starts with the name of a section,
-  `verdict`, `blocks` or `waits_on` is never a note, whatever its case and the whitespace
-  before it: indented, capitalised or malformed (an unterminated list or quote, a bad
-  `checks` entry) it is an error, so a failing check is not lost. `lk brief` and
-  `lk results` show the verdict.
+  grammar are kept as `notes` instead of refused, with a warning that names their line
+  numbers; a `notes: <text>` line is a note without a warning, so a stored result can be
+  given again and is stored the same. The notes hold up to 4000 characters in all (their text
+  and one line break between two notes); the rest is cut and a second warning says how many
+  notes were stored. A line whose first word is the name of a section, `verdict`, `blocks`
+  or `waits_on` with a colon after it is never a note, whatever its case and whatever stands
+  before it: indented, capitalised, in a list or a quote (`- checks: unit: 1/4`), in bold,
+  with a space before the colon or malformed (an unterminated list or quote, a bad `checks`
+  entry) it is an error that quotes the line as given, so a failing check is not lost.
+  `lk brief` and `lk results` show the verdict.
 - `lk worker install` on Linux caps the worker's memory: the systemd unit carries
   `MemoryHigh` and `MemoryMax` from the new machine profile keys `memoryHighMb` and
   `memoryMaxMb` (default: the host's RAM less 2 GB, the soft limit 1 GB under it; `0` turns

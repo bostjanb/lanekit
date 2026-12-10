@@ -24,8 +24,8 @@ of the project. The plan lives in a store that only `lk` may change. One task at
 
 One `section: value` per line; a section may repeat. Sections: `built`, `checks`, `proven`, `gaps`,
 `questions`, `attack`, `unverified`; a reviewer adds `verdict: pass`, `fix` or `block` (once) and
-`findings`. Any other line is kept as a note and `lk done` warns (4000 characters in all, the rest
-is cut). An indented, capitalised or malformed section line (`checks: 3 of 4`) is an error.
+`findings`. `notes:` lines are free text, 4000 characters in all; any other line is kept as one and
+`lk done` warns. A section line that is indented, capitalised, in a list or malformed is an error.
 
 ```
 built: the CSV reader and its header check

@@ -52,11 +52,24 @@ const BAD = [
   ["an unterminated verdict list", "verdict: [pass", /r\.txt:1: unterminated list/],
   ["an unterminated questions quote", "questions: \"why", /r\.txt:1: unterminated quoted string/],
   ["an unterminated blocks list", "questions: a\nblocks: [DEMO-0002", /r\.txt:2: unterminated list/],
-  ["an indented checks line", "built: x\n  checks: unit: 1/4", /r\.txt:2: "checks:" must be in lower case and start the line, got "checks: unit: 1\/4"/],
-  ["a checks line after a tab", "\tchecks: unit: 1/4", /r\.txt:1: "checks:" must be in lower case and start the line/],
-  ["a capitalised checks line", "Checks: unit: 1/4", /r\.txt:1: "checks:" must be in lower case and start the line, got "Checks: unit: 1\/4"/],
-  ["an indented upper-case verdict", " VERDICT: pass", /r\.txt:1: "verdict:" must be in lower case and start the line/],
-  ["a capitalised modifier", "questions: a\nBlocks: DEMO-0002", /r\.txt:2: "blocks:" must be in lower case and start the line/],
+  ["an indented checks line", "built: x\n  checks: unit: 1/4", /r\.txt:2: a checks line must start with "checks: " in lower case, got " {2}checks: unit: 1\/4"$/],
+  ["a checks line after a tab", "\tchecks: unit: 1/4", /r\.txt:1: a checks line must start with "checks: " in lower case, got "\\tchecks: unit: 1\/4"$/],
+  ["a checks line after a byte order mark", "\ufeffchecks: unit: 1/4", /r\.txt:1: a checks line must start with "checks: " in lower case, got "\\ufeffchecks: unit: 1\/4"$/],
+  ["a capitalised checks line", "Checks: unit: 1/4", /r\.txt:1: a checks line must start with "checks: " in lower case, got "Checks: unit: 1\/4"$/],
+  ["an indented upper-case verdict", " VERDICT: pass", /r\.txt:1: a verdict line must start with "verdict: " in lower case, got " VERDICT: pass"$/],
+  ["a capitalised modifier", "questions: a\nBlocks: DEMO-0002", /r\.txt:2: a blocks line must start with "blocks: " in lower case, got "Blocks: DEMO-0002"$/],
+  ["a checks line in a dash list", "- checks: unit: 1/4", /r\.txt:1: a checks line must start with "checks: " in lower case, got "- checks: unit: 1\/4"$/],
+  ["a checks line in a star list", "* checks: unit: 1/4", /r\.txt:1: a checks line must start with "checks: "/],
+  ["a checks line in a numbered list", "1. checks: unit: 1/4", /r\.txt:1: a checks line must start with "checks: "/],
+  ["a quoted checks line", "> checks: unit: 1/4", /r\.txt:1: a checks line must start with "checks: " in lower case, got "> checks: unit: 1\/4"$/],
+  ["a checks line with a space before the colon", "checks : unit: 1/4", /r\.txt:1: a checks line must start with "checks: " in lower case, got "checks : unit: 1\/4"$/],
+  ["a checks name in bold", "**checks:** unit: 1/4", /r\.txt:1: a checks line must start with "checks: "/],
+  ["a checks name in backticks", "`checks`: unit: 1/4", /r\.txt:1: a checks line must start with "checks: "/],
+  ["a verdict in a dash list", "- verdict: block", /r\.txt:1: a verdict line must start with "verdict: "/],
+  ["a capitalised verdict in bold", "**Verdict:** block", /r\.txt:1: a verdict line must start with "verdict: " in lower case, got "\*\*Verdict:\*\* block"$/],
+  ["a modifier in a dash list", "questions: a\n- blocks: DEMO-0002", /r\.txt:2: a blocks line must start with "blocks: "/],
+  ["a modifier in underscores", "questions: a\n_waits_on_: sam", /r\.txt:2: a waits_on line must start with "waits_on: "/],
+  ["an empty notes line", "built: x\nnotes:", /r\.txt:2: empty entry in notes/],
   ["a checks line with no space after the colon", "checks:unit: 1/4", /r\.txt:1: expected "key: value", got "checks:unit: 1\/4"/],
   ["an empty entry", "built: [a, \"\"]", /empty entry in built/],
   ["a gap that is not an id", "gaps: soon", /gaps entry "soon" is not a gap id/],
@@ -109,7 +122,7 @@ test("lines outside the grammar are kept as notes with a warning, with verdict a
   assert.equal(result.verdict, "fix");
   assert.deepEqual(result.findings, ["a.txt:3 off by one", "b.txt missing test"]);
   assert.deepEqual(result.notes, ["The review found two problems.", "colour: red"]);
-  assert.match(warnings[0], /2 line\(s\) outside the result grammar kept as notes$/);
+  assert.deepEqual(warnings, ["r.txt: 2 line(s) outside the result grammar kept as notes (lines 4, 5)"]);
   const stored = readStored(`## Result\n\n${canonical(result)}\n`);
   assert.equal(stored.verdict, "fix");
   assert.deepEqual(stored.notes, result.notes);
@@ -123,7 +136,63 @@ test("a result of only free text is notes; a bad checks line is still an error",
   assert.ok(parseResult("Looks fine.\nchecks: all green", "r.txt").issues.length > 0);
 });
 
-test("notes are cut at 4000 characters with a warning that counts the lines kept", () => {
+test("a file of a verdict alone is a result", () => {
+  const { issues, warnings, result } = parseResult("verdict: pass\n", "r.txt");
+  assert.deepEqual([issues, warnings, result.verdict, result.notes], [[], [], "pass", []]);
+  assert.equal(canonical(result), "verdict: pass");
+});
+
+test("only the first word of a line names a section: prose that holds a name later is a note", () => {
+  const prose = ["The checks: none were run", "- fixed the parser", "checks pass now", "checks-run: 3", "checksum: abc", "check: unit: 1/4", "block: DEMO-0002", "Notes: as written"];
+  const { issues, warnings, result } = parseResult(prose.join("\n"), "r.txt");
+  assert.deepEqual(issues, []);
+  assert.deepEqual(result.notes, prose);
+  assert.deepEqual(warnings, ["r.txt: 8 line(s) outside the result grammar kept as notes (lines 1, 2, 3, 4, 5, 6, 7, 8)"]);
+  const inside = parseResult("built: checks: now run on each push\n", "r.txt");
+  assert.deepEqual([inside.issues, inside.result.built, inside.result.notes], [[], ["checks: now run on each push"], []]);
+});
+
+test("runs of whitespace in a note are stored as one space", () => {
+  const { result } = parseResult("  The   review\t found  nothing.  \nnotes:   kept   as  given \n", "r.txt");
+  assert.deepEqual(result.notes, ["The review found nothing.", "kept as given"]);
+  assert.equal(canonical(result), "notes: The review found nothing.\nnotes: kept as given");
+});
+
+test("the notes warning names the lines: one, several, and the first ten of many with a count", () => {
+  const warned = (t) => parseResult(t, "r.txt").warnings;
+  assert.deepEqual(warned("built: x\n\ncheck: unit: 1/4\n"), ["r.txt: 1 line(s) outside the result grammar kept as notes (line 3)"]);
+  const ten = Array.from({ length: 10 }, (_, i) => `free ${i}`).join("\nbuilt: x\n");
+  assert.deepEqual(warned(ten), ["r.txt: 10 line(s) outside the result grammar kept as notes (lines 1, 3, 5, 7, 9, 11, 13, 15, 17, 19)"]);
+  assert.deepEqual(warned(`${ten}\nbuilt: x\nfree 10\nfree 11\nnotes: no line for this one`), ["r.txt: 12 line(s) outside the result grammar kept as notes (lines 1, 3, 5, 7, 9, 11, 13, 15, 17, 19 and 2 more)"]);
+});
+
+test("a notes line is a note without the prefix and without a warning; a stored result given again stays the same", () => {
+  const explicit = parseResult("built: x\nnotes: free text\nnotes: [\"one, two\", three]\n", "r.txt");
+  assert.deepEqual([explicit.issues, explicit.warnings, explicit.result.notes], [[], [], ["free text", "one, two", "three"]]);
+  const first = parseResult("verdict: fix\nSome  prose.\nbuilt: x\nchecks: unit: 2/2, 0 skipped\nfindings: f\ncolour: red\n[draft] not final\nnotes: free text\nnotes: notes: twice\n", "r.txt");
+  assert.deepEqual(first.issues, []);
+  assert.deepEqual(first.warnings, ["r.txt: 3 line(s) outside the result grammar kept as notes (lines 2, 6, 7)"]);
+  const stored = canonical(first.result);
+  assert.equal(stored, "verdict: fix\nbuilt: x\nchecks: unit: 2/2\nfindings: f\nnotes: Some prose.\nnotes: colour: red\nnotes: \"[draft] not final\"\nnotes: free text\nnotes: notes: twice");
+  const second = parseResult(`${stored}\n`, "r.txt");
+  assert.deepEqual([second.issues, second.warnings], [[], []]);
+  assert.equal(canonical(second.result), stored);
+  const third = parseResult(canonical(second.result), "r.txt");
+  assert.deepEqual([third.issues, third.warnings, third.result], [[], [], first.result]);
+  assert.equal(canonical(third.result), stored);
+  assert.deepEqual(readStored(`## Result\n\n${stored}\n`).notes, first.result.notes);
+});
+
+test("a note between a question and its modifier is an error for the modifier", () => {
+  for (const line of ["A note.", "notes: a note"]) {
+    const { issues } = parseResult(`questions: q\n${line}\nblocks: DEMO-0002\n`, "r.txt");
+    assert.deepEqual(issues, ["r.txt:3: blocks belongs directly after one questions entry"]);
+  }
+  const { issues, result } = parseResult("questions: q\nblocks: DEMO-0002\nA note.\n", "r.txt");
+  assert.deepEqual([issues, result.questions], [[], [{ text: "q", blocks: "DEMO-0002" }]]);
+});
+
+test("notes are cut at 4000 characters with a second warning that counts the notes stored", () => {
   const lines = Array.from({ length: 100 }, (_, i) => `free text line ${i} ${"x".repeat(50)}`);
   const text = lines.join("\n");
   const { issues, warnings, result } = parseResult(text, "r.txt");
@@ -131,51 +200,85 @@ test("notes are cut at 4000 characters with a warning that counts the lines kept
   assert.equal(result.notes.join("\n"), text.slice(0, 4000));
   assert.ok(result.notes.length < 100);
   assert.deepEqual(result.notes.slice(0, -1), lines.slice(0, result.notes.length - 1));
-  assert.deepEqual(warnings, [`r.txt: ${result.notes.length} of 100 line(s) outside the result grammar kept as notes, cut to 4000 characters (${text.length} given)`]);
+  assert.deepEqual(warnings, [
+    "r.txt: 100 line(s) outside the result grammar kept as notes (lines 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 90 more)",
+    `r.txt: the notes are cut to 4000 characters (${text.length} given), ${result.notes.length} of 100 stored`,
+  ]);
 });
 
 test("the notes limit counts the text and one line break between two notes: 4000 fits, 4001 is cut", () => {
   const parse = (t) => parseResult(t, "r.txt");
+  const cutTo = (given, stored) => `r.txt: the notes are cut to 4000 characters (${given} given), ${stored} stored`;
   const fits = parse(`${"x".repeat(4000)}\n`);
   assert.deepEqual(fits.result.notes, ["x".repeat(4000)]);
-  assert.deepEqual(fits.warnings, ["r.txt: 1 line(s) outside the result grammar kept as notes"]);
+  assert.deepEqual(fits.warnings, ["r.txt: 1 line(s) outside the result grammar kept as notes (line 1)"]);
   const over = parse("x".repeat(4001));
   assert.deepEqual(over.result.notes, ["x".repeat(4000)]);
-  assert.deepEqual(over.warnings, ["r.txt: 1 of 1 line(s) outside the result grammar kept as notes, cut to 4000 characters (4001 given)"]);
+  assert.deepEqual(over.warnings, ["r.txt: 1 line(s) outside the result grammar kept as notes (line 1)", cutTo(4001, "1 of 1")]);
   const two = parse(`${"x".repeat(3998)}\ny`);
   assert.deepEqual(two.result.notes, ["x".repeat(3998), "y"]);
-  assert.deepEqual(two.warnings, ["r.txt: 2 line(s) outside the result grammar kept as notes"]);
+  assert.deepEqual(two.warnings, ["r.txt: 2 line(s) outside the result grammar kept as notes (lines 1, 2)"]);
+  // 2000 and 2000 are 4000 characters of text and 4001 with the line break between them.
+  const halves = parse(`${"x".repeat(2000)}\n${"y".repeat(2000)}`);
+  assert.deepEqual(halves.result.notes, ["x".repeat(2000), "y".repeat(1999)]);
+  assert.deepEqual(halves.warnings, ["r.txt: 2 line(s) outside the result grammar kept as notes (lines 1, 2)", cutTo(4001, "2 of 2")]);
   const dropped = parse(`${"x".repeat(3999)}\ny\nz`);
   assert.deepEqual(dropped.result.notes, ["x".repeat(3999)]);
-  assert.deepEqual(dropped.warnings, ["r.txt: 1 of 3 line(s) outside the result grammar kept as notes, cut to 4000 characters (4003 given)"]);
+  assert.deepEqual(dropped.warnings, ["r.txt: 3 line(s) outside the result grammar kept as notes (lines 1, 2, 3)", cutTo(4003, "1 of 3")]);
+  // A cut that ends on a space leaves none: the stored note reads back the same.
   const partly = parse(`first\n${"a".repeat(3993)} b c`);
-  assert.deepEqual(partly.result.notes, ["first", `${"a".repeat(3993)} `]);
-  assert.match(partly.warnings[0], /^r\.txt: 2 of 2 line\(s\) .*kept as notes, cut to 4000 characters \(4003 given\)$/);
-  assert.deepEqual(readStored(`## Result\n\n${canonical(partly.result)}\n`).notes, partly.result.notes);
+  assert.deepEqual(partly.result.notes, ["first", "a".repeat(3993)]);
+  assert.deepEqual(partly.warnings[1], cutTo(4003, "2 of 2"));
+  assert.deepEqual(parse(canonical(partly.result)).result.notes, partly.result.notes);
+  // Notes given as notes lines count toward the limit; the cut warns, the lines do not.
+  const explicit = parse(`notes: ${"x".repeat(3000)}\nnotes: ${"y".repeat(3000)}\n`);
+  assert.deepEqual(explicit.result.notes, ["x".repeat(3000), "y".repeat(999)]);
+  assert.deepEqual(explicit.warnings, [cutTo(6001, "2 of 2")]);
   assert.deepEqual(parse("built: x\n").warnings, []);
+});
+
+test("a cut does not leave half of a surrogate pair", () => {
+  const { warnings, result } = parseResult(`${"x".repeat(3999)}\u{1F600} and more`, "r.txt");
+  assert.deepEqual(result.notes, ["x".repeat(3999)]);
+  assert.equal(warnings[1], "r.txt: the notes are cut to 4000 characters (4010 given), 1 of 1 stored");
+  assert.deepEqual(parseResult(`${"x".repeat(3998)}\u{1F600}`, "r.txt").result.notes, [`${"x".repeat(3998)}\u{1F600}`]);
 });
 
 test("lk done stores notes and verdict, warns, and brief and results show the verdict", () => {
   const { env, write } = claimed();
   write("Some prose review.\nverdict: block\nfindings: the guard is missing\nchecks: node --test: 740/743, 3 skipped\nbuilt: x\ncolour: red\n");
   const done = JSON.parse(lkOk(env, ["done", "DEMO-0001", "--result-file", "result.txt", "--json"]));
-  assert.deepEqual([done.state, done.red, done.warnings], ["review", [], ["result.txt: 2 line(s) outside the result grammar kept as notes"]]);
+  assert.deepEqual([done.state, done.red, done.warnings], ["review", [], ["result.txt: 2 line(s) outside the result grammar kept as notes (lines 1, 6)"]]);
   assert.equal(resultSection(env, "DEMO-0001"), "verdict: block\nbuilt: x\nchecks: node --test: 740/743, 3 skipped\nfindings: the guard is missing\nnotes: Some prose review.\nnotes: colour: red");
   assert.doesNotMatch(item(env, "DEMO-0001"), /result_red/);
   const stored = JSON.parse(lkOk(env, ["show", "DEMO-0001", "--json"])).result;
   assert.deepEqual([stored.verdict, stored.findings, stored.notes], ["block", ["the guard is missing"], ["Some prose review.", "colour: red"]]);
   const brief = lkOk(env, ["brief", "DEMO-0001"]);
-  assert.match(brief, /Verdict: block/);
-  assert.match(brief, /Findings:\n- the guard is missing/);
-  assert.match(brief, /Notes:\n- Some prose review\./);
+  assert.match(brief, /^Verdict: block\nFindings:\n- the guard is missing\nBuilt:\n- x\nChecks:\n- node --test 740\/743 \(3 skipped\)\nNotes:\n- Some prose review\.\n- colour: red$/m);
   assert.match(lkOk(env, ["results", "--since", "1d", "--all"]), /^DEMO-0001 {2}review {2}work {2}verdict block {2}checks 740\/743 \(3 skipped\) {2}questions 0/m);
 });
 
-test("lk done prints the notes warning as a line of its own", () => {
+test("lk done prints the notes warning as a line of its own, and none for a notes line", () => {
   const { env, write } = claimed();
   write("verdict: pass\nLooks fine to me.\n");
-  assert.equal(lkOk(env, ["done", "DEMO-0001", "--result-file", "result.txt"]), "DEMO-0001 -> review\nwarning: result.txt: 1 line(s) outside the result grammar kept as notes");
+  assert.equal(lkOk(env, ["done", "DEMO-0001", "--result-file", "result.txt"]), "DEMO-0001 -> review\nwarning: result.txt: 1 line(s) outside the result grammar kept as notes (line 2)");
   assert.equal(resultSection(env, "DEMO-0001"), "verdict: pass\nnotes: Looks fine to me.");
+  lkOk(env, ["claim", "DEMO-0002"]);
+  write("verdict: pass\nnotes: Looks fine to me.\n");
+  assert.equal(lkOk(env, ["done", "DEMO-0002", "--result-file", "result.txt"]), "DEMO-0002 -> review");
+  assert.equal(resultSection(env, "DEMO-0002"), "verdict: pass\nnotes: Looks fine to me.");
+});
+
+test("lk done prints the cut as a second warning and stores 4000 characters of notes", () => {
+  const { env, write } = claimed();
+  write(`verdict: fix\nnotes: kept\n${"x".repeat(3990)} and the end is cut\n`);
+  const cut = "result.txt: the notes are cut to 4000 characters (4014 given), 2 of 2 stored";
+  const out = lkOk(env, ["done", "DEMO-0001", "--result-file", "result.txt"]);
+  assert.equal(out, `DEMO-0001 -> review\nwarning: result.txt: 1 line(s) outside the result grammar kept as notes (line 3)\nwarning: ${cut}`);
+  assert.equal(resultSection(env, "DEMO-0001"), `verdict: fix\nnotes: kept\nnotes: ${"x".repeat(3990)} and`);
+  lkOk(env, ["claim", "DEMO-0002"]);
+  const json = JSON.parse(lkOk(env, ["done", "DEMO-0002", "--result-file", "result.txt", "--json"]));
+  assert.deepEqual(json.warnings, ["result.txt: 1 line(s) outside the result grammar kept as notes (line 3)", cut]);
 });
 
 test("a result stored before verdict and notes existed reads and prints as before", () => {
@@ -200,11 +303,11 @@ test("a result with an invalid file or an unknown blocks target changes nothing"
   const bad = lk(env, ["done", "DEMO-0001", "--result-file", "result.txt"]);
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /checks entry/);
-  for (const line of ["  checks: unit: 1/4", "Checks: unit: 1/4"]) {
+  for (const line of ["  checks: unit: 1/4", "Checks: unit: 1/4", "- checks: unit: 1/4", "checks : unit: 1/4"]) {
     write(`built: x\nA note.\n${line}\n`);
     const named = lk(env, ["done", "DEMO-0001", "--result-file", "result.txt"]);
     assert.equal(named.status, 1);
-    assert.match(named.stderr, /result\.txt:3: "checks:" must be in lower case and start the line/);
+    assert.ok(named.stderr.includes(`result.txt:3: a checks line must start with "checks: " in lower case, got ${JSON.stringify(line)}`), named.stderr);
   }
   write("questions: q\nblocks: DEMO-0099\n");
   const unknown = lk(env, ["done", "DEMO-0001", "--result-file", "result.txt"]);

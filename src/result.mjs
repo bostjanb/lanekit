@@ -4,11 +4,14 @@ import { Refused } from "./errors.mjs";
 export const SECTIONS = ["built", "checks", "proven", "gaps", "questions", "attack", "unverified", "findings"];
 export const VERDICTS = ["pass", "fix", "block"];
 export const NOTES_LIMIT = 4000;
+// How many line numbers the notes warning names before it counts the rest.
+const LINES_SHOWN = 10;
 const LISTS = SECTIONS.filter((s) => s !== "checks" && s !== "questions");
 const MODIFIERS = ["blocks", "waits_on"];
 const KEYS = [...SECTIONS, "verdict", ...MODIFIERS];
-// The name a line opens with, whatever its case and the whitespace before it.
-const NAMED = /^\s*([A-Za-z_][A-Za-z0-9_-]*):/;
+// The first word of a line when a colon follows it with no letter or digit between the two:
+// whatever stands before the word (whitespace, a list or quote marker, emphasis marks).
+const NAMED = /^[^A-Za-z]*([A-Za-z]+(?:_[A-Za-z]+)*)[^A-Za-z0-9:]*:/;
 const CHECK = /^(.+?): (\d+)\/(\d+)(?:, (\d+) skipped)?$/;
 
 const checkOf = (m) => ({ name: m[1], passed: Number(m[2]), total: Number(m[3]), ...(Number(m[4]) > 0 ? { skipped: Number(m[4]) } : {}) });
@@ -17,6 +20,8 @@ const GAP_ID = /^[A-Z][A-Z0-9]*-\d+$/;
 const ITEM_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 
 const flat = (s) => s.replace(/\s+/g, " ").trim();
+// A line as it was given, in quotes, with what cannot be seen (a tab, a byte order mark) escaped.
+const shown = (s) => JSON.stringify(s).replace(/\p{C}|(?! )\p{Z}/gu, (c) => `\\u${c.codePointAt(0).toString(16).padStart(4, "0")}`);
 
 export function emptyResult() {
   return { verdict: null, built: [], checks: [], proven: [], gaps: [], attack: [], unverified: [], findings: [], questions: [], notes: [] };
@@ -31,14 +36,18 @@ export function parseResult(text, file = "<result>") {
   text.split("\n").forEach((raw, i) => {
     if (raw.trim() === "") return;
     const err = (msg) => issues.push(`${file}:${i + 1}: ${msg}`);
+    const note = (text, line) => {
+      last = null;
+      notes.push({ text, line });
+    };
     // A line that names a section, verdict or a modifier is never a note: when it does not
     // parse, a failing check or a verdict would be lost without a word.
     const named = NAMED.exec(raw);
     const name = named ? named[1].toLowerCase() : null;
     const known = KEYS.includes(name);
-    if (known && named[0] !== `${name}:`) {
+    if (known && !raw.startsWith(`${name}:`)) {
       last = null;
-      err(`"${name}:" must be in lower case and start the line, got "${flat(raw)}"`);
+      err(`a ${name} line must start with "${name}: " in lower case, got ${shown(raw)}`);
       return;
     }
     let key;
@@ -49,17 +58,21 @@ export function parseResult(text, file = "<result>") {
       if (!(e instanceof FrontmatterError)) throw e;
       last = null;
       if (known) err(e.message);
-      else notes.push(flat(raw));
+      else note(flat(raw), i + 1);
       return;
     }
-    if (!known) {
-      last = null;
-      notes.push(flat(raw));
+    if (!known && key !== "notes") {
+      note(flat(raw), i + 1);
       return;
     }
     const values = (Array.isArray(value) ? value : [value]).map(flat);
     if (values.some((v) => v === "")) {
       err(`empty entry in ${key}`);
+      return;
+    }
+    // A stored note given again: the text without the prefix, and no warning for it.
+    if (key === "notes") {
+      for (const v of values) note(v, null);
       return;
     }
     if (MODIFIERS.includes(key)) {
@@ -93,11 +106,14 @@ export function parseResult(text, file = "<result>") {
       } else result[key].push(v);
     }
   });
-  // The limit is on the notes joined by one line break each; a note holds no line break.
-  const given = notes.join("\n");
+  // The limit is on the notes joined by one line break each; a note holds no line break. A cut
+  // leaves no half of a surrogate pair and no whitespace at the end.
+  const given = notes.map((n) => n.text).join("\n");
   const cut = given.length > NOTES_LIMIT;
-  result.notes = given.slice(0, NOTES_LIMIT).split("\n").filter((n) => n !== "");
-  if (notes.length) warnings.push(`${file}: ${cut ? `${result.notes.length} of ${notes.length}` : notes.length} line(s) outside the result grammar kept as notes${cut ? `, cut to ${NOTES_LIMIT} characters (${given.length} given)` : ""}`);
+  result.notes = (cut ? given.slice(0, NOTES_LIMIT).replace(/[\uD800-\uDBFF]$/, "").trimEnd() : given).split("\n").filter((n) => n !== "");
+  const outside = notes.filter((n) => n.line !== null).map((n) => n.line);
+  if (outside.length) warnings.push(`${file}: ${outside.length} line(s) outside the result grammar kept as notes (${outside.length === 1 ? "line" : "lines"} ${outside.slice(0, LINES_SHOWN).join(", ")}${outside.length > LINES_SHOWN ? ` and ${outside.length - LINES_SHOWN} more` : ""})`);
+  if (cut) warnings.push(`${file}: the notes are cut to ${NOTES_LIMIT} characters (${given.length} given), ${result.notes.length} of ${notes.length} stored`);
   if (issues.length === 0 && result.verdict === null && result.notes.length === 0 && SECTIONS.every((k) => result[k].length === 0)) issues.push(`${file}: the result has no entries`);
   return { issues, warnings, result };
 }

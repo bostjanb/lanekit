@@ -2442,22 +2442,35 @@ ignored. A section may repeat; each line, or each element of an inline list, is 
 
 A line outside this grammar (an unknown section, text that is not `key: value`) is kept as a
 note, its runs of whitespace made one space: stored as `notes: <text>` under `## Result`, in
-order. The notes hold up to 4000 characters in all, counting their text and one line break
-between two notes; the rest is cut, in the middle of a line or between two lines. `lk done`
-prints `warning: <file>: N line(s) outside the result grammar kept as notes`, or, when it
-cut, `warning: <file>: K of N line(s) outside the result grammar kept as notes, cut to 4000
-characters (M given)`: K lines are stored, the cut one included, and M characters were given.
-The warning is in the JSON `warnings`. A file of notes alone is valid.
+order. `lk done` prints `warning: <file>: N line(s) outside the result grammar kept as notes
+(lines 2, 5)`: the numbers of those lines (`(line 2)` for one; the first ten and `and M more`
+for more), so a near miss such as `check: unit: 1/4` can be found. A `notes: <text>` line is
+a note as well, stored without a second prefix and without a warning, so a stored result
+given again as a result file is stored the same. It follows the line grammar: an inline list
+is one note per element, an empty one is an error, and a malformed one is a line outside the
+grammar; only `notes:` in lower case at the start of the line is one. The notes hold up to
+4000 characters in all, counting their text and one line break between two notes; the rest
+is cut, in the middle of a line or between two lines, and neither whitespace nor half of a
+surrogate pair is left at the end. `lk done` then also prints `warning: <file>: the notes are
+cut to 4000 characters (M given), K of N stored`: K notes are stored, the cut one included,
+of the N given in M characters. The warnings are in the JSON `warnings`. A file of notes
+alone is valid, and so is a file of `verdict` alone.
 
-A line that starts with the name of a section, `verdict`, `blocks` or `waits_on` and a
-colon is never a note, whatever the case of the name and the whitespace before it. It is an
-error when the name is not in lower case at the start of the line (`  checks: unit: 1/4`,
-`Checks: unit: 1/4`) and when the line is malformed (no space after the colon, an
-unterminated list or quote, a bad escape). A `checks` entry that does not parse, a `verdict`
-that is not one of the three, is a list or is given twice, an empty entry, a modifier that
-does not follow a single `questions` line, an unknown or self-referencing `blocks` target
-and an empty file are errors too. An error is reported as `<file>:<line>: <message>`;
-nothing is written.
+A line whose first word is the name of a section, `verdict`, `blocks` or `waits_on`, with a
+colon after it and no letter or digit between the two, is never a note: whatever the case of
+the name, whatever stands before it that is not a letter (whitespace, a list or quote
+marker, a number, `**`) and whatever stands between it and the colon. Such a line is an
+error unless it starts with the name in lower case and the colon: `  checks: unit: 1/4`,
+`Checks: unit: 1/4`, `- checks: unit: 1/4`, `> checks: unit: 1/4`, `checks : unit: 1/4` and
+`**Verdict:** block` are errors, reported as `a checks line must start with "checks: " in
+lower case, got "- checks: unit: 1/4"` with the line as given (a tab or a character that
+cannot be seen is escaped). It is an error too when it is malformed (no space after the
+colon, an unterminated list or quote, a bad escape). Only the first word counts:
+`The checks: none were run` and `- fixed the parser` are notes. A `checks` entry that does
+not parse, a `verdict` that is not one of the three, is a list or is given twice, an empty
+entry, a modifier that does not follow a single `questions` line (a note between the two
+separates them), an unknown or self-referencing `blocks` target and an empty file are errors
+too. An error is reported as `<file>:<line>: <message>`; nothing is written.
 
 The result is stored under `## Result` in the item body (before `## Runs`), in the same line
 grammar, in this order: `verdict`, then the sections of the table above without `verdict`,
