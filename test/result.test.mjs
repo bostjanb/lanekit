@@ -284,6 +284,7 @@ test("a checks entry may record skipped tests; the result is red only when passe
   assert.deepEqual(failing(parse("checks: node --test: 739/743, 3 skipped\n").result).map((c) => c.name), ["node --test"]);
   assert.deepEqual(failing(parse("checks: unit: 3/5\n").result).map((c) => c.name), ["unit"]);
   assert.match(parse("checks: unit: 4/5, 2 skipped\n").issues[0], /passes and skips more than its total/);
+  assert.match(parse("checks: unit: 6/5, 0 skipped\n").issues[0], /"unit: 6\/5, 0 skipped" passes more than its total/);
   assert.deepEqual(parse("checks: unit: 5/5, 0 skipped\n").result.checks, [{ name: "unit", passed: 5, total: 5 }]);
   assert.equal(canonical(ok.result), "checks: node --test: 740/743, 3 skipped\nchecks: lint: 1/1");
   assert.deepEqual(readStored(`\n## Result\n\n${canonical(ok.result)}\n`).checks[0], { name: "node --test", passed: 740, total: 743, skipped: 3 });
@@ -298,6 +299,7 @@ test("lk done stores skipped tests without marking the result red, and a shortfa
   assert.doesNotMatch(out, /red/);
   assert.doesNotMatch(item(env, "DEMO-0001"), /result_red/);
   assert.match(item(env, "DEMO-0001"), /^checks: node --test: 740\/743, 3 skipped$/m);
+  assert.match(item(env, "DEMO-0001"), /review result=1 built, checks 740\/743 \(3 skipped\)/);
   assert.match(lkOk(env, ["brief", "DEMO-0001"]), /node --test 740\/743 \(3 skipped\)(?! \(red\))/);
   lkOk(env, ["reject", "DEMO-0001", "--note", "again"]);
   lkOk(env, ["claim", "DEMO-0001"]);

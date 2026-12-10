@@ -54,7 +54,7 @@ export function parseResult(text, file = "<result>") {
       if (key === "checks") {
         const m = CHECK.exec(v);
         if (!m) err(`checks entry "${v}" is not "<name>: <passed>/<total>" or "<name>: <passed>/<total>, <n> skipped"`);
-        else if (Number(m[2]) + Number(m[4] ?? 0) > Number(m[3])) err(`checks entry "${v}" ${m[4] ? "passes and skips" : "passes"} more than its total`);
+        else if (Number(m[2]) + Number(m[4] ?? 0) > Number(m[3])) err(`checks entry "${v}" ${Number(m[4]) > 0 ? "passes and skips" : "passes"} more than its total`);
         else result.checks.push(checkOf(m));
       } else if (key === "gaps") {
         if (!GAP_ID.test(v)) err(`gaps entry "${v}" is not a gap id`);

@@ -2446,8 +2446,9 @@ task's stored result; otherwise the entry files a new open question with the who
 included, so a follow-up to an answer reaches the owner. An entry without
 leading ids whose text equals that of an open question in the task's stored result reuses that
 question. `blocks` adds the reused id to the target. `lk show --json` gains `result`
-(`null` without a section). The run line (2.4) gets `result=<N> built, checks <p>/<t>` unless
-`--result <text>` is given, which wins; `--result` alone keeps working.
+(`null` without a section). The run line (2.4) gets
+`result=<N> built, checks <p>/<t>[ (<n> skipped)]` unless `--result <text>` is given, which
+wins; `--result` alone keeps working.
 
 A check is red when `passed + skipped < total`; a skipped test counts as not failed. A `checks` entry that is red sets `result_red: true` on the item; a result without
 one removes the key; `reject` removes it. `lk done --landed`, `lk land` and `lk accept`
