@@ -13,7 +13,7 @@ import { hostBeats, hostSilentWrites, silentHosts, syncPortfolioAsync, writeLoca
 import { runFiles } from "../journal.mjs";
 import { claimedTasks, laneBusy, machineClaims, ownCheckout, requireKey, workerLane } from "../lanes.mjs";
 import { readProfile, useProfile } from "../profile.mjs";
-import { bundleLane, bundleTick, laneKind, tick, workerTasks } from "../runner.mjs";
+import { bundleLane, bundleTick, laneKind, tick, workerTasks, workingPhase } from "../runner.mjs";
 import { checkPlans, checkProjects, lacksOf, makeScope, plansOf } from "../run-scope.mjs";
 import { createStore } from "../store.mjs";
 
@@ -294,10 +294,13 @@ function watchHosts(c) {
 // of each of its worker lanes that runs no tick: a lane holding a claim, and while a task is
 // claimed by the bare machine name every lane with a record. Only a tick writes the record
 // otherwise, so a paused worker, or one whose lane holds a claim made by hand, would look silent
-// to every other host. The phase written is the one true for a lane without a tick: `paused:
-// <reason>` while the machine or the project is paused here, else `idle`, never a working phase
-// a killed tick left behind. A record is written when its phase changes or its heartbeat is due,
-// all of a pass's in one store commit; `since` stays only while the phase is unchanged.
+// to every other host. A rest phase a tick wrote, such as `waiting for resources: <short>`, is
+// kept as it is and rewritten only when its heartbeat is due, `since` unchanged: the next tick
+// of that lane would write it again, and each write is a store commit and a push. Only a
+// working phase, which without a tick is what a killed one left behind, and a lane without a
+// record get the phase true for a lane without a tick: `paused: <reason>` while the machine or
+// the project is paused here, else `idle`, with a new `since`. All of a pass's writes go in
+// one store commit.
 function keepHeartbeats(c, running, view) {
   const { machine, project, store, home } = c;
   const state = store.load({ strict: false });
@@ -310,7 +313,8 @@ function keepHeartbeats(c, running, view) {
     const actor = laneActor(machine, lane);
     const old = readActivity(store.dir, machine.machine, lane.name);
     if (!claimedTasks(state, (by) => by === actor).length && !(bare && old)) continue;
-    Object.assign(writes, activityWrites(store.dir, actor, phase, { heartbeatSec: machine.runner.heartbeatSec, force: false }));
+    const kept = old && !workingPhase(old.activity) ? old.activity : phase;
+    Object.assign(writes, activityWrites(store.dir, actor, kept, { heartbeatSec: machine.runner.heartbeatSec, force: false }));
   }
   if (!Object.keys(writes).length) return;
   try {

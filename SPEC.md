@@ -1386,16 +1386,23 @@ heartbeat. A failed write is logged and never stops the tick. No record holds a 
 percentage. `lk lane remove` deletes the lane's record.
 
 A worker that runs no tick in a lane keeps that lane's heartbeat too, while the machine holds
-claims in the project: at every pass, paused or not, for each worker lane of this machine
-without a running tick that holds a claim (and, while a task is claimed by the bare machine
-name, each such lane that has a record), the record is rewritten with the phase true for a
-lane without a tick: `paused: <reason>` (`paused` without a reason) while the machine or the
-project is paused there, else `idle`, never a working phase such as `building <id>` that a
-killed tick left. It is written when that phase differs from the record's or its heartbeat is
-due; `since` stays only while the phase is unchanged. All of a pass's writes go in one store commit
-`heartbeat(<machine>): <n> lane(s) holding claims`. So a paused worker, or one whose lane holds
-a claim made by hand, does not read as silent. Not for a store whose remote is down (4.1); a
-failed write prints `lk run: <project>: heartbeat write failed: <reason>`.
+claims in the project: at every pass, paused or not, it looks at each worker lane of this
+machine without a running tick that holds a claim (and, while a task is claimed by the bare
+machine name, each such lane that has a record). A record whose phase is a rest (`idle`,
+`paused: <reason>`, `waiting for resources: <what>`, every phase but the working ones) is kept
+as it is and rewritten only when its heartbeat is due, with the same phase and the same
+`since`: a lane whose tick rests at every pass costs no store commit between two heartbeats,
+and its `since` does not move. A working phase (`building <id>`, `review of <id>`, `gate
+<id>`, `precheck <id>`), which in a lane without a tick is what a killed tick left, and a lane
+without a record are written at once with the phase true for a lane without a tick: `paused:
+<reason>` (`paused` without a reason) while the machine, or the project on this host (10.6),
+is paused, else `idle`, with a new `since`. A kept phase does not follow a pause that begins
+or ends: a record that reads `idle` stays `idle` while the worker is paused, and one that
+reads `paused: <reason>` stays so after the resume, until a tick of that lane writes it. All
+of a pass's writes go in one store commit `heartbeat(<machine>): <n> lane(s) holding claims`.
+So a paused worker, or one whose lane holds a claim made by hand, does not read as silent.
+Not for a store whose remote is down (4.1); a failed write prints `lk run: <project>:
+heartbeat write failed: <reason>`.
 
 A heartbeat older than 20 minutes reads `no heartbeat since <UTC time>`: the worker died or
 lost the network. The row then shows the claim, not the worker's old phase.

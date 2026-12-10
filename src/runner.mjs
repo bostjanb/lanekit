@@ -390,7 +390,7 @@ async function execLine(t, line, merge = false) {
 }
 
 async function precheck(t, j) {
-  if (t.ctx.project.precheck.length) t.activity(`precheck ${j.id}`);
+  if (t.ctx.project.precheck.length) t.activity(PRECHECKING(j.id));
   for (const command of t.ctx.project.precheck) {
     const line = expandCommand(command, t.ctx.lane.name, t.target);
     const r = await execLine(t, line, true);
@@ -499,6 +499,15 @@ function parkOnStop(t) {
 
 const PHASES = { implement, review, gate, publish };
 const DOING = { implement: (id) => `building ${id}`, review: (id) => `review of ${id}`, gate: (id) => `gate ${id}` };
+const PRECHECKING = (id) => `precheck ${id}`;
+
+// Whether a lane's recorded phase is one a tick holds only while it works on a task: the DOING
+// phases and the precheck inside the gate. In a lane without a tick such a record is what a
+// killed tick left behind, and the pass replaces it (SPEC 8.10); every other phase is a rest.
+export function workingPhase(text) {
+  const id = text.slice(text.lastIndexOf(" ") + 1);
+  return [...Object.values(DOING), PRECHECKING].some((phase) => phase(id) === text);
+}
 
 function newJournal(t, rec) {
   const target = `origin/${t.target}`;

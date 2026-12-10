@@ -5,7 +5,9 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { readActivities } from "../src/activity.mjs";
 import { SILENT_MS, hostBeats, hostSilentWrites, silentHandle, silentHosts } from "../src/hosts.mjs";
+import { runFiles } from "../src/journal.mjs";
 import { parseProfile } from "../src/profile.mjs";
+import { workingPhase } from "../src/runner.mjs";
 import { git, lkIn, lkOk, makeLane, projectRepo, setup, storeDir, waitFor, writeMachine } from "./helpers.mjs";
 
 const RUNNER = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-claude.mjs");
@@ -141,11 +143,12 @@ test("an item is dropped only when its host holds no claims or has a newer heart
 
 // This machine (m) with lane a, a task claimed by hand there, and a heartbeat record of the lane
 // last written `min` minutes ago, as a worker that ticked long ago left it, in phase `activity`.
-// With `bare` the task is claimed by the bare machine name m instead of lane a.
-function handClaim(min, { activity = "idle", bare = false } = {}) {
+// With `bare` the task is claimed by the bare machine name m instead of lane a. `runner` and
+// `machine` add to the runner block and to the machine file.
+function handClaim(min, { activity = "idle", bare = false, runner = {}, machine = () => ({}) } = {}) {
   const env = setup();
   projectRepo(env, { run: { models: { default: "m1" } } });
-  writeMachine(env, { user: "sam", runner: { bin: RUNNER, minFreeMemMb: 0, minFreeDiskGb: 0 } });
+  writeMachine(env, { user: "sam", runner: { bin: RUNNER, minFreeMemMb: 0, minFreeDiskGb: 0, ...runner }, ...machine(env) });
   const lane = makeLane(env, "a");
   lkOk(env, ["new", "task", "--title", "work"]);
   const started = lkIn(env, lane, ["start", "DEMO-0001", "--tier", "deep"]);
@@ -212,12 +215,98 @@ test("a lane without a tick is kept as idle or paused, never as the working phas
   assert.equal(record(w.env).activity, "idle");
   assert.equal(record(w.env).since, before, "an unchanged phase keeps its since");
 
+  w.age(45, "precheck DEMO-0001");
+  lkOk(w.env, ["run", "--once"]);
+  assert.equal(record(w.env).activity, "idle", "a stale precheck record is not refreshed as precheck");
+
   w.age(45, "building DEMO-0001");
   lkOk(w.env, ["pause", "--reason", "away"]);
   const p = lkIn(w.env, w.env.proj, ["run", "--once"]);
   assert.equal(p.status, 0, p.stderr);
   assert.deepEqual(w.seen(), []);
   assert.equal(record(w.env).activity, "paused: away", "paused, the lane says so");
+});
+
+test("a working phase is one a tick holds only while it works on a task; every other phase is a rest", () => {
+  for (const phase of ["building DEMO-0001", "review of DEMO-0001", "gate DEMO-0001", "precheck DEMO-0001"]) assert.equal(workingPhase(phase), true, phase);
+  for (const phase of ["idle", "idle: maxTasksPerDay 2 reached", "paused", "paused: away", "paused: limit", "waiting for resources: free disk 1.0 GB is below 5 GB", "building", "gate", ""]) {
+    assert.equal(workingPhase(phase), false, phase);
+  }
+});
+
+const commits = (env) => Number(git(env.remote, "rev-list", "--count", "main").trim());
+
+test("a lane resting at waiting for resources makes no store commit on a pass whose heartbeat is not due, one when it is due, and keeps since", () => {
+  // Lane a holds DEMO-0001 with a journal, so every pass resumes its tick, and the tick rests
+  // at once: the machine never has the free disk the runner asks for.
+  const w = handClaim(45, { runner: { minFreeDiskGb: 100000000 } });
+  const { env } = w;
+  const journal = runFiles(path.join(env.root, "home-a"), "demo", "a").journal;
+  fs.mkdirSync(path.dirname(journal), { recursive: true });
+  fs.writeFileSync(journal, JSON.stringify({ id: "DEMO-0001", phase: "implement" }));
+  // One pass, with the store commits it made. The phase names the free disk to 0.1 GB: a pass
+  // in which that figure moved wrote a new phase for that reason and is measured again.
+  const pass = (prepare = () => {}) => {
+    for (let i = 0; ; i++) {
+      prepare();
+      const before = record(env);
+      const n = commits(env);
+      const r = lkIn(env, env.proj, ["run", "--once"]);
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /^demo:a tick: resources/m);
+      const after = record(env);
+      if (after.activity === before.activity || i === 4) return { before, after, commits: commits(env) - n, log: git(env.remote, "log", "--format=%s", `-${commits(env) - n}`, "main") };
+    }
+  };
+  lkOk(env, ["run", "--once"]);
+  assert.match(record(env).activity, /^waiting for resources: free disk /);
+
+  const rest = pass();
+  assert.equal(rest.after.activity, rest.before.activity, "the phase the tick wrote stays");
+  assert.equal(rest.commits, 0, `a pass whose heartbeat is not due writes nothing:\n${rest.log}`);
+  assert.equal(rest.after.since, rest.before.since, "since is kept");
+  assert.equal(rest.after.heartbeat, rest.before.heartbeat);
+
+  // The same record with a heartbeat 45 minutes old; since stays, as the status page shows it.
+  const due = pass(() => {
+    const dir = storeDir(env);
+    const file = path.join(dir, "activity", "m", "a.json");
+    const old = JSON.parse(fs.readFileSync(file, "utf8"));
+    fs.writeFileSync(file, JSON.stringify({ ...old, heartbeat: new Date(Date.now() - 45 * 60000).toISOString() }));
+    git(dir, "commit", "-q", "-am", "m beat 45");
+    git(dir, "push", "-q", "origin", "main");
+  });
+  assert.equal(due.after.activity, due.before.activity);
+  assert.equal(due.commits, 1, `a due heartbeat is one commit:\n${due.log}`);
+  assert.equal(due.log.trim(), "heartbeat(m): 1 lane(s) holding claims");
+  assert.equal(due.after.since, rest.after.since, "since is kept across the refresh");
+  assert.ok(Date.now() - Date.parse(due.after.heartbeat) < 5 * 60000, "the heartbeat is new");
+  assert.deepEqual(w.seen(), [], "the resting lane is not silent");
+});
+
+test("with the project paused for this host in the portfolio, a lane without a tick reads paused: <reason>", () => {
+  // The portfolio assigns demo to m and pauses it there; the machine itself is not paused.
+  const portfolio = (env) => {
+    const bare = path.join(env.root, "portfolio.git");
+    const seed = path.join(env.root, "portfolio-seed");
+    git(env.root, "init", "--bare", "-q", "-b", "main", bare);
+    git(env.root, "clone", "-q", bare, seed);
+    const entry = { name: "demo", repository: path.join(env.root, "project.git"), store: { remote: env.remote, branch: "main" } };
+    const hosts = { m: { projects: { demo: { lanes: 1, paused: { reason: "build broken" } } } } };
+    fs.writeFileSync(path.join(seed, "portfolio.json"), JSON.stringify({ projects: [entry], hosts }));
+    git(seed, "add", "-A");
+    git(seed, "commit", "-q", "-m", "portfolio");
+    git(seed, "push", "-q", "origin", "HEAD:main");
+    // The machine's checkout of the portfolio, as an earlier sync left it.
+    git(env.root, "clone", "-q", bare, path.join(env.root, "home-a", "portfolio"));
+    return { portfolio: { remote: bare, branch: "main", root: path.join(env.root, "ws") } };
+  };
+  const w = handClaim(45, { activity: "building DEMO-0001", machine: portfolio });
+  assert.equal(w.seen().length, 1);
+  const r = lkIn(w.env, w.env.proj, ["run", "--once"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(record(w.env).activity, "paused: build broken");
+  assert.deepEqual(w.seen(), [], "and it is not silent");
 });
 
 test("while a task is claimed by the bare machine name, a worker lane with a record keeps its heartbeat though it holds no claim", () => {

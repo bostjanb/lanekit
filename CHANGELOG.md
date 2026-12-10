@@ -103,10 +103,12 @@ and command behaviour may change between minor versions.
   end. The new profile key `notify` is a command the worker runs once for each item it raises,
   with the title as `$1`, to put the news on a phone. A worker that ticks nothing while its
   machine holds claims (paused, or a lane holding a claim made by hand) keeps those lanes'
-  heartbeats, as `idle` or `paused: <reason>` and never as a working phase a killed tick left,
-  so it is not called silent; an item is dropped only when its host's newest
-  heartbeat is a different one or its claims ended, never because the observer's clock says
-  under 30 minutes.
+  heartbeats, so it is not called silent. A rest phase a tick wrote, such as `waiting for
+  resources: ...`, stays as it is and is written again only when its heartbeat is due, so a
+  lane that rests at every pass costs no store commit of its own; a working phase a killed tick
+  left (`building <id>`) becomes `idle`, or `paused: <reason>` while the machine or the project
+  is paused on this host. An item is dropped only when its host's newest heartbeat is a
+  different one or its claims ended, never because the observer's clock says under 30 minutes.
 - A result file takes `verdict` (`pass`, `fix` or `block`) and `findings`. Lines outside the
   grammar are kept as `notes` instead of refused, with a warning that names their line
   numbers; a `notes: <text>` line is a note without a warning, so a stored result can be
