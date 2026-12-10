@@ -10,18 +10,22 @@ and command behaviour may change between minor versions.
 
 - A gated bundle is no longer lost when the work branch moved while its gate ran. `lk bundle`
   fetches before it pushes; when the work branch has new commits, at that fetch or after a
-  refused push, it merges them into the gated commit, gates the merge and pushes. The new
-  `bundle.incomingGate` is the list of commands for that gate (without it the full `gate`
-  runs again); the commands read the files the new commits changed from the file named in
-  `LANEKIT_INCOMING_FILES`, one path per line. One bundle does this at most
-  `bundle.maxPushRetries` times (new, default 3). From the end of the gate until the push the
-  gated commit is on the origin as `refs/wip/<machine>/<lane>/bundle-<short sha>`. A merge
-  that conflicts, a red incoming gate, used-up retries and a push that fails for another
-  reason push nothing and send no task back, and the message, which is also the worker's
-  tick line, says `<work> moved by <n> commit(s) by <authors>` (with `push refused:` in
-  front after a refused push), what lk did and where the gated commit is, in place of git's
-  `fetch first` hint. `--json` gains `incomingGates` and `moved`; the incoming gate runs do
-  not count against `bundle.maxGates`. See SPEC 7.3.
+  refused push, it merges the gated tasks into the new tip as the `bundle: <ids>` commit,
+  gates that and pushes, so the work branch shows the new commits with one bundle commit on
+  top. The new `bundle.incomingGate` is the list of commands for that gate (without it the
+  full `gate` runs again); the commands read the files the new commits changed from the file
+  named in `LANEKIT_INCOMING_FILES`, one path per line. One bundle does this at most
+  `bundle.maxPushRetries` times (new, default 3). An lk older than this change refuses a
+  project that sets either key, as an unknown key: set them only when every machine that
+  reads the project runs this version. From the end of the gate until its tasks are marked
+  landed, the gated commit is on the origin as `refs/wip/<machine>/<lane>/bundle-<short
+  sha>`. Tasks that conflict with the new commits, a red incoming gate, used-up retries, a
+  work branch that was rewritten and a push that fails for another reason push nothing and
+  send no task back, and the message is one line that says what happened, as `<work> moved
+  by <n> commit(s) by <authors>` (with `push refused:` in front after a refused push), what
+  lk did and where the gated commit is, in place of git's `fetch first` hint. A push that
+  arrived although it reported a failure counts as pushed. `--json` gains `incomingGates`
+  and `moved`; the incoming gate runs do not count against `bundle.maxGates`. See SPEC 7.3.
 
 - The landing lock is per project: `lk land`, `lk accept` and `lk bundle` take
   `locks/land-<project>.lock` and no longer the machine-wide `locks/land.lock`, so a long
@@ -43,6 +47,10 @@ and command behaviour may change between minor versions.
   `gate=off`.
 
 ### Fixed
+
+- The worker's tick line of a bundle that failed is lk's own line, the last line of the
+  bundle's stderr that starts with `lk: `, and no longer its first line, which a gate
+  command that writes to stderr could take.
 
 - The worker loop no longer waits on the network: `lk run` syncs the portfolio and the stores
   with git as child processes, side by side, so running ticks go on and are logged when they

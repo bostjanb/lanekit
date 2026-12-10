@@ -978,13 +978,17 @@ after the tasks it needs.
    gate with nothing taken yet, the gate runs once without any task; when that is red the
    bundle stops (exit 2) and sends nothing back.
 6. Merge the result into the tip of step 1 with `--no-ff` as `bundle: <ids>`. This is the
-   gated commit: write it to `refs/wip/<machine>/<lane>/bundle-<short sha>` on origin
-   (forced), fetch the work branch, and push the commit to it when it has not moved. Each
-   bundle is one commit on the first-parent line of the work branch, so it can be reverted
-   alone. After the push the ref under `refs/wip` is deleted. When the push fails, no task
-   lands, and the message names the ref (**A work branch that moved**, below).
-7. Mark each taken task `landed`, with `commits=<old tip>..<bundle commit>` and
-   `bundle <commit> of <n> task(s)` in the run record, and delete its review branch.
+   gated commit: write it to `refs/wip/<machine>/<lane>/bundle-<short sha>` on origin, fetch
+   the work branch, and push the commit to it when the branch has nothing new (**A work
+   branch that moved**, below). Each bundle is one commit on the first-parent line of the
+   work branch, so it can be reverted alone. When the push fails, no task lands, and the
+   message says where the gated commit is. A push that reports a failure has still arrived
+   when the fetch after it shows the bundle commit as the tip of the work branch, and then
+   the bundle goes on.
+7. Mark each taken task `landed`, with `commits=<the tip the bundle commit is built
+   on>..<bundle commit>` and `bundle <commit> of <n> task(s)` in the run record, and delete
+   its review branch. Then delete the ref under `refs/wip`; a deletion that fails is a
+   warning.
 8. Run the commands of `bundle.after` of this machine's profile (1.4) in the project's
    main checkout (1.3). A failing command is a warning and stops the rest of the list.
    Without a main checkout none runs, and a warning says so.
@@ -995,21 +999,28 @@ A task is **sent back** as `lk reject` does it (8.6): to `open`, with the reason
 
 **A work branch that moved.** The gate can run for hours, and the work branch can gain
 commits meanwhile. lk sees it at the fetch of step 6, or when the push is refused and a
-second fetch shows a new tip; a tip that the gated commit already holds is not a move. The
-gated work is not thrown away:
+second fetch shows a new tip. The gated work is not thrown away:
 
-1. Merge the new tip into the gated commit, as `merge <work> into bundle <short sha>`. A
-   conflict stops the bundle (exit 2): nothing is pushed and no task is touched.
-2. Run the commands of `bundle.incomingGate` on the merge, or the full `gate` when the
+1. Check out the new tip and merge the gated tasks, the result of step 5, into it with
+   `--no-ff` as `bundle: <ids>`. This is the commit a bundle started on the new tip would
+   make: the first-parent line of the work branch keeps the incoming commits, with one
+   bundle commit on top. A conflict stops the bundle (exit 2): nothing is pushed and no task
+   is touched.
+2. Run the commands of `bundle.incomingGate` on that commit, or the full `gate` when the
    project has none. They run with `LANEKIT_INCOMING_FILES` in their environment: the path
    of a file outside the checkout that lists the incoming files, one path per line, relative
-   to the repository root, unquoted. The incoming files are those of `git diff --name-only
-   <old tip> <new tip>`. The file is removed when the commands end. A red run stops the
-   bundle (exit 2): nothing is pushed and no task is sent back, as its tasks passed the gate
-   before the work branch moved.
-3. On green, move the ref under `refs/wip` to the merge and go back to the fetch and the
-   push of step 6. The pushed tip is then the merge; its first parent is the bundle commit,
-   which `commits=` and `--json` `commit` still name.
+   to the repository root. The incoming files are those of `git diff --name-only
+   --no-renames <old tip> <new tip>`, so a renamed file is listed with both of its paths.
+   Nothing is quoted: a path that contains a newline takes two lines. The file is removed
+   when the commands end. The variable is set for these runs only: lk removes it from its
+   own environment when a bundle starts, so neither the gate runs of step 5 nor
+   `bundle.after` see one. A red run stops the bundle (exit 2): nothing is pushed and no task
+   is sent back, as its tasks passed the gate before the work branch moved.
+3. On green that commit is the gated commit: write it to a ref of its own name under
+   `refs/wip`, delete the ref of the gated commit before it, and go back to the fetch and
+   the push of step 6. When the work branch moves again, the tasks are merged into the newer
+   tip, never onto the bundle commit of the tip before. `commits=`, the first line and
+   `--json` `commit` name the bundle commit that was pushed.
 
 One bundle does this at most `bundle.maxPushRetries` times (default 3, 0 for never): each
 time costs a gate run, and a work branch that moves under every one of them needs a person
@@ -1017,7 +1028,19 @@ more than another run. Past that the bundle stops (exit 2), with nothing pushed 
 touched. These gate runs are counted in `incomingGates`, not in `gates`, and
 `bundle.maxGates` does not limit them: `maxPushRetries` does.
 
-Every refusal after the gate is one line that says what moved, what lk did and where the
+Three things are not a move:
+
+- A work branch that went back to a commit the gated commit has. lk pushes, and the push
+  puts the gated commit on it, the commits the branch went back over included, as it did
+  before lk fetched at this step.
+- A work branch that was rewritten: its new tip does not have the tip the bundle is built
+  on. A merge would bring back what someone took out, so the bundle stops (exit 2), with
+  nothing pushed and no task touched.
+- A fetch that fails. lk pushes all the same, as origin refuses a push to a work branch
+  that moved. After a refused push lk fetches again; when that fails too, the refusal is
+  that of a failed push.
+
+Every refusal after the gate is one line that says what happened, what lk did and where the
 gated commit is:
 
 - `<work> moved by <n> commit(s) by <authors> during the gate; <what lk did>; the gated
@@ -1025,29 +1048,37 @@ gated commit is:
   hand, or run lk bundle again`. The line starts with `push refused: ` and has no `during
   the gate` when lk learned of the move from a refused push. `<authors>` are the distinct
   author names of the incoming commits, newest first, three at most, then `and <k> more`.
-- A push refused while the work branch did not move: `the push of the bundle to <work>
-  failed, so no task landed; the gated commit is kept at <ref> on origin: <git's words>`,
-  then `run lk bundle again`. A fetch of step 6 that fails says `the fetch of <work> before
-  the push of the bundle failed` in its place.
-- When the ref could not be written (which alone stops nothing), a refusal says `the gated
-  commit <short sha> is only in the reflog of lane <name>, as writing <ref> to origin
-  failed (<git's words>)` in place of `is kept at`.
+- `<work> was rewritten during the gate; its new tip <sha> does not have <sha>, which the
+  bundle is built on, so nothing was pushed and no task was touched; the gated commit is
+  kept at ...`, with `push refused: ` in front in the same way.
+- A push that fails while the work branch has nothing new: `the push of the bundle to
+  <work> failed (<git's words>), so no task landed; the gated commit is kept at <ref> on
+  origin; run lk bundle again`, with the lines git wrote joined by ` / `.
+- When the ref of the latest gated commit could not be written, `the gated commit <short
+  sha> is only in the reflog of lane <name>, as writing <ref> to origin failed (<git's
+  words>)` takes the place of `the gated commit is kept at <ref> on origin`, followed by `;
+  <ref> on origin holds the earlier gated commit <short sha>` when a ref of this bundle
+  holds one. A write that fails stops nothing by itself: a bundle that lands gives the
+  warning `the gated commit <short sha> was not kept on origin: writing <ref> to origin
+  failed (<git's words>)`.
 
 A kept ref stays until someone deletes it (`git push origin :<ref>`); a later bundle starts
-from the tasks again and does not read it. To land a kept commit by hand, merge the work
-branch into it, gate it, and push it to the work branch; `lk reconcile` (7.2) then lands
-its tasks. A bundle that landed after a move says so on its first line: `bundle <commit> on
-<work>: ... after <n> gate run(s); <work> moved by <n> commit(s) by <authors> during the
-gate (merged, incoming gate green)`, with `full` for `incoming` when the full gate ran, once
-per move. The worker's tick line is that line, and for a refusal the first line of the
-message.
+from the tasks again and does not read it. To land a kept commit by hand, merge it into the
+work branch, gate that, and push it; `lk reconcile` (7.2) then lands its tasks. A bundle
+that landed after a move says so on its first line: `bundle <commit> on <work>: ... after
+<n> gate run(s); <work> moved by <n> commit(s) by <authors> during the gate (bundle built
+again on it, incoming gate green)`, with `full` for `incoming` when the full gate ran, once
+per move. The worker's tick line is that line, and for a bundle that failed lk's own line:
+the last line of what the bundle wrote to stderr that starts with `lk: `, as gate commands
+write there too.
 
 `--dry-run` fetches and prints the tasks it would bundle in order, the ones it would send
 back for a serial path, and why each other task in `review` waits. It changes nothing and
 runs on any machine and in any lane. `--json`: `{ work, commit, landed, sentBack, left,
 gates, incomingGates, moved, warnings }`, where `moved` has one `{ refused, commits,
-authors, files, tip, merge, gate }` per merged move of the work branch (`files` a count,
-`gate` `incoming` or `full`); the dry run gives `{ work, ready, sentBack, left }`.
+authors, files, tip, commit, gate }` for each move of the work branch that the bundle was
+built on again (`files` a count, `commit` the bundle commit on `tip`, `gate` `incoming` or
+`full`); the dry run gives `{ work, ready, sentBack, left }`.
 
 **The worker** (8.3) bundles by itself only when the project settings have a `bundle`
 block and the machine runs the full check set: in a free dev lane, as a process of its

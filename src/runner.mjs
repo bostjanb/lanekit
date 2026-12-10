@@ -935,6 +935,13 @@ export function bundleLane(ctx, state, lanes, quiet) {
   return lanes[0];
 }
 
+// What lk said in the stderr of an lk that failed. The commands it ran wrote there too, so
+// it is the last line that starts with "lk: "; without one, the first line.
+function ownWords(stderr) {
+  const said = stderr.trim().split("\n");
+  return said.findLast((line) => line.startsWith("lk: ")) ?? said[0];
+}
+
 // One lk bundle in the lane, as a process of its own, so a gate does not hold the worker.
 export async function bundleTick(ctx) {
   const { project, home, lane } = ctx;
@@ -950,7 +957,7 @@ export async function bundleTick(ctx) {
   try {
     const r = await exec([process.execPath, process.argv[1], "bundle"], { cwd: lane.path, env: { ...process.env, ...ctx.env } });
     appendLog(files.log, `${new Date().toISOString()} lk bundle -> ${r.code}\n${r.stdout}${r.stderr}`);
-    if (r.code !== 0) return { status: "error", note: `lk bundle: ${r.stderr.trim().split("\n")[0] || `exit ${r.code}`}` };
+    if (r.code !== 0) return { status: "error", note: `lk bundle: ${ownWords(r.stderr) || `exit ${r.code}`}` };
     const landed = /^bundle [0-9a-f]{7} on .*$/m.exec(r.stdout);
     return landed ? { status: "finished", note: landed[0] } : { status: "idle", note: /^nothing bundled.*$/m.exec(r.stdout)?.[0] };
   } finally {

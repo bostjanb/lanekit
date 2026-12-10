@@ -60,22 +60,24 @@ Every command string runs through `sh -c` in the lane's folder. `{lane}` is repl
 
 ### When the work branch moves under a bundle
 
-A bundle gate can run for hours. When someone pushes to the work branch meanwhile, lk does not throw the gated bundle away: it merges the new tip into the gated commit, gates the merge and pushes. Two keys of the `bundle` block say how.
+A bundle gate can run for hours. When someone pushes to the work branch meanwhile, lk does not throw the gated bundle away: it merges the gated tasks into the new tip as the `bundle: <ids>` commit, gates that and pushes. The work branch then shows the new commits with one bundle commit on top, as if the bundle had started after them. Two keys of the `bundle` block say how.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `incomingGate` | none | commands that gate the merge, in place of the full `gate`. Without them the full gate runs again |
-| `maxPushRetries` | 3 | how often one bundle merges a moved work branch and gates again. Each time costs a gate run, so the number is small; `0` never merges. Past it the bundle stops with nothing pushed |
+| `incomingGate` | none | commands that gate the bundle on the new tip, in place of the full `gate`. Without them the full gate runs again |
+| `maxPushRetries` | 3 | how often one bundle is built again on a moved work branch and gated. Each time costs a gate run, so the number is small; `0` is never. Past it the bundle stops with nothing pushed |
 
-The commands of that gate run, `incomingGate` or the full gate, find the path of a file in `LANEKIT_INCOMING_FILES`. It lists the files the new commits changed, one path per line, relative to the repository root. The file lies outside the checkout and is gone when the commands end. A gate script can use it to run only what those files need:
+An lk older than these two keys refuses a project that sets them, as it refuses any key it does not know. Set them only when every machine that reads the project runs an lk that has them.
+
+The commands of that gate run, `incomingGate` or the full gate, find the path of a file in `LANEKIT_INCOMING_FILES`. It lists the files the new commits changed, one path per line, relative to the repository root. A renamed file is there with both of its paths. Nothing is quoted, so a path that contains a newline takes two lines. The file lies outside the checkout and is gone when the commands end. A gate script can use it to run only what those files need:
 
 ```
 "bundle": { "incomingGate": ["scripts/gate.sh --only-for \"$LANEKIT_INCOMING_FILES\""] }
 ```
 
-The variable is set only for these runs, so a full gate script can also test for it and narrow itself. These runs do not count against `maxGates`.
+The variable is set only for these runs, whatever the environment lk was started in, so a full gate script can also test for it and narrow itself. These runs do not count against `maxGates`.
 
-From the end of the gate until the push, the gated commit is on the origin as `refs/wip/<machine>/<lane>/bundle-<short sha>`. When the merge conflicts, the incoming gate is red, the retries are used up or the push fails for another reason, nothing is pushed, no task is sent back, and the message names that ref. `lk bundle` again starts from the tasks; to land the kept commit by hand instead, merge the work branch into it, gate it, push it to the work branch and run `lk reconcile`. Delete a ref you no longer need with `git push origin :<ref>`.
+From the end of the gate until the tasks are marked landed, the gated commit is on the origin as `refs/wip/<machine>/<lane>/bundle-<short sha>`. When the tasks conflict with the new commits, the incoming gate is red, the retries are used up or the push fails for another reason, nothing is pushed, no task is sent back, and the message says where the gated commit is. The same holds for a work branch that was rewritten, by a forced push that took commits out: lk does not merge into it. `lk bundle` again starts from the tasks; to land the kept commit by hand instead, merge it into the work branch, gate that, push it and run `lk reconcile`. Delete a ref you no longer need with `git push origin :<ref>`.
 
 ### The agent block
 

@@ -42,7 +42,7 @@ export function run(ctx) {
   refuseUnintegrated(cwd, `lane/${lane.name}`, work);
   const r = bundle(ctx, cwd, { plan });
   // One line, moves of the work branch included: the worker's tick line is this line.
-  const moved = r.moved.map((m) => `; ${movedLine(work, m)} (merged, ${m.gate} gate green)`).join("");
+  const moved = r.moved.map((m) => `; ${movedLine(work, m)} (bundle built again on it, ${m.gate} gate green)`).join("");
   const head = r.commit
     ? `bundle ${r.commit.slice(0, 7)} on ${work}: ${r.landed.length} task(s) landed (${r.landed.join(", ")}) after ${r.gates} gate run(s)${moved}`
     : `nothing bundled${r.gates ? ` after ${r.gates} gate run(s)` : ""}`;

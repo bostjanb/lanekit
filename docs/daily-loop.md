@@ -102,6 +102,8 @@ What can happen to a task in a bundle:
 - The gate is red: the bundle is split in half, in order, and each half gated, until the red task is found and sent back. After `bundle.maxGates` gate runs (4 by default) the undecided tasks stay in review for the next bundle.
 - The gate is green: every merged task is marked landed and its review branch deleted.
 
+When someone pushed to the work branch while the gate ran, the gated tasks are not thrown away: lk merges them into the new tip as the bundle commit, gates that with `bundle.incomingGate` (the full gate without it) and pushes. See [When the work branch moves under a bundle](configuration.md#when-the-work-branch-moves-under-a-bundle).
+
 With a `bundle` block in the project settings the [worker](worker.md) bundles by itself, when `bundle.min` tasks are ready, when the oldest ready task has waited longer than `bundle.maxWaitHours` (24 by default), or when some are and nothing else is left to do. It looks before it claims: the next free dev lane bundles instead of taking a new task, so a machine whose lanes are always busy still bundles.
 
 ## When the work branch is not the base branch

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { aheadLine, workAhead } from "../src/branches.mjs";
 import { bundleOrder, movedLine, readyTasks } from "../src/bundle.mjs";
 import { commitIn, git, lkIn, lkOk, lkOkIn, makeLane, projectRepo, setup, storeDir, writeMachine } from "./helpers.mjs";
 
@@ -43,18 +44,39 @@ function pushTo(w, branch, file, text) {
   git(w.clone, "push", "-q", "origin", `HEAD:refs/heads/${branch}`);
 }
 
-// A command that plays a colleague: the n-th time it runs it pushes the commits of rounds[n]
-// straight to main, each { file, text, author }, and after the last round it does nothing.
-// As a gate command it moves the work branch while the gate runs.
-function meanwhile(env, rounds) {
+// The profile of the machine, in the store.
+function profile(w, json) {
+  const store = storeDir(w.env);
+  fs.mkdirSync(path.join(store, "config", "machines"), { recursive: true });
+  fs.writeFileSync(path.join(store, "config", "machines", "m.json"), JSON.stringify(json));
+  git(store, "add", "-A");
+  git(store, "commit", "-q", "-m", "profile");
+  git(store, "push", "-q", "origin", "HEAD");
+}
+
+// A command that plays a colleague in the clone `work`: the n-th time it runs it does
+// rounds[n], and after the last round nothing. A round is a list of commits to push straight
+// to `branch`, each { file, text, author } or { file, sh } for a change that `sh` makes, or
+// a line of sh. As a gate command it moves the work branch while the gate runs.
+function meanwhile(env, rounds, branch = "main") {
   const dir = path.join(env.root, "meanwhile");
   fs.mkdirSync(dir);
-  rounds.forEach((commits, n) => {
-    const steps = commits.map(({ file, text = "x", author = "sam" }) => `mkdir -p "$(dirname ${file})" && echo '${text}' > ${file} && git add -A && GIT_AUTHOR_NAME=${author} git commit -q -m 'add ${file}'`);
-    fs.writeFileSync(path.join(dir, `${n}.sh`), `${[`cd ${path.join(env.root, "work")}`, "git fetch -q origin", "git checkout -q -B meanwhile origin/main", ...steps, "git push -q origin HEAD:refs/heads/main"].join(" && ")}\n`);
+  const commit = ({ file, text = "x", author = "sam", sh = `mkdir -p "$(dirname ${file})" && echo '${text}' > ${file}` }) => `${sh} && git add -A && GIT_AUTHOR_NAME=${author} git commit -q -m 'add ${file}'`;
+  rounds.forEach((round, n) => {
+    const steps = typeof round === "string" ? [round] : [`git checkout -q -B meanwhile origin/${branch}`, ...round.map(commit), `git push -q origin HEAD:refs/heads/${branch}`];
+    fs.writeFileSync(path.join(dir, `${n}.sh`), `${[`cd ${path.join(env.root, "work")}`, "git fetch -q origin", ...steps].join(" && ")}\n`);
   });
   fs.writeFileSync(path.join(dir, "run.sh"), `n=$(cat ${dir}/n 2>/dev/null || echo 0)\necho $((n + 1)) > ${dir}/n\nif [ -f ${dir}/$n.sh ]; then sh ${dir}/$n.sh; fi\n`);
   return `sh ${path.join(dir, "run.sh")}`;
+}
+
+// A PATH whose git does what `cases` say (lines of an sh case on "$*", with the real git in
+// $REAL) and is the real git for the rest.
+function fakeGit(w, cases) {
+  const dir = path.join(w.env.root, "fakebin");
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, "git"), `#!/bin/sh\nREAL=$(PATH="${process.env.PATH}" command -v git)\ncase "$*" in\n${cases}\nesac\nexec "$REAL" "$@"\n`, { mode: 0o755 });
+  return `${dir}${path.delimiter}${process.env.PATH}`;
 }
 
 // The origin runs `body` before it takes a push to a ref that matches `refs` (a pattern of
@@ -71,6 +93,7 @@ const has = (w, ref) => git(w.origin, "for-each-ref", ref).trim() !== "";
 const files = (w, ref) => git(w.origin, "ls-tree", "-r", "--name-only", ref).trim().split("\n");
 const bundle = (w, ...args) => lkIn(w.env, w.lane, ["bundle", ...args]);
 const subject = (w, ref) => git(w.origin, "log", "-1", "--format=%s", ref).trim();
+const firstParents = (w, range) => git(w.origin, "log", "--first-parent", "--format=%s", range).trim().split("\n");
 const wipRefs = (w) => git(w.origin, "for-each-ref", "--format=%(refname)", "refs/wip").trim().split("\n").filter(Boolean);
 const KEPT = "refs/wip/m/a/bundle-";
 
@@ -238,21 +261,13 @@ test("only ready tasks are taken: a red result, a missing branch, a missing prec
 test("lk bundle needs a free dev lane and the full gate, and runs bundle.after of the machine's profile", () => {
   const w = world({ config: { sets: { light: { gate: ["true"] } } } });
   const id = review(w, "one.txt");
-  const store = storeDir(w.env);
-  const profile = (json) => {
-    fs.mkdirSync(path.join(store, "config", "machines"), { recursive: true });
-    fs.writeFileSync(path.join(store, "config", "machines", "m.json"), JSON.stringify(json));
-    git(store, "add", "-A");
-    git(store, "commit", "-q", "-m", "profile");
-    git(store, "push", "-q", "origin", "HEAD");
-  };
   assert.match(lkIn(w.env, w.env.proj, ["bundle"]).stderr, /lk bundle/);
-  profile({ set: "light" });
+  profile(w, { set: "light" });
   const light = bundle(w);
   assert.equal(light.status, 2);
   assert.match(light.stderr, /this machine's profile runs the light set, and lk bundle needs the full gate/);
   fs.writeFileSync(path.join(w.lane, "dirty.txt"), "x\n");
-  profile({ bundle: { after: [`echo {base} > ${path.join(w.env.root, "after.txt")}`] } });
+  profile(w, { bundle: { after: [`echo {base} > ${path.join(w.env.root, "after.txt")}`] } });
   assert.equal(bundle(w).status, 2);
   fs.rmSync(path.join(w.lane, "dirty.txt"));
   assert.match(lkOkIn(w.env, w.lane, ["bundle"]), /1 task\(s\) landed/);
@@ -282,41 +297,60 @@ test("a bundle holds the landing lock of its project: a held one refuses it, the
   assert.deepEqual(fs.readdirSync(locks).sort(), ["land-other.lock", "land.lock"]);
 });
 
-test("a work branch that moved during the gate is merged into the gated bundle, the incoming gate runs with the incoming files, and the bundle lands", () => {
+test("a work branch that moved during the gate gets the bundle built again on its new tip, the incoming gate runs with the incoming files, and the bundle lands", () => {
+  const log = (env) => path.join(env.root, "gates.log");
   const w = world({
     config: (env) => ({
-      gate: [`echo full >> ${path.join(env.root, "gates.log")}`, meanwhile(env, [[{ file: "deploy/a.txt" }, { file: "docs/caf\u00e9.txt", author: "kim" }]])],
-      bundle: { incomingGate: [`echo incoming >> ${path.join(env.root, "gates.log")}`, `cp "$LANEKIT_INCOMING_FILES" ${path.join(env.root, "incoming.txt")}`] },
+      gate: [`echo "full [$LANEKIT_INCOMING_FILES]" >> ${log(env)}`, meanwhile(env, [[{ file: "deploy/a.txt" }, { file: "docs/café.txt", author: "kim" }, { file: "new.txt", sh: "git mv old.txt new.txt" }]])],
+      bundle: { incomingGate: [`echo incoming >> ${log(env)}`, `cp "$LANEKIT_INCOMING_FILES" ${path.join(env.root, "incoming.txt")}`] },
     }),
   });
+  pushTo(w, "main", "old.txt", "a file that is long enough\nfor git to see\nthat it was renamed\n");
+  profile(w, { bundle: { after: [`echo "after [$LANEKIT_INCOMING_FILES]" >> ${log(w.env)}`] } });
   const one = review(w, "one.txt");
   const two = review(w, "two.txt");
   const before = tip(w, "main");
 
-  const out = lkOkIn(w.env, w.lane, ["bundle"]);
-  const commit = tip(w, "main^1");
-  assert.equal(out, `bundle ${commit.slice(0, 7)} on main: 2 task(s) landed (${one}, ${two}) after 1 gate run(s); main moved by 2 commit(s) by kim, sam during the gate (merged, incoming gate green)`);
-  assert.deepEqual([subject(w, "main"), subject(w, "main^1"), subject(w, "main^2")], [`merge main into bundle ${commit.slice(0, 7)}`, `bundle: ${one}, ${two}`, "add docs/caf\u00e9.txt"]);
-  assert.equal(tip(w, "main^1^1"), before);
-  for (const file of ["deploy/a.txt", "one.txt", "two.txt"]) assert.ok(files(w, "main").includes(file), file);
+  // A variable that lk itself was started with reaches no gate.
+  const r = lkIn(w.env, w.lane, ["bundle"], "a", { LANEKIT_INCOMING_FILES: "/set/by/the/caller" });
+  assert.equal(r.status, 0, r.stderr);
+  const commit = tip(w, "main");
+  assert.equal(r.stdout.trim(), `bundle ${commit.slice(0, 7)} on main: 2 task(s) landed (${one}, ${two}) after 1 gate run(s); main moved by 3 commit(s) by sam, kim during the gate (bundle built again on it, incoming gate green)`);
+  // The first-parent line of the work branch: what came in, then one bundle commit on it.
+  assert.deepEqual(firstParents(w, `${before}..main`), [`bundle: ${one}, ${two}`, "add new.txt", "add docs/café.txt", "add deploy/a.txt"]);
+  assert.equal(subject(w, "main^2"), `merge ${two}: add two.txt`);
+  for (const file of ["deploy/a.txt", "new.txt", "one.txt", "two.txt"]) assert.ok(files(w, "main").includes(file), file);
   for (const id of [one, two]) {
     assert.equal(state(w, id), "landed");
-    assert.match(item(w, id), new RegExp(`landed commits=${before}\\.\\.${commit} — bundle ${commit.slice(0, 7)} of 2 task\\(s\\)`));
+    assert.match(item(w, id), new RegExp(`landed commits=${tip(w, "main^1")}\\.\\.${commit} — bundle ${commit.slice(0, 7)} of 2 task\\(s\\)`));
     assert.equal(has(w, `refs/heads/review/${id}`), false);
   }
   assert.deepEqual(wipRefs(w), []);
-  assert.equal(fs.readFileSync(path.join(w.env.root, "gates.log"), "utf8"), "full\nincoming\n");
-  assert.equal(fs.readFileSync(path.join(w.env.root, "incoming.txt"), "utf8"), "deploy/a.txt\ndocs/caf\u00e9.txt\n");
+  assert.equal(fs.readFileSync(log(w.env), "utf8"), "full []\nincoming\nafter []\n");
+  // One path per line as it is, and both paths of a renamed file.
+  assert.equal(fs.readFileSync(path.join(w.env.root, "incoming.txt"), "utf8"), "deploy/a.txt\ndocs/café.txt\nnew.txt\nold.txt\n");
   assert.equal(git(w.lane, "rev-parse", "HEAD").trim(), tip(w, "main"));
   assert.equal(git(w.lane, "status", "--porcelain").trim(), "");
 });
 
-test("without bundle.incomingGate the full gate runs again after the merge, and the worker's tick line says that the work branch moved", () => {
+test("after a move the work branch shows the incoming commits and one bundle commit, and reads as such ahead of the base", () => {
+  const w = world({ config: (env) => ({ landBranch: "next", gate: [meanwhile(env, [[{ file: "c1.txt" }, { file: "c2.txt", author: "kim" }, { file: "c3.txt", author: "kim" }]], "next")] }), work: "next" });
+  const one = review(w, "one.txt");
+  const two = review(w, "two.txt");
+  assert.match(lkOkIn(w.env, w.lane, ["bundle"]), /next moved by 3 commit\(s\) by kim, sam during the gate \(bundle built again on it, full gate green\)$/);
+  assert.deepEqual(firstParents(w, "main..next"), [`bundle: ${one}, ${two}`, "add c3.txt", "add c2.txt", "add c1.txt"]);
+  git(w.lane, "fetch", "-q", "origin");
+  const ahead = workAhead(w.lane, "main", "next");
+  assert.deepEqual([ahead.commits, ahead.bundles, ahead.tasks, ahead.direct], [4, 1, 2, 3]);
+  assert.match(aheadLine("next", "main", ahead), /^next is 2 tasks in 1 bundle and 3 commits landed without one ahead of main/);
+});
+
+test("without bundle.incomingGate the full gate runs again on the new tip, and the worker's tick line is lk's own line, whatever the gate wrote", () => {
   const worker = (gate) => world({ config: (env) => ({ run: { models: { default: "m1" } }, bundle: { min: 1 }, gate: gate(env) }), machine: { runner: { bin: FAKE, minFreeMemMb: 0, minFreeDiskGb: 0 } } });
   const w = worker((env) => [`echo full >> ${path.join(env.root, "gates.log")}`, `echo "$LANEKIT_INCOMING_FILES" >> ${path.join(env.root, "gates.log")}`, meanwhile(env, [[{ file: "deploy/a.txt" }]])]);
   const one = review(w, "one.txt");
   const line = lkOkIn(w.env, w.env.proj, ["run", "--once"]);
-  assert.match(line, new RegExp(`^demo:a tick: finished \\(bundle [0-9a-f]{7} on main: 1 task\\(s\\) landed \\(${one}\\) after 1 gate run\\(s\\); main moved by 1 commit\\(s\\) by sam during the gate \\(merged, full gate green\\)\\)$`));
+  assert.match(line, new RegExp(`^demo:a tick: finished \\(bundle [0-9a-f]{7} on main: 1 task\\(s\\) landed \\(${one}\\) after 1 gate run\\(s\\); main moved by 1 commit\\(s\\) by sam during the gate \\(bundle built again on it, full gate green\\)\\)$`));
   assert.equal(state(w, one), "landed");
   assert.deepEqual(files(w, "main").sort(), ["deploy/a.txt", "lanekit.json", "one.txt"]);
   const log = fs.readFileSync(path.join(w.env.root, "gates.log"), "utf8").split("\n");
@@ -324,19 +358,20 @@ test("without bundle.incomingGate the full gate runs again after the merge, and 
   assert.match(log[3], /lk-incoming-.*files$/);
   assert.equal(fs.existsSync(log[3]), false);
 
-  const c = worker((env) => [meanwhile(env, [[{ file: "f.txt", text: "from sam" }]])]);
+  // A gate that writes to stderr before lk refuses: the tick line is the refusal.
+  const c = worker((env) => ["echo 'warn: a noisy gate' >&2", meanwhile(env, [[{ file: "f.txt", text: "from sam" }]])]);
   const left = review(c, "f.txt", { text: "from the task\n" });
-  assert.match(lkOkIn(c.env, c.env.proj, ["run", "--once"]), /^demo:a tick: error \(lk bundle: lk: main moved by 1 commit\(s\) by sam during the gate; merging it into the gated bundle conflicts in f\.txt, so nothing was pushed and no task was touched; the gated commit is kept at refs\/wip\/m\/a\/bundle-[0-9a-f]{7} on origin: land it by hand, or run lk bundle again\)$/);
+  assert.match(lkOkIn(c.env, c.env.proj, ["run", "--once"]), /^demo:a tick: error \(lk bundle: lk: main moved by 1 commit\(s\) by sam during the gate; merging the tasks of the bundle into the new tip conflicts in f\.txt, so nothing was pushed and no task was touched; the gated commit is kept at refs\/wip\/m\/a\/bundle-[0-9a-f]{7} on origin: land it by hand, or run lk bundle again\)$/);
   assert.equal(state(c, left), "review");
 });
 
-test("a moved work branch whose merge conflicts stops the bundle: nothing pushed, no task touched, the gated commit kept under refs/wip", () => {
+test("a moved work branch that the tasks conflict with stops the bundle: nothing pushed, no task touched, the gated commit kept under refs/wip", () => {
   const w = world({ config: (env) => ({ gate: [meanwhile(env, [[{ file: "f.txt", text: "from sam" }]])] }) });
   const id = review(w, "f.txt", { text: "from the task\n" });
   const r = bundle(w);
   assert.equal(r.status, 2);
   const [kept] = wipRefs(w);
-  assert.equal(r.stderr.trim(), `lk: main moved by 1 commit(s) by sam during the gate; merging it into the gated bundle conflicts in f.txt, so nothing was pushed and no task was touched; the gated commit is kept at ${kept} on origin: land it by hand, or run lk bundle again`);
+  assert.equal(r.stderr.trim(), `lk: main moved by 1 commit(s) by sam during the gate; merging the tasks of the bundle into the new tip conflicts in f.txt, so nothing was pushed and no task was touched; the gated commit is kept at ${kept} on origin: land it by hand, or run lk bundle again`);
   assert.equal(kept, `${KEPT}${tip(w, kept).slice(0, 7)}`);
   assert.equal(subject(w, kept), `bundle: ${id}`);
   assert.equal(subject(w, "main"), "add f.txt");
@@ -346,13 +381,36 @@ test("a moved work branch whose merge conflicts stops the bundle: nothing pushed
   assert.equal(git(w.lane, "status", "--porcelain").trim(), "");
 });
 
+test("a work branch that was rewritten during the gate stops the bundle; one that only went back is pushed forward as before", () => {
+  // main has bad.txt when the bundle starts; during the gate someone replaces that commit.
+  const w = world({ config: (env) => ({ gate: [meanwhile(env, ["git checkout -q -B meanwhile origin/main~1 && echo x > good.txt && git add -A && git commit -q -m 'add good.txt' && git push -q --force origin HEAD:refs/heads/main"])] }) });
+  pushTo(w, "main", "bad.txt", "x\n");
+  const built = tip(w, "main");
+  const id = review(w, "one.txt");
+  const r = bundle(w);
+  assert.equal(r.status, 2);
+  const [kept] = wipRefs(w);
+  assert.equal(r.stderr.trim(), `lk: main was rewritten during the gate; its new tip ${tip(w, "main").slice(0, 7)} does not have ${built.slice(0, 7)}, which the bundle is built on, so nothing was pushed and no task was touched; the gated commit is kept at ${kept} on origin: land it by hand, or run lk bundle again`);
+  assert.deepEqual(files(w, "main").sort(), ["good.txt", "lanekit.json"]);
+  assert.equal(subject(w, kept), `bundle: ${id}`);
+  assert.equal(state(w, id), "review");
+  assert.equal(has(w, `refs/heads/review/${id}`), true);
+
+  const back = world({ config: (env) => ({ gate: [meanwhile(env, ["git push -q --force origin origin/main~1:refs/heads/main"])] }) });
+  pushTo(back, "main", "bad.txt", "x\n");
+  const landed = review(back, "one.txt");
+  assert.match(lkOkIn(back.env, back.lane, ["bundle"]), new RegExp(`^bundle [0-9a-f]{7} on main: 1 task\\(s\\) landed \\(${landed}\\) after 1 gate run\\(s\\)$`));
+  assert.deepEqual(files(back, "main").sort(), ["bad.txt", "lanekit.json", "one.txt"]);
+  assert.deepEqual(wipRefs(back), []);
+});
+
 test("a red incoming gate pushes nothing and sends no task back; the message names the kept commit", () => {
   const w = world({ config: (env) => ({ gate: ["test ! -f red.txt", meanwhile(env, [[{ file: "incoming.txt" }]])], bundle: { incomingGate: ["test ! -f incoming.txt"] } }) });
   const id = review(w, "one.txt");
   const r = bundle(w);
   assert.equal(r.status, 2);
   const [kept] = wipRefs(w);
-  assert.equal(r.stderr.trim(), `lk: main moved by 1 commit(s) by sam during the gate; lk merged it, and the incoming gate is red with it (command failed: test ! -f incoming.txt), so nothing was pushed and no task was sent back: the tasks of the bundle passed the gate before main moved; the gated commit is kept at ${kept} on origin: land it by hand, or run lk bundle again`);
+  assert.equal(r.stderr.trim(), `lk: main moved by 1 commit(s) by sam during the gate; lk built the bundle again on the new tip, and the incoming gate is red there (command failed: test ! -f incoming.txt), so nothing was pushed and no task was sent back: the tasks of the bundle passed the gate before main moved; the gated commit is kept at ${kept} on origin: land it by hand, or run lk bundle again`);
   assert.equal(subject(w, kept), `bundle: ${id}`);
   assert.deepEqual(files(w, kept).sort(), ["lanekit.json", "one.txt"]);
   assert.equal(subject(w, "main"), "add incoming.txt");
@@ -361,22 +419,29 @@ test("a red incoming gate pushes nothing and sends no task back; the message nam
   assert.equal(has(w, `refs/heads/review/${id}`), true);
 });
 
-test("a work branch that moves again is merged again, up to bundle.maxPushRetries; past it the bundle stops and keeps what it gated", () => {
+test("a work branch that moves again gets the bundle built on the newer tip, up to bundle.maxPushRetries; past it the bundle stops and keeps what it gated last", () => {
   const again = (bundleBlock) => {
     const w = world({ config: (env) => ({ gate: [meanwhile(env, [[{ file: "a.txt" }], [{ file: "b.txt", author: "kim" }]])], ...bundleBlock }) });
     return { w, id: review(w, "one.txt") };
   };
   for (const block of [{}, { bundle: { maxPushRetries: 2 } }]) {
     const { w, id } = again(block);
+    const before = tip(w, "main");
     const r = bundle(w, "--json");
     assert.equal(r.status, 0, r.stderr);
     const json = JSON.parse(r.stdout);
-    assert.deepEqual([json.landed, json.gates, json.incomingGates], [[id], 1, 2]);
+    assert.deepEqual([json.landed, json.gates, json.incomingGates, json.warnings], [[id], 1, 2, []]);
+    assert.match(json.moved[0].commit, /^[0-9a-f]{40}$/);
     assert.deepEqual(json.moved, [
-      { refused: false, commits: 1, authors: ["sam"], files: 1, tip: tip(w, "main^1^2"), merge: tip(w, "main^1"), gate: "full" },
-      { refused: false, commits: 1, authors: ["kim"], files: 1, tip: tip(w, "main^2"), merge: tip(w, "main"), gate: "full" },
+      { refused: false, commits: 1, authors: ["sam"], files: 1, tip: tip(w, "main~2"), commit: json.moved[0].commit, gate: "full" },
+      { refused: false, commits: 1, authors: ["kim"], files: 1, tip: tip(w, "main~1"), commit: tip(w, "main"), gate: "full" },
     ]);
-    assert.equal(json.commit, tip(w, "main^1^1"));
+    assert.equal(json.commit, tip(w, "main"));
+    // One bundle commit on the newest tip, not a merge on a merge.
+    assert.deepEqual(firstParents(w, `${before}..main`), [`bundle: ${id}`, "add b.txt", "add a.txt"]);
+    assert.equal(subject(w, "main^2"), `merge ${id}: add one.txt`);
+    assert.equal(git(w.origin, "log", "--format=%s", "main").split("\n").filter((s) => s.startsWith("bundle: ")).length, 1);
+    assert.match(item(w, id), new RegExp(`landed commits=${tip(w, "main~1")}\\.\\.${json.commit} `));
     assert.deepEqual(files(w, "main").sort(), ["a.txt", "b.txt", "lanekit.json", "one.txt"]);
     assert.deepEqual(wipRefs(w), []);
     assert.equal(state(w, id), "landed");
@@ -385,29 +450,34 @@ test("a work branch that moves again is merged again, up to bundle.maxPushRetrie
   const { w, id } = again({ bundle: { maxPushRetries: 1 } });
   const r = bundle(w);
   assert.equal(r.status, 2);
-  const [kept] = wipRefs(w);
-  assert.equal(r.stderr.trim(), `lk: main moved by 1 commit(s) by kim during the gate; this bundle merged main 1 time(s) and bundle.maxPushRetries is 1, so nothing was pushed and no task was touched; the gated commit is kept at ${kept} on origin: land it by hand, or run lk bundle again`);
-  assert.equal(subject(w, kept), `merge main into bundle ${kept.slice(KEPT.length)}`);
-  assert.deepEqual(files(w, kept).sort(), ["a.txt", "lanekit.json", "one.txt"]);
+  // The ref of the first gated commit went when the second was kept.
+  const kept = wipRefs(w);
+  assert.equal(kept.length, 1);
+  assert.equal(r.stderr.trim(), `lk: main moved by 1 commit(s) by kim during the gate; this bundle was built again on a new tip 1 time(s) and bundle.maxPushRetries is 1, so nothing was pushed and no task was touched; the gated commit is kept at ${kept[0]} on origin: land it by hand, or run lk bundle again`);
+  assert.equal(kept[0], `${KEPT}${tip(w, kept[0]).slice(0, 7)}`);
+  assert.equal(subject(w, kept[0]), `bundle: ${id}`);
+  assert.equal(subject(w, `${kept[0]}^1`), "add a.txt");
+  assert.deepEqual(files(w, kept[0]).sort(), ["a.txt", "lanekit.json", "one.txt"]);
   assert.deepEqual(files(w, "main").sort(), ["a.txt", "b.txt", "lanekit.json"]);
   assert.equal(state(w, id), "review");
 
   const never = again({ bundle: { maxPushRetries: 0 } });
   const stopped = bundle(never.w);
   assert.equal(stopped.status, 2);
-  assert.match(stopped.stderr, /^lk: main moved by 1 commit\(s\) by sam during the gate; this bundle merged main 0 time\(s\) and bundle\.maxPushRetries is 0, so nothing was pushed/);
+  assert.match(stopped.stderr, /^lk: main moved by 1 commit\(s\) by sam during the gate; this bundle was built again on a new tip 0 time\(s\) and bundle\.maxPushRetries is 0, so nothing was pushed/);
   assert.equal(subject(never.w, wipRefs(never.w)[0]), `bundle: ${never.id}`);
   assert.equal(state(never.w, never.id), "review");
 });
 
-test("a push refused because the work branch moved is merged and pushed again; a push refused for another reason fails as before and keeps the gated commit", () => {
+test("a push refused because the work branch moved is built again and pushed; a push refused for another reason fails in one line and keeps the gated commit", () => {
   const w = world();
   const id = review(w, "one.txt");
   const mark = path.join(w.env.root, "raced");
   const env = "unset GIT_DIR GIT_QUARANTINE_PATH GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES";
   originHook(w, `if [ ! -f ${mark} ]; then touch ${mark}; (${env}; ${meanwhile(w.env, [[{ file: "raced.txt", author: "kim" }]])}) < /dev/null; echo 'fetch first' >&2; exit 1; fi`);
   const out = lkOkIn(w.env, w.lane, ["bundle"]);
-  assert.match(out, new RegExp(`^bundle [0-9a-f]{7} on main: 1 task\\(s\\) landed \\(${id}\\) after 1 gate run\\(s\\); push refused: main moved by 1 commit\\(s\\) by kim \\(merged, full gate green\\)$`));
+  assert.match(out, new RegExp(`^bundle [0-9a-f]{7} on main: 1 task\\(s\\) landed \\(${id}\\) after 1 gate run\\(s\\); push refused: main moved by 1 commit\\(s\\) by kim \\(bundle built again on it, full gate green\\)$`));
+  assert.deepEqual(firstParents(w, "main~2..main"), [`bundle: ${id}`, "add raced.txt"]);
   assert.deepEqual(files(w, "main").sort(), ["lanekit.json", "one.txt", "raced.txt"]);
   assert.deepEqual(wipRefs(w), []);
   assert.equal(state(w, id), "landed");
@@ -419,33 +489,110 @@ test("a push refused because the work branch moved is merged and pushed again; a
   const r = bundle(locked);
   assert.equal(r.status, 2);
   const [kept] = wipRefs(locked);
-  const said = r.stderr.trim().split("\n");
-  assert.ok(said[0].startsWith(`lk: the push of the bundle to main failed, so no task landed; the gated commit is kept at ${kept} on origin: `), said[0]);
-  assert.match(r.stderr, /main is locked/);
-  assert.equal(said.at(-1), "run lk bundle again");
+  const said = r.stderr.trim();
+  assert.ok(said.startsWith("lk: the push of the bundle to main failed (remote: main is locked"), said);
+  assert.ok(said.endsWith(`), so no task landed; the gated commit is kept at ${kept} on origin; run lk bundle again`), said);
+  assert.equal(said.split("\n").length, 1);
   assert.equal(kept, `${KEPT}${tip(locked, kept).slice(0, 7)}`);
   assert.equal(subject(locked, kept), `bundle: ${left}`);
   assert.equal(tip(locked, "main"), before);
   assert.equal(state(locked, left), "review");
 });
 
-test("a gated commit that cannot be kept on origin does not stop the bundle, and a failure then says where the commit is", () => {
+test("a push that reached the origin and reported a failure counts as pushed, and a fetch that fails does not stop the push", () => {
+  const lost = world();
+  const id = review(lost, "one.txt");
+  // The push of a commit by its sha is the bundle's; the store pushes HEAD.
+  const hangUp = `"push origin "[0-9a-f]*":refs/heads/main") "$REAL" "$@"; echo 'fatal: the remote end hung up unexpectedly' >&2; exit 1;;`;
+  const r = lkIn(lost.env, lost.lane, ["bundle"], "a", { PATH: fakeGit(lost, hangUp) });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), `bundle ${tip(lost, "main").slice(0, 7)} on main: 1 task(s) landed (${id}) after 1 gate run(s)`);
+  assert.equal(subject(lost, "main"), `bundle: ${id}`);
+  assert.equal(state(lost, id), "landed");
+  assert.deepEqual(wipRefs(lost), []);
+
+  const noFetch = '"fetch --quiet origin +refs/heads/main:"*) echo "fatal: unable to access the origin" >&2; exit 128;;';
+  const blind = world();
+  const landed = review(blind, "one.txt");
+  const ok = lkIn(blind.env, blind.lane, ["bundle"], "a", { PATH: fakeGit(blind, noFetch) });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(subject(blind, "main"), `bundle: ${landed}`);
+  assert.equal(state(blind, landed), "landed");
+
+  // The work branch moved and lk cannot see by how much: the origin refuses the push.
+  const moved = world({ config: (env) => ({ gate: [meanwhile(env, [[{ file: "a.txt" }]])] }) });
+  const left = review(moved, "one.txt");
+  const no = lkIn(moved.env, moved.lane, ["bundle"], "a", { PATH: fakeGit(moved, noFetch) });
+  assert.equal(no.status, 2);
+  assert.match(no.stderr, /^lk: the push of the bundle to main failed \(.*\), so no task landed; the gated commit is kept at refs\/wip\/m\/a\/bundle-[0-9a-f]{7} on origin; run lk bundle again\n$/);
+  assert.equal(subject(moved, "main"), "add a.txt");
+  assert.equal(state(moved, left), "review");
+});
+
+test("a gated commit that cannot be kept on origin does not stop the bundle: it lands with a warning, and a failure says where the commit is", () => {
   const w = world();
   const id = review(w, "one.txt");
   originHook(w, "echo 'no wip here' >&2; exit 1", "refs/wip/*");
-  assert.match(lkOkIn(w.env, w.lane, ["bundle"]), new RegExp(`^bundle [0-9a-f]{7} on main: 1 task\\(s\\) landed \\(${id}\\) after 1 gate run\\(s\\)$`));
+  const [head, warning, ...rest] = lkOkIn(w.env, w.lane, ["bundle"]).split("\n");
+  const short = tip(w, "main").slice(0, 7);
+  assert.equal(head, `bundle ${short} on main: 1 task(s) landed (${id}) after 1 gate run(s)`);
+  assert.match(warning, new RegExp(`^warning: the gated commit ${short} was not kept on origin: writing ${KEPT}${short} to origin failed \\(.*pre-receive hook declined.*\\)$`));
+  assert.deepEqual(rest, []);
   assert.equal(state(w, id), "landed");
+
+  // A machine name that makes no ref name: the same warning, with git's reason.
+  const odd = world({ machine: { machine: "a..b" } });
+  const other = review(odd, "one.txt");
+  const said = lkOkIn(odd.env, odd.lane, ["bundle"]).split("\n");
+  assert.match(said[0], new RegExp(`1 task\\(s\\) landed \\(${other}\\)`));
+  assert.match(said[1], /^warning: the gated commit [0-9a-f]{7} was not kept on origin: writing refs\/wip\/a\.\.b\/a\/bundle-[0-9a-f]{7} to origin failed \(.+\)$/);
+  assert.equal(state(odd, other), "landed");
 
   const closed = world();
   const left = review(closed, "one.txt");
   originHook(closed, "echo 'closed' >&2; exit 1", "refs/wip/*|refs/heads/main");
   const r = bundle(closed);
   assert.equal(r.status, 2);
-  assert.match(r.stderr, /^lk: the push of the bundle to main failed, so no task landed; the gated commit [0-9a-f]{7} is only in the reflog of lane a, as writing refs\/wip\/m\/a\/bundle-[0-9a-f]{7} to origin failed \(.*pre-receive hook declined.*\): /);
+  assert.match(r.stderr, /^lk: the push of the bundle to main failed \(.*\), so no task landed; the gated commit [0-9a-f]{7} is only in the reflog of lane a, as writing refs\/wip\/m\/a\/bundle-[0-9a-f]{7} to origin failed \(.*pre-receive hook declined.*\); run lk bundle again\n$/);
   const gated = /the gated commit ([0-9a-f]{7})/.exec(r.stderr)[1];
   assert.equal(git(closed.lane, "log", "-1", "--format=%s", gated).trim(), `bundle: ${left}`);
   assert.deepEqual(wipRefs(closed), []);
   assert.equal(state(closed, left), "review");
+});
+
+test("when a later gated commit cannot be kept, the refusal says which commit the ref on origin holds", () => {
+  const w = world({ config: (env) => ({ gate: [meanwhile(env, [[{ file: "a.txt" }], [{ file: "b.txt" }]])], bundle: { maxPushRetries: 1 } }) });
+  const id = review(w, "one.txt");
+  const mark = path.join(w.env.root, "once");
+  originHook(w, `if [ -f ${mark} ]; then echo 'wip is closed' >&2; exit 1; fi; touch ${mark}`, "refs/wip/*");
+  const r = bundle(w);
+  assert.equal(r.status, 2);
+  const [kept, ...more] = wipRefs(w);
+  assert.deepEqual(more, []);
+  const first = tip(w, kept).slice(0, 7);
+  const said = /; the gated commit ([0-9a-f]{7}) is only in the reflog of lane a, as writing (\S+) to origin failed \(.*\); (\S+) on origin holds the earlier gated commit ([0-9a-f]{7}): land it by hand, or run lk bundle again\n$/.exec(r.stderr);
+  assert.ok(said, r.stderr);
+  assert.deepEqual([said[2], said[3], said[4]], [`${KEPT}${said[1]}`, kept, first]);
+  assert.notEqual(said[1], first);
+  assert.deepEqual(files(w, kept).sort(), ["lanekit.json", "one.txt"]);
+  assert.equal(git(w.lane, "log", "-1", "--format=%s", said[1]).trim(), `bundle: ${id}`);
+  assert.equal(git(w.lane, "log", "-1", "--format=%s", `${said[1]}^1`).trim(), "add a.txt");
+  assert.equal(state(w, id), "review");
+});
+
+test("the tasks are marked landed before the kept ref is deleted, and a deletion that fails is a warning", () => {
+  const w = world();
+  const id = review(w, "one.txt");
+  const seen = path.join(w.env.root, "state-at-delete");
+  originHook(w, `if [ "$new" = 0000000000000000000000000000000000000000 ]; then grep '^state:' ${path.join(storeDir(w.env), "items", `${id}.md`)} >> ${seen}; echo 'no deleting' >&2; exit 1; fi`, "refs/wip/*");
+  const [head, warning] = lkOkIn(w.env, w.lane, ["bundle"]).split("\n");
+  assert.match(head, new RegExp(`1 task\\(s\\) landed \\(${id}\\)`));
+  const [kept] = wipRefs(w);
+  assert.match(warning, new RegExp(`^warning: could not delete ${kept} on origin: .*pre-receive hook declined`));
+  // One deletion, and the task was landed when it came.
+  assert.equal(fs.readFileSync(seen, "utf8"), "state: landed\n");
+  assert.equal(tip(w, kept), tip(w, "main"));
+  assert.equal(state(w, id), "landed");
 });
 
 test("the line of a moved work branch names a few authors and counts the rest", () => {
