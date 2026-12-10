@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { setActivity, stageActivity } from "./activity.mjs";
+import { activityWrites, setActivity, stageActivity } from "./activity.mjs";
 import { agentAdapter, DEFAULT_AGENT } from "./agents/index.mjs";
 import { blockTask } from "./commands/block.mjs";
 import { down } from "./commands/down.mjs";
@@ -17,7 +17,7 @@ import { appendLog as appendItemLog, asList, getRecord, logLines, saveOne } from
 import { run as reconcile } from "./commands/reconcile.mjs";
 import { run as parkTask } from "./commands/park.mjs";
 import { appendLog, readJournal, readLaneState, runFiles, writeJournal } from "./journal.mjs";
-import { bootId, startOf, takeLock } from "./lock.mjs";
+import { bootId, startOf, takeLock, tryLock } from "./lock.mjs";
 import { readActive } from "./machine-state.mjs";
 import { hostView, notWorked, pauseOf, startDecision } from "./portfolio.mjs";
 import { createIdleTask, idleGapCandidates, openIdleTask } from "./idle-work.mjs";
@@ -27,7 +27,7 @@ import { shortOf } from "./resources.mjs";
 import { expandCommand } from "./shell.mjs";
 import { agentEnv, heavyOf, hold, holdAlone, namedLock } from "./heavy.mjs";
 import { FULL_SET, profileRefusal } from "./profile.mjs";
-import { survey } from "./bundle.mjs";
+import { bundleNow, storeLockName, survey } from "./bundle.mjs";
 import { waitingLine } from "./lock.mjs";
 import { recordPrecheck } from "./commands/precheck.mjs";
 import { tailOf } from "./precheck.mjs";
@@ -652,11 +652,12 @@ const PHASES = { implement, review, gate, publish };
 const DOING = { implement: (id) => `building ${id}`, review: (id) => `review of ${id}`, gate: (id) => `gate ${id}` };
 const PRECHECKING = (id) => `precheck ${id}`;
 
-// Whether a lane's recorded phase is one a tick holds only while it works on a task: the DOING
-// phases and the precheck inside the gate. In a lane no runner works in and no pass is about to
-// resume, such a record is what a killed tick left behind, and the pass replaces it (SPEC 8.10);
-// every other phase is a rest.
+// Whether a lane's recorded phase is one a tick holds only while it works: the DOING phases
+// and the precheck inside the gate, on a task, and the phases of a bundle (`bundle ...`, SPEC
+// 7.3). In a lane no runner works in and no pass is about to resume, such a record is what a
+// killed tick left behind, and the pass replaces it (SPEC 8.10); every other phase is a rest.
 export function workingPhase(text) {
+  if (text.startsWith("bundle ")) return true;
   const id = text.slice(text.lastIndexOf(" ") + 1);
   return [...Object.values(DOING), PRECHECKING].some((phase) => phase(id) === text);
 }
@@ -942,7 +943,16 @@ function ownWords(stderr) {
   return said.findLast((line) => line.startsWith("lk: ")) ?? said[0];
 }
 
-// One lk bundle in the lane, as a process of its own, so a gate does not hold the worker.
+// How often the worker reads what its bundle does now.
+const BUNDLE_POLL_MS = 1000;
+// How long the worker waits for the store lock to write `idle` once its bundle has ended.
+const IDLE_WAIT_MS = 10000;
+
+// One lk bundle in the lane, as a process of its own, so a gate does not hold the worker. The
+// lane's heartbeat follows the bundle (SPEC 7.3, 8.10): `bundle gate <n>/<maxGates>: <ids>`
+// while a gate runs, written again every heartbeat interval, and `idle` when the bundle ends.
+// The bundle writes the same store checkout, so each write here is made under the store lock;
+// while the bundle holds it, the write is put off to the next poll.
 export async function bundleTick(ctx) {
   const { project, home, lane } = ctx;
   const files = runFiles(home, project.project, lane.name);
@@ -954,13 +964,54 @@ export async function bundleTick(ctx) {
     if (e instanceof Refused) return { status: "locked", note: e.message };
     throw e;
   }
+  const heartbeatSec = ctx.machine.runner.heartbeatSec;
+  const log = (message) => appendLog(files.log, `${new Date().toISOString()} ${message}`);
+  let putOff = false;
+  // Writes the lane's record when it changed or its heartbeat is due. False when the store
+  // lock is held and the write waits for the next call; a write that fails is logged.
+  const record = (text) => {
+    try {
+      if (!Object.keys(activityWrites(ctx.store.dir, ctx.actor, text, { heartbeatSec, force: false })).length) return true;
+      const lock = tryLock(home, storeLockName(project.project), { actor: ctx.actor, command: `lk run: activity ${text}`, since: new Date().toISOString() }, { log });
+      if (!lock.release) {
+        if (!putOff) log(`activity write put off: ${waitingLine(lock.holder)}`);
+        putOff = true;
+        return false;
+      }
+      putOff = false;
+      try {
+        setActivity(ctx.store, ctx.actor, text, { heartbeatSec });
+      } finally {
+        lock.release();
+      }
+    } catch (e) {
+      log(`activity write failed: ${e.message.split("\n")[0]}`);
+    }
+    return true;
+  };
+  // Whether the lane's record may name the bundle, so that it must say `idle` at the end.
+  let shown = false;
+  const follow = () => {
+    const now = bundleNow(home, project.project, lane.name);
+    if (now === null) return;
+    shown = true;
+    record(now.activity);
+  };
+  const beat = setInterval(follow, BUNDLE_POLL_MS);
   try {
     const r = await exec([process.execPath, process.argv[1], "bundle"], { cwd: lane.path, env: { ...process.env, ...ctx.env } });
+    clearInterval(beat);
+    // The bundle is gone, and a lock it left is taken over; another writer is waited for.
+    for (const end = Date.now() + IDLE_WAIT_MS; shown && !record("idle") && Date.now() < end; ) await new Promise((resolve) => setTimeout(resolve, 250));
+    shown = false;
     appendLog(files.log, `${new Date().toISOString()} lk bundle -> ${r.code}\n${r.stdout}${r.stderr}`);
     if (r.code !== 0) return { status: "error", note: `lk bundle: ${ownWords(r.stderr) || `exit ${r.code}`}` };
     const landed = /^bundle [0-9a-f]{7} on .*$/m.exec(r.stdout);
     return landed ? { status: "finished", note: landed[0] } : { status: "idle", note: /^nothing bundled.*$/m.exec(r.stdout)?.[0] };
   } finally {
+    clearInterval(beat);
+    // A worker that was stopped ends its bundle with it: one try, without a wait.
+    if (shown) record("idle");
     release();
   }
 }

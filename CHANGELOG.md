@@ -6,6 +6,29 @@ and command behaviour may change between minor versions.
 
 ## [Unreleased]
 
+### Added
+
+- A bundle can be followed while it runs. It writes its start, each merge, each gate run's
+  start and end with the step that was red, each split, each task it sends back or leaves
+  and its end to the lane's run log, `runs/<project>/<lane>.log`, as it goes, and after a
+  move of the work branch the move, the commit built again, that gate run and each ref
+  written under `refs/wip`; before, the worker logged the output of `lk bundle` only when
+  it ended. The worker's heartbeat for the lane reads `bundle gate <n>/<maxGates>: <ids>`
+  and is written again every heartbeat interval, so during a long gate the lane no longer
+  looks idle and `lk worker status` reads `worker: working` (`bundle merging <ids>` before
+  the first gate, `bundle landing <ids>` after the last). The text of `lk status` shows
+  `run <lane>: bundle gate <n>/<maxGates>: <ids>` under "Now" and names the gate in the
+  lane's row, which read `working, unclaimed` before; bare `lk` and `--json` show the
+  worker's heartbeat only. A record left by a bundle whose process is gone is not shown
+  (SPEC 7.3, 8.10, 9.4).
+- A bundle and the worker that started it no longer write the store checkout at the same
+  time, which could fail the bundle after its push with tasks left in `review`. Each takes
+  the lock `locks/store-<project>.lock` around a store write: the bundle waits for it, up
+  to `LANEKIT_STORE_WAIT_SEC` seconds (default 300), and the worker puts its heartbeat off
+  to its next look. A bundle that gives up the wait says which tasks are on the work
+  branch without being marked landed, and that `lk reconcile --apply` marks them (SPEC
+  7.3).
+
 ### Changed
 
 - A gated bundle is no longer lost when the work branch moved while its gate ran. `lk bundle`

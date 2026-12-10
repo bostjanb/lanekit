@@ -15,7 +15,7 @@ ok, 1 usage or validation error, 2 operation refused, for example a lost claim r
 | Command | What it does |
 | --- | --- |
 | `lk` | Dashboard: who is working on what, plan progress, what needs you, what is next |
-| `lk status [--brief [--lane]]` | The dashboard of bare lk; --brief is a few lines for an agent, and with --lane nothing outside a lane |
+| `lk status [--brief [--lane]]` | The dashboard of bare lk, and each bundle that runs in a lane of this machine, under Now and in the lane's row; --brief is a few lines for an agent, and with --lane nothing outside a lane |
 | `lk ui [--tab overview\|plans\|inbox\|lanes\|hosts] [--who <name>]` | The console: the dashboard, the plans, your inbox, the lanes and, with a portfolio, the hosts in tabs, with the detail of each row; without a terminal, print one tab (the inbox unless --tab names another) |
 | `lk plans [--plan <key>]` | Per plan and phase: counts by state and every open item |
 | `lk results [--since <date\|duration>] [--all]` | Tasks that reached review or landed since you last looked, those needing attention in full |

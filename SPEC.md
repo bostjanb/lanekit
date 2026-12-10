@@ -277,14 +277,15 @@ All under `$LANEKIT_HOME`:
 - `state.json`: `{ "activeProject": "demo" | null }`, which project has its services up,
   and `"sessionTier": { "<project>": "<tier>" }`, the `--tier` of the last `lk claim` or
   `lk start` per project (9.4).
-- `locks/land-<project>.lock` (7), `locks/run-<project>-<lane>.lock`: lock files holding a pid (see 4.4).
+- `locks/land-<project>.lock` (7), `locks/run-<project>-<lane>.lock`, `locks/store-<project>.lock` (7.3): lock files holding a pid (see 4.4).
 - `runs/<project>/<lane>.json`: runner journal. It names the `agent` that wrote it (absent: `claude-code`); a journal of another agent than the selected one is refused. `.outcome.json`: outcome file. `.result`: the agent's result file (13.1). `.log`:
   appended log (see 8.2).
 
 Tests set `LANEKIT_HOME` and `LANEKIT_MACHINE` to temporary paths and use local bare
 repositories as remotes. `LANEKIT_FRESH_SEC` (default 30, 4.1), `LANEKIT_SLOW_SYNC_SEC`
 (default 5, 4.1) and `LANEKIT_GIT_TIMEOUT_SEC` (default 120, 4.1) tune the sync; tests set the
-first to 0.
+first to 0. `LANEKIT_STORE_WAIT_SEC` (default 300, 7.3) is how long a bundle waits for the
+store lock.
 
 ## 2. Item model and states
 
@@ -648,7 +649,7 @@ failure.
 | `lk store init` | Creates the layout and `counters.json` in an empty remote; refuses if `items/` exists |
 | `lk sync` | Runs sync, then writes the workspace guide when it changed (1.3) |
 | `lk config get [--machine <name>] [<key>]`, `lk config set [--machine <name>] <key> <value>`, `lk config set [--machine <name>] <key> --unset`, `lk config migrate [--workspace <dir>]`, `lk workspace sync [--force]` | See 1.3 |
-| `lk status [--brief [--lane]]` | The dashboard of bare `lk`; `--brief` a few lines for an agent. See 9.4 |
+| `lk status [--brief [--lane]]` | The dashboard of bare `lk`, and each bundle that runs in a lane of this machine, under "Now" and in the lane's row (text only); `--brief` a few lines for an agent. See 9.4 |
 | `lk plans [--plan <key>]` | Per plan: state, bar and percent; per phase the counts by state, bar and percent, and each non-resolved item (`id state title`, plus `waits_on` and unresolved dependencies). Items with no plan last, and only the unresolved ones. JSON gains `progress` |
 | `lk next [--lane dev\|server] [-n N]` | The first N eligible tasks (default 5) with stamp, tier (when set) and paths. JSON gains `role`, `tier`, `effort` |
 | `lk next --take --max-tier <t> [--as <actor>] [--lane dev\|server] [--skip <ids>] [--allow-held]` | Claims the first task a session of tier `t` may take and prints `<id>:<plan>:<model>`; exit 3 when none fits, exit 2 while the actor holds a claimed task (unless `--allow-held`). See 3 |
@@ -1072,6 +1073,59 @@ per move. The worker's tick line is that line, and for a bundle that failed lk's
 the last line of what the bundle wrote to stderr that starts with `lk: `, as gate commands
 write there too.
 
+**Progress.** A bundle writes what it does, as it does it, to the lane's run log,
+`<LANEKIT_HOME>/runs/<project>/<lane>.log`, one `<ISO time> bundle <what>` line each:
+
+- its start, `start on <work> <sha>: <ids>`, and each merge, `merged <id> (<sha>)`;
+- each gate run's start, `gate <n>/<maxGates> start: <ids>` with the tasks it decides, and
+  its end, `gate <n>/<maxGates> green in <s>s` or `red in <s>s: <the red step>`; the gate
+  without any task reads `gate on <work> without any task`;
+- each split, `split <ids>: <ids> first, then <ids>`, a combination that is `not gated
+  again, red before: <ids>`, and each task `sent back <id>: <reason>` or `left <id> in
+  review: <reason>`;
+- each ref written for a gated commit, `kept <sha> at <ref> on origin`, or `not kept <sha>
+  on origin: <why>`;
+- each move of the work branch, in the words of its refusal (`<work> moved by <n>
+  commit(s) by <authors> during the gate`, or `push refused: <work> moved by ...`), the
+  commit built on the new tip, `built again on <tip> as <sha>`, and the start and end of
+  its gate run, named `incoming gate after move <k>/<maxPushRetries>`, or `full gate after
+  move ...` when the full gate runs;
+- a store write that waits for the store lock, `<write> waits for the store lock: waiting
+  for <holder>`;
+- the end: `pushed <sha> to <work>: <ids> after <n> gate run(s)`, with ` and <k> after a
+  move` when there were any, `nothing landed after <n> gate run(s)`, or `stopped: <the
+  refusal>`.
+
+While it runs, `<LANEKIT_HOME>/runs/<project>/<lane>.bundle.json`, `{ "pid", "activity",
+"ids", "since" }`, holds what it does now: `bundle merging <ids>`, `bundle gate
+<n>/<maxGates>: <ids>` for each gate run (`bundle gate on <work> without any task` for that
+one), `bundle landing <ids>` from the gated commit to the last task marked landed, and
+`bundle incoming gate after move <k>/<maxPushRetries>: <ids>` (or `full gate ...`) while
+the gate after a move runs. The bundle deletes the file when it ends; a file whose process
+is gone is not read. `lk status` shows a bundle in a lane of this machine under "Now" and
+in the lane's row, in its text only (9.4).
+
+**The store lock.** A bundle that the worker started runs beside it, and both write the
+project's store checkout: the bundle when it sends a task back or marks one landed, the
+worker when it writes the lane's heartbeat (8.10). A store write is several git commands,
+and two at once can take each other's files into the wrong commit or fail each other's
+push. So each of the two makes these writes under the lock
+`<LANEKIT_HOME>/locks/store-<project>.lock`, held for one write at a time:
+
+- The bundle waits for it, up to `LANEKIT_STORE_WAIT_SEC` seconds (default 300). Past that
+  it stops (exit 2): before the push with `the store lock stayed held (lk gave up after
+  <s>s waiting for <holder>), so <id> was not sent back and nothing was pushed; run lk
+  bundle again`, after it with `..., so the bundle <sha> is on <work> without these tasks
+  marked landed: <ids>; lk reconcile --apply marks them`.
+- The worker does not wait: while the lock is held it puts the heartbeat off to its next
+  look, a second later, and logs `activity write put off: waiting for <holder>` once for a
+  write that waits.
+- A lock whose holder is gone is taken over at once, with one line (4.4).
+
+Only these two take the lock. Any other `lk` that syncs or writes the same store checkout
+while a bundle writes it, another lane's tick or a command a person runs, is not held back
+by it.
+
 `--dry-run` fetches and prints the tasks it would bundle in order, the ones it would send
 back for a serial path, and why each other task in `review` waits. It changes nothing and
 runs on any machine and in any lane. `--json`: `{ work, commit, landed, sentBack, left,
@@ -1091,7 +1145,13 @@ all free still bundles. A run narrowed with `--plan` does not
 bundle. It does not bundle again until the work
 branch, the base branch or the ready tasks have changed. With a `bundle` block the worker
 does not gate each task (`run.gate`, 8.1): a task reaches `review` on its precheck, and the
-bundle gate is its full gate.
+bundle gate is its full gate. While its bundle runs, the worker reads the bundle's
+`.bundle.json` every second and keeps the lane's heartbeat (8.10) on its `activity`: it
+writes the record when the `activity` changed or the heartbeat is due, under the store lock
+(above), so a gate of hours keeps its heartbeat and `lk worker status` reads `worker:
+working` with `<lane>: bundle gate <n>/<maxGates>: <ids>, heartbeat <age> ago`. When the
+bundle ends the worker writes `idle`, for which it waits up to ten seconds for the lock,
+and appends the output of `lk bundle` to the lane's log.
 
 ### 7.4 Migration chains
 
@@ -1531,8 +1591,11 @@ cannot outlive the claim it describes.
 The store holds one more record, written only by the runner, the worker of a lane:
 `activity/<machine>/<lane>.json`, `{ "activity": "<phase>", "since": "<ISO>", "heartbeat":
 "<ISO>", "heartbeatSec": <n> }`. `activity` is the worker's phase (`building <id>`, `review
-of <id>`, `gate <id>`, `precheck <id>`, `idle`, `paused: <reason>`, `waiting for resources:
-<what>`); `since` is when it last changed; `heartbeat` is when the record was last written.
+of <id>`, `gate <id>`, `precheck <id>`, the `activity` of a bundle the worker runs in the
+lane, which starts with `bundle ` (`bundle merging <ids>`, `bundle gate <n>/<maxGates>:
+<ids>`, `bundle landing <ids>` and the others of 7.3), `idle`, `paused: <reason>`,
+`waiting for resources: <what>`); `since` is when it last changed; `heartbeat` is when the
+record was last written.
 `lk start`, `lk claim`, `lk next --take`, `lk precheck`, `lk land`, `lk accept`, `lk done` and
 `lk park` write no record. A record without a `heartbeatSec` (an older hand-written one) is
 not read.
@@ -1564,7 +1627,7 @@ time) and the lane has a journal or is a `server` lane that holds a claim. That 
 tick ended with its task unfinished, as after a failed agent attempt or an error, and whose next
 tick writes the same phase again. For a kept record the pass makes no store commit between two
 heartbeats, and its `since` does not move. A working phase (`building <id>`, `review of <id>`,
-`gate <id>`, `precheck <id>`) in a lane that no runner works in and no pass resumes, as a killed
+`gate <id>`, `precheck <id>`, a phase of a bundle) in a lane that no runner works in and no pass resumes, as a killed
 tick left it or one that ended unfinished before a pause, and a lane without a record are written
 at once with the phase true for a lane without a tick: `paused: <reason>` (`paused` without a
 reason) while the machine, or the project on this host (10.6), is paused, else `idle`, with a new
@@ -1817,7 +1880,8 @@ exact at 0 and 100 percent and shows a full bar only when `done === total`.
 
 ### 9.4 Dashboard
 
-Bare `lk` and `lk status` print the dashboard. Colour is used only on a terminal with
+Bare `lk` and `lk status` print the dashboard; only the text of `lk status` shows a bundle that
+runs, under "Now" and in its lane's row (below). Colour is used only on a terminal with
 `NO_COLOR` unset. It fits the terminal width and truncates titles with `…`. Sections:
 
 - header: `<project> · <machine> · <UTC time> · synced <age> ago` (the age of the last
@@ -1836,7 +1900,14 @@ Bare `lk` and `lk status` print the dashboard. Colour is used only on a terminal
   tasks in review: `<actor>  N in review, oldest <age>` and, when K of them need attention
   by 13.4, `, K need(s) a look: lk results`; the actor with the oldest task first. A task
   in review has no row of its own, and a landed task is never listed. Per registered lane
-  with a journal, `run <lane>: <phase> <id>`;
+  with a journal, `run <lane>: <phase> <id>`. `lk status` alone adds, per lane of this machine
+  where a bundle runs (7.3), `run <lane>: ` and the `activity` of the lane's `.bundle.json`,
+  for example `run a: bundle gate 2/4: <ids>`. In **Lanes and hosts** that lane's row then
+  names the `activity` and its age where a lane names its task, with the worker's heartbeat
+  after it as for a task (`bundle gate 2/4: <ids> for 40m, heartbeat 2m ago`, or `bundle gate
+  2/4: <ids> 40m` for a bundle no worker runs), and not `working, unclaimed`, which a lane
+  that bundles would read otherwise (9.6): it holds no claim and has merges in its tree. Bare
+  `lk`, `--brief`, `--json`, `lk ui` and the status page read only the worker's heartbeat;
 - **Plans**: the plans with work left, one line each: bar, percent, weights, in-flight
   count, who is waited on (or `N task(s) blocked`) and the plan title when it differs from
   the key. Active first, then by plan priority, then key; the plans with nothing eligible

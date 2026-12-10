@@ -6,7 +6,8 @@ import { Refused } from "./errors.mjs";
 import { git, gitTry } from "./git.mjs";
 import { heavyOf } from "./heavy.mjs";
 import { asList, isResolved } from "./items.mjs";
-import { takeLandLock } from "./lock.mjs";
+import { appendLog, runFiles } from "./journal.mjs";
+import { takeLandLock, waitLockSync, waitingLine } from "./lock.mjs";
 import { hasPassed } from "./precheck.mjs";
 import { runCommands } from "./shell.mjs";
 import { markDone } from "./commands/done.mjs";
@@ -20,6 +21,60 @@ const AUTHORS_SHOWN = 3;
 const REVIEW = "refs/remotes/origin/review/";
 const lines = (text) => text.split("\n").filter(Boolean);
 const short = (sha) => sha.slice(0, 7);
+
+// The store lock of a project (SPEC 7.3): a bundle and the worker that started it write the
+// same store checkout, and a write is several git commands, so each takes this lock around
+// a write of its own. The bundle waits for it, the worker tries it and writes at its next
+// poll. A lock whose holder is gone is taken over at once (the rule of every lock, 4.4).
+export const storeLockName = (project) => `store-${encodeURIComponent(project)}.lock`;
+// How long a bundle waits for the store lock, in seconds: LANEKIT_STORE_WAIT_SEC, by default
+// 300, which is longer than one store write of the worker takes even when its push and its
+// fetch each run into the time limit of a git command.
+export function storeWaitSec() {
+  const sec = Number(process.env.LANEKIT_STORE_WAIT_SEC ?? "");
+  return Number.isFinite(sec) && sec > 0 ? sec : 300;
+}
+
+// What a running bundle does now, for the worker's heartbeat and lk status:
+// runs/<project>/<lane>.bundle.json, { pid, activity, ids, since }, gone when the bundle ends.
+export const nowFile = (home, project, lane) => path.join(runFiles(home, project, lane).dir, `${lane}.bundle.json`);
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+}
+
+// The record of a bundle that runs in the lane, or null; one left by a dead process is null.
+export function bundleNow(home, project, lane) {
+  try {
+    const json = JSON.parse(fs.readFileSync(nowFile(home, project, lane), "utf8"));
+    return typeof json?.activity === "string" && Number.isInteger(json.pid) && alive(json.pid) ? json : null;
+  } catch {
+    return null;
+  }
+}
+
+// The lane log and the record of what the bundle does now (SPEC 7.3).
+function tracker(ctx) {
+  const files = runFiles(ctx.home, ctx.project.project, ctx.lane.name);
+  const file = nowFile(ctx.home, ctx.project.project, ctx.lane.name);
+  fs.mkdirSync(files.dir, { recursive: true });
+  return {
+    log: (message) => appendLog(files.log, `${new Date().toISOString()} bundle ${message}`),
+    now: (activity, ids) => {
+      const tmp = `${file}.tmp-${process.pid}`;
+      fs.writeFileSync(tmp, `${JSON.stringify({ pid: process.pid, activity, ids, since: new Date().toISOString() })}\n`);
+      fs.renameSync(tmp, file);
+    },
+    end: () => fs.rmSync(file, { force: true }),
+  };
+}
+
+const seconds = (from) => `${Math.round((Date.now() - from) / 1000)}s`;
 
 // What a task's branch is built on: the tasks it depends on and the ones it is stacked on.
 const needs = (rec) => [...new Set([...asList(rec.fm.depends_on), ...asList(rec.fm.stacked_on)])];
@@ -165,8 +220,9 @@ function withIncoming(files, run) {
 // A work branch that gained commits since `start` gets the bundle built again on its new tip
 // with `seal(tip)`, which is gated with `gate(commands)`, at most bundle.maxPushRetries
 // times. The latest gated commit is kept under refs/wip on origin from here until drop(),
-// and every refusal says where it is.
-function pushGated(ctx, cwd, out, { start, commit, seal, gate }) {
+// and every refusal says where it is. Each move, each commit built again, each gate run on
+// one and each ref written goes to the bundle's log through `track`.
+function pushGated(ctx, cwd, out, { start, commit, ids, seal, gate, track }) {
   const { project } = ctx;
   const work = project.landBranch;
   const maxRetries = project.bundle?.maxPushRetries ?? DEFAULTS.maxPushRetries;
@@ -191,10 +247,12 @@ function pushGated(ctx, cwd, out, { start, commit, seal, gate }) {
     if (r.code !== 0) {
       unkept = `writing ${ref} to origin failed (${gitWords(r.stderr)})`;
       out.warnings.push(`the gated commit ${short(head)} was not kept on origin: ${unkept}`);
+      track.log(`not kept ${short(head)} on origin: ${unkept}`);
       return;
     }
     if (kept) drop(kept.ref);
     kept = { ref, sha: head };
+    track.log(`kept ${short(head)} at ${ref} on origin`);
   };
   const where = () => {
     if (kept?.sha === head) return `the gated commit is kept at ${kept.ref} on origin`;
@@ -214,6 +272,7 @@ function pushGated(ctx, cwd, out, { start, commit, seal, gate }) {
 
   keep();
   for (;;) {
+    track.now(`bundle landing ${ids.join(", ")}`, ids);
     // A fetch that fails does not stop the push: origin refuses it when the branch moved.
     let tip = tipNow();
     let refused = false;
@@ -236,6 +295,7 @@ function pushGated(ctx, cwd, out, { start, commit, seal, gate }) {
     }
     const m = { refused, tip, ...incoming(cwd, seen, tip) };
     const line = movedLine(work, m);
+    track.log(line);
     if (out.moved.length >= maxRetries) {
       throw stopped(line, `this bundle was built again on a new tip ${out.moved.length} time(s) and bundle.maxPushRetries is ${maxRetries}, so nothing was pushed and no task was touched`);
     }
@@ -243,9 +303,10 @@ function pushGated(ctx, cwd, out, { start, commit, seal, gate }) {
     if (next.conflict) {
       throw stopped(line, `merging the tasks of the bundle into the new tip conflicts in ${next.conflict}, so nothing was pushed and no task was touched`);
     }
+    track.log(`built again on ${short(tip)} as ${short(next.commit)}`);
     const which = own.length ? "incoming" : "full";
     out.incomingGates += 1;
-    const failure = withIncoming(m.files, () => gate(own.length ? own : project.gate));
+    const failure = withIncoming(m.files, () => gate(`${which} gate after move ${out.moved.length + 1}/${maxRetries}`, ids, own.length ? own : project.gate));
     if (failure !== null) {
       throw stopped(line, `lk built the bundle again on the new tip, and the ${which} gate is red there (${failure}), so nothing was pushed and no task was sent back: the tasks of the bundle passed the gate before ${work} moved`);
     }
@@ -268,8 +329,30 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
   const work = project.landBranch;
   const base = project.integrationBranch;
   const maxGates = project.bundle?.maxGates ?? DEFAULTS.maxGates;
+  const track = tracker(ctx);
   const release = takeLandLock(ctx.home, project.project);
   const out = { commit: null, landed: [], sentBack: [], left: [], gates: 0, incomingGates: 0, moved: [], warnings: [] };
+  const names = (recs) => recs.map((r) => r.stem).join(", ");
+  // Runs one store write of the bundle under the store lock. `what` is the write, `unless`
+  // what follows when the lock stays held past the wait.
+  const storeWrite = (what, unless, write) => {
+    let free;
+    try {
+      free = waitLockSync(ctx.home, storeLockName(project.project), {
+        info: { actor: ctx.actor, command: `lk bundle: ${what}`, since: new Date().toISOString() },
+        waitSec: storeWaitSec(),
+        onWait: (holder) => track.log(`${what} waits for the store lock: ${waitingLine(holder)}`),
+      });
+    } catch (e) {
+      if (e instanceof Refused) throw new Refused(`the store lock stayed held (lk ${e.message}), so ${unless}`);
+      throw e;
+    }
+    try {
+      return write();
+    } finally {
+      free();
+    }
+  };
   // Only a gate after a move has the incoming files: a value lk itself was started with
   // must not reach the first gate.
   delete process.env[INCOMING_ENV];
@@ -278,6 +361,8 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
     const { start, tips, ready, waiting } = survey(ctx, cwd, plan);
     out.left.push(...waiting);
     if (!ready.length) return out;
+    track.log(`start on ${work} ${short(start)}: ${names(ready)}${waiting.length ? `; ${waiting.length} task(s) wait` : ""}`);
+    track.now(`bundle merging ${names(ready)}`, ready.map((r) => r.stem));
     const clashes = new Map(ready.map((r) => [r.stem, serialClash(cwd, project.serialPaths ?? [], start, tips.get(r.stem))]));
 
     git(["checkout", "--quiet", "--detach", start], { cwd });
@@ -292,13 +377,15 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
     const gone = new Set();
     const sendBack = (rec, why) => {
       gone.add(rec.stem);
-      const warn = reopen(ctx, cwd, rec.stem, why);
+      const warn = storeWrite(`send back ${rec.stem}`, `${rec.stem} was not sent back and nothing was pushed; run lk bundle again`, () => reopen(ctx, cwd, rec.stem, why));
       if (warn) out.warnings.push(warn);
       out.sentBack.push({ id: rec.stem, why });
+      track.log(`sent back ${rec.stem}: ${why}`);
     };
     const leave = (rec, why) => {
       gone.add(rec.stem);
       out.left.push({ id: rec.stem, why });
+      track.log(`left ${rec.stem} in review: ${why}`);
     };
     for (const rec of ready) {
       const s = clashes.get(rec.stem);
@@ -318,7 +405,10 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
         }
         const r = gitTry(["merge", "--no-ff", "--no-edit", "--no-verify", "-m", `merge ${rec.stem}: ${rec.fm.title}`, tips.get(rec.stem)], { cwd });
         if (r.code !== 0) sendBack(rec, `merging review/${rec.stem} into ${work} conflicts in ${conflicted(cwd, r.stderr)}: rebase onto origin/${work}`);
-        else merged.push(rec);
+        else {
+          merged.push(rec);
+          track.log(`merged ${rec.stem} (${short(tips.get(rec.stem))})`);
+        }
       }
       return { tip: git(["rev-parse", "HEAD"], { cwd }).trim(), merged };
     };
@@ -326,13 +416,20 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
     const accepted = [];
     const red = new Map();
     let rootGreen = null;
-    const gate = (commands = project.gate) => {
+    // One gate run, logged with its start, its end and the step that was red. `label` names
+    // the run, `ids` the tasks it decides.
+    const gate = (label, ids, commands = project.gate) => {
+      const from = Date.now();
+      track.log(`${label} start: ${ids.join(", ") || "no task"}`);
+      track.now(`bundle ${label}${ids.length ? `: ${ids.join(", ")}` : ""}`, ids);
       try {
         runCommands(commands, cwd, ctx.lane.name, work, heavyOf(ctx));
+        track.log(`${label} green in ${seconds(from)}`);
         return null;
       } catch (e) {
-        if (e instanceof Refused) return e.message;
-        throw e;
+        if (!(e instanceof Refused)) throw e;
+        track.log(`${label} red in ${seconds(from)}: ${e.message}`);
+        return e.message;
       }
     };
     // Takes what it can of `tasks` on top of `from` and returns the commit that has it. A red
@@ -348,27 +445,31 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
           return from;
         }
         out.gates += 1;
-        failure = gate();
+        failure = gate(`gate ${out.gates}/${maxGates}`, merged.map((r) => r.stem));
         if (failure === null) {
           accepted.push(...merged);
           return tip;
         }
         red.set(key, failure);
-      }
+      } else track.log(`not gated again, red before: ${key.split(" ").join(", ")}`);
       if (merged.length > 1) {
         const half = Math.ceil(merged.length / 2);
+        track.log(`split ${names(merged)}: ${names(merged.slice(0, half))} first, then ${names(merged.slice(half))}`);
         return settle(settle(from, merged.slice(0, half)), merged.slice(half));
       }
       if (!accepted.length && rootGreen === null) {
         git(["checkout", "--quiet", "--detach", root], { cwd });
-        rootGreen = gate() === null;
+        rootGreen = gate(`gate on ${work} without any task`, []) === null;
         if (!rootGreen) throw new Refused(`the gate fails on ${work}${root === start ? "" : ` with ${base} merged in`}, without any task of the bundle; nothing was pushed. Fix ${work} first`);
       }
       sendBack(merged[0], `the gate failed with ${merged[0].stem} merged into ${work}${accepted.length ? ` after ${accepted.map((r) => r.stem).join(", ")}` : ""}; ${failure ?? "see the gate output of the bundle"}`);
       return from;
     };
     const tip = settle(root, ready.filter((r) => !gone.has(r.stem)));
-    if (!accepted.length) return out;
+    if (!accepted.length) {
+      track.log(`nothing landed after ${out.gates} gate run(s)`);
+      return out;
+    }
 
     const ids = accepted.map((r) => r.stem);
     // The bundle commit on `onto`, a tip of the work branch: the gated tasks as one merge,
@@ -381,10 +482,14 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
     };
     const first = seal(start);
     if (first.conflict) throw new Error(`the tasks of the bundle, merged onto ${short(start)}, do not merge into it: ${first.conflict}`);
-    const { from, commit, drop } = pushGated(ctx, cwd, out, { start, commit: first.commit, seal, gate });
+    const { from, commit, drop } = pushGated(ctx, cwd, out, { start, commit: first.commit, ids, seal, gate, track });
+    track.log(`pushed ${short(commit)} to ${work}: ${ids.join(", ")} after ${out.gates} gate run(s)${out.incomingGates ? ` and ${out.incomingGates} after a move` : ""}`);
     out.commit = commit;
     for (const id of ids) {
-      markDone(ctx.store, id, ctx.actor, { landed: true, commits: `${from}..${commit}`, note: `bundle ${short(commit)} of ${ids.length} task(s)`, user: ctx.machine.user });
+      const unless = `the bundle ${short(commit)} is on ${work} without these tasks marked landed: ${ids.slice(ids.indexOf(id)).join(", ")}; lk reconcile --apply marks them`;
+      storeWrite(`mark ${id} landed`, unless, () =>
+        markDone(ctx.store, id, ctx.actor, { landed: true, commits: `${from}..${commit}`, note: `bundle ${short(commit)} of ${ids.length} task(s)`, user: ctx.machine.user }),
+      );
       out.landed.push(id);
       const dropped = gitTry(["push", "origin", `:refs/heads/review/${id}`], { cwd });
       if (dropped.code !== 0) out.warnings.push(`could not delete origin/review/${id}: ${dropped.stderr.trim()}`);
@@ -404,7 +509,11 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
       }
     }
     return out;
+  } catch (e) {
+    track.log(`stopped: ${e.message.split("\n")[0]}`);
+    throw e;
   } finally {
+    track.end();
     gitTry(["merge", "--abort"], { cwd });
     gitTry(["reset", "--quiet", "--hard"], { cwd });
     if (shaOf(cwd, `refs/remotes/origin/${work}`) !== null) gitTry(["checkout", "--quiet", "-B", `lane/${ctx.lane.name}`, `origin/${work}`], { cwd });

@@ -104,6 +104,8 @@ What can happen to a task in a bundle:
 
 When someone pushed to the work branch while the gate ran, the gated tasks are not thrown away: lk merges them into the new tip as the bundle commit, gates that with `bundle.incomingGate` (the full gate without it) and pushes. See [When the work branch moves under a bundle](configuration.md#when-the-work-branch-moves-under-a-bundle).
 
+A bundle writes each merge, each gate run's start and end with the step that was red, each split, and after a move of the work branch the commit it built again and that gate run, to the lane's run log, `$LANEKIT_HOME/runs/<project>/<lane>.log`, as it goes. While it runs, `lk status` shows it under "Now" as `run c: bundle gate 2/4: DEMO-0041, DEMO-0042`, the gate run and the tasks it decides, and in the row of lane `c` where a lane names its task. When the worker runs the bundle, the lane's heartbeat says the same, so `lk worker status` reads `worker: working` with the gate on the lane's line. Only the text of `lk status` reads the bundle's own record: bare `lk`, `lk status --json` and `lk ui` show the worker's heartbeat for the lane. A record left by a bundle that was killed is not read.
+
 With a `bundle` block in the project settings the [worker](worker.md) bundles by itself, when `bundle.min` tasks are ready, when the oldest ready task has waited longer than `bundle.maxWaitHours` (24 by default), or when some are and nothing else is left to do. It looks before it claims: the next free dev lane bundles instead of taking a new task, so a machine whose lanes are always busy still bundles.
 
 ## When the work branch is not the base branch

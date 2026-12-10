@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { aheadLine, workAhead } from "../src/branches.mjs";
 import { bundleOrder, movedLine, readyTasks } from "../src/bundle.mjs";
+import { workingPhase } from "../src/runner.mjs";
 import { commitIn, git, lkIn, lkOk, lkOkIn, makeLane, projectRepo, setup, storeDir, writeMachine } from "./helpers.mjs";
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-claude.mjs");
+const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "lk.mjs");
 
 // A project whose gate is red while red.txt exists, a dev lane `a` to bundle in, and a
 // plain clone `work` where the tests build review branches. A `config` function gets the
@@ -96,6 +99,23 @@ const subject = (w, ref) => git(w.origin, "log", "-1", "--format=%s", ref).trim(
 const firstParents = (w, range) => git(w.origin, "log", "--first-parent", "--format=%s", range).trim().split("\n");
 const wipRefs = (w) => git(w.origin, "for-each-ref", "--format=%(refname)", "refs/wip").trim().split("\n").filter(Boolean);
 const KEPT = "refs/wip/m/a/bundle-";
+const SERVICE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-service.mjs");
+const homeOf = (w) => path.join(w.env.root, "home-a");
+// What the bundle and the worker wrote to the lane's run log, a line each.
+const laneLog = (w) => fs.readFileSync(path.join(homeOf(w), "runs", "demo", "a.log"), "utf8").trim().split("\n");
+// The lines the bundle logged, without the time, and with <sha> and Ns for a commit and the seconds.
+const bundleLog = (w) =>
+  laneLog(w)
+    .filter((l) => /^\S+ bundle /.test(l))
+    .map((l) => l.replace(/^\S+ bundle /, "").replace(/ in \d+s/, " in Ns").replace(/\b[0-9a-f]{7}\b/g, "<sha>"));
+const beat = (w) => JSON.parse(fs.readFileSync(path.join(storeDir(w.env), "activity", "m", "a.json"), "utf8"));
+// A lock of this home held by a process that runs (this one), until the returned function is called.
+function hold(w, name, pid = process.pid) {
+  const file = path.join(homeOf(w), "locks", name);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, String(pid));
+  return () => fs.rmSync(file, { force: true });
+}
 
 test("a clean bundle lands every ready task under one bundle commit, and a second run does nothing", () => {
   const w = world();
@@ -174,7 +194,78 @@ test("a red bundle is split in order: the green part lands, the task that is red
   assert.equal(git(w.origin, "rev-list", "--count", "--first-parent", "main").trim(), "2");
 });
 
+test("a bundle logs its merges, each gate's start, end and red step, and each split, and lk status shows the gate that runs", () => {
+  // Each gate run keeps what the bundle's record and lk status said while it ran.
+  const gate = ['cat "$LANEKIT_HOME/runs/demo/a.bundle.json" >> "$LANEKIT_HOME/seen.txt"', `"${process.execPath}" "${BIN}" status >> "$LANEKIT_HOME/status.txt"`, "test ! -f red.txt"];
+  const w = world({ config: { gate } });
+  const [one, bad, three] = [review(w, "one.txt"), review(w, "red.txt"), review(w, "three.txt")];
+  const home = path.join(w.env.root, "home-a");
+  const out = lkOkIn(w.env, w.lane, ["bundle"]).split("\n");
+  assert.match(out[0], new RegExp(`landed \\(${one}, ${three}\\) after 4 gate run\\(s\\)$`));
+  const commit = tip(w, "main").slice(0, 7);
+
+  const log = fs.readFileSync(path.join(home, "runs", "demo", "a.log"), "utf8").trim().split("\n");
+  for (const line of log) assert.match(line, /^\d{4}-\d\d-\d\dT\S+ bundle /);
+  const lines = log.map((l) => l.replace(/^\S+ bundle /, "").replace(/ in \d+s/, " in Ns"));
+  assert.match(lines[0], new RegExp(`^start on main [0-9a-f]{7}: ${one}, ${bad}, ${three}$`));
+  assert.deepEqual(
+    lines.slice(1).map((l) => l.replace(/ \([0-9a-f]{7}\)$/, "")),
+    [
+      `merged ${one}`,
+      `merged ${bad}`,
+      `merged ${three}`,
+      `gate 1/4 start: ${one}, ${bad}, ${three}`,
+      "gate 1/4 red in Ns: command failed: test ! -f red.txt",
+      `split ${one}, ${bad}, ${three}: ${one}, ${bad} first, then ${three}`,
+      `merged ${one}`,
+      `merged ${bad}`,
+      `gate 2/4 start: ${one}, ${bad}`,
+      "gate 2/4 red in Ns: command failed: test ! -f red.txt",
+      `split ${one}, ${bad}: ${one} first, then ${bad}`,
+      `merged ${one}`,
+      `gate 3/4 start: ${one}`,
+      "gate 3/4 green in Ns",
+      `merged ${bad}`,
+      `not gated again, red before: ${one}, ${bad}`,
+      `sent back ${bad}: the gate failed with ${bad} merged into main after ${one}; command failed: test ! -f red.txt`,
+      `merged ${three}`,
+      `gate 4/4 start: ${three}`,
+      "gate 4/4 green in Ns",
+      `kept ${commit} at ${KEPT}${commit} on origin`,
+      `pushed ${commit} to main: ${one}, ${three} after 4 gate run(s)`,
+    ],
+  );
+
+  const seen = fs.readFileSync(path.join(home, "seen.txt"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual(seen.map((s) => s.activity), [`bundle gate 1/4: ${one}, ${bad}, ${three}`, `bundle gate 2/4: ${one}, ${bad}`, `bundle gate 3/4: ${one}`, `bundle gate 4/4: ${three}`]);
+  assert.deepEqual(seen[3].ids, [three]);
+  const status = fs.readFileSync(path.join(home, "status.txt"), "utf8");
+  assert.match(status, new RegExp(`run a: bundle gate 2/4: ${one}, ${bad}`));
+  // The lane's row names the gate where it would name a task; a lane that bundles holds no claim.
+  assert.match(status, new RegExp(`^ +m:a +bundle gate 2/4: ${one}, ${bad} \\d+[sm]`, "m"));
+  assert.doesNotMatch(status, /working, unclaimed/);
+  assert.equal(fs.existsSync(path.join(home, "runs", "demo", "a.bundle.json")), false);
+  assert.doesNotMatch(lkOkIn(w.env, w.lane, ["status"]), /bundle gate/);
+});
+
+test("lk status does not read a bundle record whose process is gone", () => {
+  const w = world();
+  const file = path.join(w.env.root, "home-a", "runs", "demo", "a.bundle.json");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const record = (pid) => fs.writeFileSync(file, `${JSON.stringify({ pid, activity: "bundle gate 1/4: DEMO-0001", ids: ["DEMO-0001"], since: new Date().toISOString() })}\n`);
+  record(process.pid);
+  assert.match(lkOkIn(w.env, w.lane, ["status"]), /run a: bundle gate 1\/4: DEMO-0001/);
+  const gone = spawnSync(process.execPath, ["-e", ""]);
+  assert.equal(gone.status, 0);
+  record(gone.pid);
+  assert.doesNotMatch(lkOkIn(w.env, w.lane, ["status"]), /run a: bundle/);
+});
+
 test("at bundle.maxGates the rest stays in review, and a gate that is red without any task sends nothing back", () => {
+  // The lines the bundle logged, without the time, the commits and the seconds.
+  const logged = (x) =>
+    fs.readFileSync(path.join(x.env.root, "home-a", "runs", "demo", "a.log"), "utf8").trim().split("\n")
+      .map((l) => l.replace(/^\S+ bundle /, "").replace(/ in \d+s/, " in Ns").replace(/ \([0-9a-f]{7}\)$/, ""));
   const w = world({ config: { bundle: { maxGates: 2 } } });
   const ids = [review(w, "one.txt"), review(w, "red.txt"), review(w, "three.txt")];
   const before = tip(w, "main");
@@ -183,8 +274,19 @@ test("at bundle.maxGates the rest stays in review, and a gate that is red withou
   assert.equal(out[1], `left in review ${ids[0]}: the bundle used its 2 gate run(s) (bundle.maxGates); run lk bundle again`);
   assert.deepEqual(ids.map((id) => state(w, id)), ["review", "review", "review"]);
   assert.equal(tip(w, "main"), before);
+  const spent = "the bundle used its 2 gate run(s) (bundle.maxGates); run lk bundle again";
+  assert.deepEqual(logged(w).slice(-7), [
+    `merged ${ids[0]}`,
+    `left ${ids[0]} in review: ${spent}`,
+    `merged ${ids[1]}`,
+    `left ${ids[1]} in review: ${spent}`,
+    `merged ${ids[2]}`,
+    `left ${ids[2]} in review: ${spent}`,
+    "nothing landed after 2 gate run(s)",
+  ]);
 
-  const r = world();
+  // The gate keeps what the bundle's record said while it ran.
+  const r = world({ config: { gate: ['cat "$LANEKIT_HOME/runs/demo/a.bundle.json" >> "$LANEKIT_HOME/seen.txt"', "test ! -f red.txt"] } });
   const id = review(r, "fine.txt");
   pushTo(r, "main", "red.txt", "x\n");
   const broken = tip(r, "main");
@@ -193,6 +295,16 @@ test("at bundle.maxGates the rest stays in review, and a gate that is red withou
   assert.match(res.stderr, /the gate fails on main, without any task of the bundle; nothing was pushed/);
   assert.equal(state(r, id), "review");
   assert.equal(tip(r, "main"), broken);
+  assert.deepEqual(logged(r).slice(1), [
+    `merged ${id}`,
+    `gate 1/4 start: ${id}`,
+    "gate 1/4 red in Ns: command failed: test ! -f red.txt",
+    "gate on main without any task start: no task",
+    "gate on main without any task red in Ns: command failed: test ! -f red.txt",
+    "stopped: the gate fails on main, without any task of the bundle; nothing was pushed. Fix main first",
+  ]);
+  const seen = fs.readFileSync(path.join(r.env.root, "home-a", "seen.txt"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual(seen.map((x) => [x.activity, x.ids]), [[`bundle gate 1/4: ${id}`, [id]], ["bundle gate on main without any task", []]]);
 });
 
 test("the base branch is merged in first, and a conflict there pushes nothing and touches no task", () => {
@@ -331,6 +443,18 @@ test("a work branch that moved during the gate gets the bundle built again on it
   assert.equal(fs.readFileSync(path.join(w.env.root, "incoming.txt"), "utf8"), "deploy/a.txt\ndocs/café.txt\nnew.txt\nold.txt\n");
   assert.equal(git(w.lane, "rev-parse", "HEAD").trim(), tip(w, "main"));
   assert.equal(git(w.lane, "status", "--porcelain").trim(), "");
+  // The log has each step after the first gate: the move, the commit built again and its gate.
+  assert.deepEqual(bundleLog(w).slice(-9), [
+    `gate 1/4 start: ${one}, ${two}`,
+    "gate 1/4 green in Ns",
+    `kept <sha> at ${KEPT}<sha> on origin`,
+    "main moved by 3 commit(s) by sam, kim during the gate",
+    "built again on <sha> as <sha>",
+    `incoming gate after move 1/3 start: ${one}, ${two}`,
+    "incoming gate after move 1/3 green in Ns",
+    `kept <sha> at ${KEPT}<sha> on origin`,
+    `pushed <sha> to main: ${one}, ${two} after 1 gate run(s) and 1 after a move`,
+  ]);
 });
 
 test("after a move the work branch shows the incoming commits and one bundle commit, and reads as such ahead of the base", () => {
@@ -417,6 +541,14 @@ test("a red incoming gate pushes nothing and sends no task back; the message nam
   assert.equal(state(w, id), "review");
   assert.doesNotMatch(item(w, id), /## Rejected/);
   assert.equal(has(w, `refs/heads/review/${id}`), true);
+  assert.deepEqual(bundleLog(w).slice(-6), [
+    `kept <sha> at ${KEPT}<sha> on origin`,
+    "main moved by 1 commit(s) by sam during the gate",
+    "built again on <sha> as <sha>",
+    `incoming gate after move 1/3 start: ${id}`,
+    "incoming gate after move 1/3 red in Ns: command failed: test ! -f incoming.txt",
+    `stopped: ${r.stderr.trim().replace(/^lk: /, "").replace(/\b[0-9a-f]{7}\b/g, "<sha>")}`,
+  ]);
 });
 
 test("a work branch that moves again gets the bundle built on the newer tip, up to bundle.maxPushRetries; past it the bundle stops and keeps what it gated last", () => {
@@ -481,6 +613,15 @@ test("a push refused because the work branch moved is built again and pushed; a 
   assert.deepEqual(files(w, "main").sort(), ["lanekit.json", "one.txt", "raced.txt"]);
   assert.deepEqual(wipRefs(w), []);
   assert.equal(state(w, id), "landed");
+  assert.deepEqual(bundleLog(w).slice(-7), [
+    `kept <sha> at ${KEPT}<sha> on origin`,
+    "push refused: main moved by 1 commit(s) by kim",
+    "built again on <sha> as <sha>",
+    `full gate after move 1/3 start: ${id}`,
+    "full gate after move 1/3 green in Ns",
+    `kept <sha> at ${KEPT}<sha> on origin`,
+    `pushed <sha> to main: ${id} after 1 gate run(s) and 1 after a move`,
+  ]);
 
   const locked = world();
   const left = review(locked, "one.txt");
@@ -497,6 +638,7 @@ test("a push refused because the work branch moved is built again and pushed; a 
   assert.equal(subject(locked, kept), `bundle: ${left}`);
   assert.equal(tip(locked, "main"), before);
   assert.equal(state(locked, left), "review");
+  assert.equal(bundleLog(locked).at(-1), `stopped: ${said.replace(/^lk: /, "").replace(/\b[0-9a-f]{7}\b/g, "<sha>")}`);
 });
 
 test("a push that reached the origin and reported a failure counts as pushed, and a fetch that fails does not stop the push", () => {
@@ -634,4 +776,156 @@ test("the worker bundles when bundle.min tasks are ready, or when some are and n
   assert.equal(state(w, one), "landed");
   assert.equal(state(w, waiting), "open");
   assert.equal(worker(), "tick: idle");
+});
+
+// A project the worker bundles in, with `gate` as its gate and `min` ready tasks as its threshold.
+const workerWorld = (gate, min = 2) => world({ config: { gate, run: { models: { default: "m1" } }, bundle: { min } }, machine: { runner: { bin: FAKE, minFreeMemMb: 0, minFreeDiskGb: 0 } } });
+const BEAT = '"$LANEKIT_HOME/stores/demo/activity/m/a.json"';
+// A gate step that is green once the heartbeat record in the store checkout names gate 1, within 10 seconds.
+const beatNamesGate = `for i in $(seq 100); do grep -q '"activity": "bundle gate 1/4: ' ${BEAT} 2>/dev/null && exit 0; sleep 0.1; done; exit 1`;
+
+test("while the worker bundles, the lane's heartbeat names the gate that runs, and lk status and lk worker status say so", () => {
+  // Once the heartbeat names the gate, the gate keeps the record and what the two commands
+  // print. They read the checkout as it is: a sync of theirs would write beside the worker.
+  const lk = `LANEKIT_FRESH_SEC=600 "${process.execPath}" "${BIN}"`;
+  const service = `LANEKIT_SERVICE_RUNNER="${SERVICE}" LANEKIT_SERVICE_PLATFORM=darwin FAKE_SERVICE_LOG="$LANEKIT_HOME/service.log" FAKE_SERVICE_RULES='${JSON.stringify([{ match: "launchctl print", stdout: "state = running\n\tpid = 99\n" }])}'`;
+  const gate = [beatNamesGate, `cp ${BEAT} "$LANEKIT_HOME/beat.json"`, `${lk} status > "$LANEKIT_HOME/status.txt"`, `${service} ${lk} worker status > "$LANEKIT_HOME/worker.txt"`];
+  const w = workerWorld(gate);
+  const ids = [review(w, "one.txt"), review(w, "two.txt")];
+  assert.match(lkOkIn(w.env, w.env.proj, ["run", "--once"]), /^demo:a tick: finished \(bundle [0-9a-f]{7} on main: 2 task\(s\) landed/);
+  const home = homeOf(w);
+  const seen = JSON.parse(fs.readFileSync(path.join(home, "beat.json"), "utf8"));
+  assert.equal(seen.activity, `bundle gate 1/4: ${ids.join(", ")}`);
+  assert.equal(seen.heartbeatSec, 600);
+  const status = fs.readFileSync(path.join(home, "status.txt"), "utf8");
+  assert.match(status, new RegExp(`run a: bundle gate 1/4: ${ids.join(", ")}`));
+  assert.match(status, new RegExp(`^ +m:a +bundle gate 1/4: ${ids.join(", ")} for \\d+m, heartbeat \\d+m ago`, "m"));
+  assert.doesNotMatch(status, /working, unclaimed|no heartbeat/);
+  const worker = fs.readFileSync(path.join(home, "worker.txt"), "utf8").split("\n");
+  assert.match(worker[0], /^worker: working \(pid 99\)/);
+  assert.match(worker[1], new RegExp(`^a: bundle gate 1/4: ${ids.join(", ")}, heartbeat \\d+m ago$`));
+  assert.equal(beat(w).activity, "idle");
+  assert.match(laneLog(w).join("\n"), new RegExp(`bundle gate 1/4 start: ${ids.join(", ")}\\n.*bundle gate 1/4 green in \\d+s\\n`));
+  assert.equal(workingPhase(seen.activity), true, "a record a killed worker left is replaced as one of a task is");
+});
+
+test("a gate that outlasts the heartbeat interval keeps the lane's heartbeat: the worker writes the same phase again", () => {
+  // The interval is a minute at least, so the gate makes the record old in the store checkout
+  // and waits, up to 10 seconds, for the worker to write it again.
+  const old = "2000-01-01T00:00:00.000Z";
+  const aged = `sed 's/"heartbeat": "[^"]*"/"heartbeat": "${old}"/' ${BEAT} > ${BEAT}.aged && mv ${BEAT}.aged ${BEAT}`;
+  const again = `for i in $(seq 100); do grep -q '"heartbeat": "${old}"' ${BEAT} || exit 0; sleep 0.1; done; exit 1`;
+  const w = workerWorld([beatNamesGate, `cp ${BEAT} "$LANEKIT_HOME/beat-1.json"`, aged, again, `cp ${BEAT} "$LANEKIT_HOME/beat-2.json"`]);
+  const ids = [review(w, "one.txt"), review(w, "two.txt")];
+  assert.match(lkOkIn(w.env, w.env.proj, ["run", "--once"]), /^demo:a tick: finished \(bundle [0-9a-f]{7} on main: 2 task\(s\) landed/);
+  const [first, second] = ["beat-1.json", "beat-2.json"].map((f) => JSON.parse(fs.readFileSync(path.join(homeOf(w), f), "utf8")));
+  assert.equal(second.activity, `bundle gate 1/4: ${ids.join(", ")}`);
+  assert.equal(second.since, first.since, "the phase did not change, so its start does not move");
+  assert.ok(Date.parse(second.heartbeat) > Date.parse(first.heartbeat), `${second.heartbeat} is after ${first.heartbeat}`);
+  const subjects = git(storeDir(w.env), "log", "--format=%s").split("\n");
+  assert.equal(subjects.filter((x) => x === `activity(m:a): bundle gate 1/4: ${ids.join(", ")}`).length, 2, subjects.join("\n"));
+  assert.deepEqual(subjects.filter((x) => x.startsWith("edit:")), []);
+  assert.equal(beat(w).activity, "idle");
+});
+
+test("the worker puts its heartbeat off while the store lock is held and writes it at the next poll after", (t) => {
+  // The gate waits until the worker has put its write off, up to 10 seconds, lets another
+  // poll pass, sees that the record is still not written, frees the lock and waits for the record.
+  const lock = '"$LANEKIT_HOME/locks/store-demo.lock"';
+  const log = '"$LANEKIT_HOME/runs/demo/a.log"';
+  const putOff = `grep -q 'activity write put off: waiting for pid' ${log}`;
+  const held = `for i in $(seq 100); do ${putOff} && break; sleep 0.1; done; ${putOff} || exit 1; sleep 1.5; if grep -q '"activity": "bundle' ${BEAT} 2>/dev/null; then exit 1; fi; rm ${lock}`;
+  const w = workerWorld([held, beatNamesGate]);
+  const ids = [review(w, "one.txt"), review(w, "two.txt")];
+  hold(w, "store-demo.lock");
+  assert.match(lkOkIn(w.env, w.env.proj, ["run", "--once"]), /^demo:a tick: finished \(bundle [0-9a-f]{7} on main: 2 task\(s\) landed/);
+  for (const id of ids) assert.equal(state(w, id), "landed");
+  assert.equal(beat(w).activity, "idle");
+  // The lock held here puts the gate's write off; the bundle's own lock, around a task it
+  // marks landed, may put a later write off as well, so only the first is counted.
+  const put = laneLog(w).filter((l) => l.includes("activity write put off"));
+  const mine = put.filter((l) => l.includes(` waiting for pid ${process.pid} `));
+  assert.equal(mine.length, 1, "one line for a write that waits, however many polls it waits");
+  assert.match(mine[0], new RegExp(`^\\S+ activity write put off: waiting for pid ${process.pid} \\(unknown command\\) since unknown$`));
+  for (const l of put.filter((x) => !mine.includes(x))) assert.match(l, /^\S+ activity write put off: waiting for m:a \(lk bundle: mark DEMO-\d+ landed\) since \S+$/);
+  t.diagnostic(`writes put off for the bundle's own lock: ${put.length - mine.length}`);
+  assert.deepEqual(fs.readdirSync(path.join(homeOf(w), "locks")).filter((n) => n.startsWith("store-")), []);
+});
+
+test("a bundle waits for the store lock before a store write, takes over one whose holder is gone, and past the wait says what is left to do", () => {
+  // Held by a process that runs, and freed two seconds after the gate: the bundle waits.
+  const w = world({ config: (env) => ({ gate: [`(sleep 2; rm "${path.join(env.root, "home-a", "locks", "store-demo.lock")}") > /dev/null 2>&1 &`] }) });
+  const ids = [review(w, "one.txt"), review(w, "two.txt")];
+  hold(w, "store-demo.lock");
+  assert.match(lkOkIn(w.env, w.lane, ["bundle"]), /2 task\(s\) landed/);
+  for (const id of ids) assert.equal(state(w, id), "landed");
+  assert.deepEqual(bundleLog(w).slice(-2), [`mark ${ids[0]} landed waits for the store lock: waiting for pid ${process.pid} (unknown command) since unknown`, `pushed <sha> to main: ${ids.join(", ")} after 1 gate run(s)`].reverse());
+
+  // Left by a process that is gone: taken over at once, with one line.
+  const gone = spawnSync(process.execPath, ["-e", ""]);
+  const stale = world();
+  const id = review(stale, "one.txt");
+  hold(stale, "store-demo.lock", gone.pid);
+  const took = bundle(stale);
+  assert.equal(took.status, 0, took.stderr);
+  assert.match(took.stderr, new RegExp(`^lk: took over the stale lock store-demo\\.lock of pid ${gone.pid}: that pid is not running$`, "m"));
+  assert.equal(state(stale, id), "landed");
+
+  // Held past the wait while a task is sent back: nothing is pushed and no task is touched.
+  const red = world();
+  const bad = review(red, "red.txt");
+  const before = tip(red, "main");
+  const free = hold(red, "store-demo.lock");
+  const back = lkIn(red.env, red.lane, ["bundle"], "a", { LANEKIT_STORE_WAIT_SEC: "1" });
+  assert.equal(back.status, 2);
+  assert.equal(back.stderr.trim(), `lk: the store lock stayed held (lk gave up after 1s waiting for pid ${process.pid} (unknown command) since unknown), so ${bad} was not sent back and nothing was pushed; run lk bundle again`);
+  assert.equal(state(red, bad), "review");
+  assert.equal(tip(red, "main"), before);
+  free();
+
+  // Held past the wait after the push: the bundle is on the work branch, and the message
+  // names the tasks and the command that marks them.
+  const late = world();
+  const left = [review(late, "one.txt"), review(late, "two.txt")];
+  const release = hold(late, "store-demo.lock");
+  const r = lkIn(late.env, late.lane, ["bundle"], "a", { LANEKIT_STORE_WAIT_SEC: "1" });
+  assert.equal(r.status, 2);
+  const commit = tip(late, "main");
+  assert.equal(subject(late, "main"), `bundle: ${left.join(", ")}`);
+  assert.equal(
+    r.stderr.trim(),
+    `lk: the store lock stayed held (lk gave up after 1s waiting for pid ${process.pid} (unknown command) since unknown), so the bundle ${commit.slice(0, 7)} is on main without these tasks marked landed: ${left.join(", ")}; lk reconcile --apply marks them`,
+  );
+  for (const x of left) assert.equal(state(late, x), "review");
+  release();
+  lkOkIn(late.env, late.env.proj, ["reconcile", "--apply"]);
+  for (const x of left) assert.equal(state(late, x), "landed");
+});
+
+test("the worker's heartbeat and a bundle that marks many tasks landed after a fast gate do not write the store at once: every task lands", (t) => {
+  const w = workerWorld(["true"], 2);
+  const ids = Array.from({ length: 12 }, (_, i) => review(w, `f${i}.txt`));
+  const line = lkOkIn(w.env, w.env.proj, ["run", "--once"]);
+  assert.match(line, new RegExp(`^demo:a tick: finished \\(bundle [0-9a-f]{7} on main: 12 task\\(s\\) landed \\(${ids.join(", ")}\\) after 1 gate run\\(s\\)\\)$`));
+  const commit = tip(w, "main");
+  for (const id of ids) {
+    assert.equal(state(w, id), "landed", id);
+    assert.match(item(w, id), new RegExp(`landed commits=[0-9a-f]{40}\\.\\.${commit} — bundle ${commit.slice(0, 7)} of 12 task\\(s\\)`));
+    assert.equal(has(w, `refs/heads/review/${id}`), false);
+  }
+  // Each write is a commit of its own on the store's remote, and nothing is left behind.
+  const store = storeDir(w.env);
+  assert.equal(git(store, "status", "--porcelain").trim(), "");
+  assert.equal(git(store, "rev-parse", "HEAD").trim(), git(w.env.remote, "rev-parse", "main").trim());
+  const subjects = git(store, "log", "--format=%s", "-40").trim().split("\n");
+  for (const id of ids) assert.equal(subjects.filter((x) => x.startsWith(`done(${id}): `)).length, 1, `one commit marks ${id} landed`);
+  assert.deepEqual(subjects.filter((x) => x.startsWith("edit: ")), []);
+  const log = laneLog(w);
+  assert.deepEqual(log.filter((l) => l.includes("activity write failed")), []);
+  assert.match(log.join("\n"), /lk bundle -> 0\n/);
+  assert.equal(beat(w).activity, "idle");
+  assert.deepEqual(fs.readdirSync(path.join(homeOf(w), "locks")).filter((n) => n.startsWith("store-")), []);
+  // How the two met in this run, for whoever reads the test's output.
+  const count = (text) => log.filter((l) => l.includes(text)).length;
+  t.diagnostic(`heartbeat writes of the worker during the bundle: ${subjects.filter((x) => x.startsWith("activity(m:a): bundle ")).length}; put off for the bundle: ${count("activity write put off")}; store writes of the bundle that waited for the worker: ${count("waits for the store lock")}`);
 });
