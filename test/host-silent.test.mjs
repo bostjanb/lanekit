@@ -7,8 +7,9 @@ import { readActivities } from "../src/activity.mjs";
 import { SILENT_MS, hostBeats, hostSilentWrites, silentHandle, silentHosts } from "../src/hosts.mjs";
 import { runFiles } from "../src/journal.mjs";
 import { parseProfile } from "../src/profile.mjs";
+import { notify } from "../src/commands/run.mjs";
 import { workingPhase } from "../src/runner.mjs";
-import { git, lkIn, lkOk, makeLane, projectRepo, setup, storeDir, waitFor, writeMachine } from "./helpers.mjs";
+import { git, lkIn, lkOk, lkSpawn, makeLane, projectRepo, setup, storeDir, waitFor, writeMachine } from "./helpers.mjs";
 
 const RUNNER = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-claude.mjs");
 const NOW = new Date("2026-06-15T12:00:00.000Z");
@@ -71,17 +72,17 @@ test("a profile's notify is a command", () => {
   assert.throws(() => parse({ notify: " " }), /"notify" must be a command/);
 });
 
-// The store as another host left it: DEMO-0001 claimed by server:a, whose worker last beat `min` minutes ago.
-function otherHost(env, min) {
+// The store as another host left it: the task `id` claimed by server:a, whose worker last beat `min` minutes ago.
+function otherHost(env, min, id = "DEMO-0001") {
   const dir = storeDir(env);
   git(dir, "pull", "-q", "--rebase", "origin", "main");
-  const file = path.join(dir, "items", "DEMO-0001.md");
+  const file = path.join(dir, "items", `${id}.md`);
   const at = new Date(Date.now() - min * 60000).toISOString();
   if (!/claimed_by/.test(fs.readFileSync(file, "utf8"))) {
     fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("state: open", `state: claimed\nclaimed_by: server:a\nclaimed_at: ${at}`));
   }
   fs.mkdirSync(path.join(dir, "activity", "server"), { recursive: true });
-  fs.writeFileSync(path.join(dir, "activity", "server", "a.json"), JSON.stringify({ activity: "building DEMO-0001", since: at, heartbeat: at, heartbeatSec: 600 }));
+  fs.writeFileSync(path.join(dir, "activity", "server", "a.json"), JSON.stringify({ activity: `building ${id}`, since: at, heartbeat: at, heartbeatSec: 600 }));
   git(dir, "add", "-A");
   git(dir, "commit", "-q", "-m", `server beat ${min}`);
   git(dir, "push", "-q", "origin", "HEAD:main");
@@ -93,10 +94,11 @@ test("the worker raises one owner inbox item for a host silent 30 minutes with c
   writeMachine(env, { user: "sam", runner: { bin: RUNNER, minFreeMemMb: 0, minFreeDiskGb: 0 } });
   lkOk(env, ["new", "task", "--title", "work"]);
   const log = path.join(env.root, "notify.log");
-  lkOk(env, ["config", "set", "--machine", "m", "notify", `printf '%s|%s\\n' "$1" "$LANEKIT_NOTIFY_ID" >> ${JSON.stringify(log)}`]);
+  lkOk(env, ["config", "set", "--machine", "m", "notify", `printf '%s|%s|%s|%s\\n' "$1" "$LANEKIT_NOTIFY_TITLE" "$LANEKIT_NOTIFY_ID" "$LANEKIT_NOTIFY_HOST" >> ${JSON.stringify(log)}`]);
   const run = () => {
     const r = lkIn(env, env.proj, ["run", "--once"]);
     assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stderr, /notify/, "a notify command that ends well prints nothing");
     return r.stdout;
   };
   const inbox = () => JSON.parse(lkOk(env, ["inbox", "--json"]));
@@ -113,7 +115,12 @@ test("the worker raises one owner inbox item for a host silent 30 minutes with c
   assert.equal(item.waits_on, "sam");
   assert.match(item.title, /^Host server is silent: no heartbeat since \d{4}-\d\d-\d\d \d\d:\d\d UTC while it holds DEMO-0001$/);
   await waitFor(() => notified().length === 1, "the notify command");
-  assert.deepEqual(notified(), [`${item.title}|DEMO-0002`]);
+  assert.deepEqual(notified(), [`${item.title}|${item.title}|DEMO-0002|server`], "the title as $1 and in the environment, the id and the host");
+  const beatAt = JSON.parse(fs.readFileSync(path.join(storeDir(env), "activity", "server", "a.json"), "utf8")).heartbeat;
+  const shown = lkOk(env, ["show", "DEMO-0002"]);
+  assert.match(shown, /The worker on m saw no heartbeat from server for more than 30 minutes while server holds claims\./);
+  assert.match(shown, /^- DEMO-0001 work$/m, "the claims the host holds");
+  assert.ok(shown.includes(`Last heartbeat: ${beatAt}`), "the heartbeat the silence is counted from");
 
   run();
   assert.deepEqual(inbox().map((q) => q.id), ["DEMO-0002"], "one item, not one per pass");
@@ -141,17 +148,35 @@ test("an item is dropped only when its host holds no claims or has a newer heart
   assert.deepEqual(writes([own, item("laptop", ago(45))], [beat("laptop", "a", ago(45))]).dropped, ["DEMO-0002"], "the observer is back");
 });
 
+test("a host whose newer heartbeat still reads silent keeps the item it has: none is dropped and none raised until a heartbeat reads fresh", () => {
+  const opts = { owner: "sam", observer: "laptop" };
+  const claimed = task("DEMO-0001", { state: "claimed", claimed_by: "server:a" });
+  const item = (state) => ({ stem: "DEMO-0002", file: "items/DEMO-0002.md", dir: "items", fm: { id: "DEMO-0002", kind: "question", title: "t", handle: silentHandle("server"), state, waits_on: "sam" }, body: `\nLast heartbeat: ${ago(50)}\n` });
+  const writes = (records, beats) => {
+    const state = stateOf(records);
+    const all = hostBeats(state, beats);
+    return hostSilentWrites(state, silentHosts(state, [], "laptop", NOW, all), { ...opts, beats: all });
+  };
+  // The host works, but its clock is behind: each heartbeat it writes reads 40 minutes old here.
+  assert.deepEqual(writes([claimed, item("open")], [beat("server", "a", ago(40))]), { writes: {}, raised: [], dropped: [] }, "the open item stays the one");
+  assert.deepEqual(writes([claimed, item("open")], [beat("server", "a", ago(5))]).dropped, ["DEMO-0002"], "a heartbeat that reads fresh");
+  assert.deepEqual(writes([claimed, item("answered")], [beat("server", "a", ago(40))]).raised.map((r) => r.id), ["DEMO-0003"], "answered, and silent again by a later heartbeat");
+});
+
 // This machine (m) with lane a, a task claimed by hand there, and a heartbeat record of the lane
 // last written `min` minutes ago, as a worker that ticked long ago left it, in phase `activity`.
-// With `bare` the task is claimed by the bare machine name m instead of lane a. `runner` and
-// `machine` add to the runner block and to the machine file.
-function handClaim(min, { activity = "idle", bare = false, runner = {}, machine = () => ({}) } = {}) {
+// With `by` the task is claimed by that name instead of m:a: the bare machine name m, or a lane
+// of m that is not registered; with `own` it is claimed from the project's own checkout, which
+// the worker does not work in. `runner`, `machine` and `run` add to the runner block, the
+// machine file and the project's run block.
+function handClaim(min, { activity = "idle", by = null, own = false, runner = {}, machine = () => ({}), run = {} } = {}) {
   const env = setup();
-  projectRepo(env, { run: { models: { default: "m1" } } });
+  projectRepo(env, { run: { models: { default: "m1" }, ...run } });
   writeMachine(env, { user: "sam", runner: { bin: RUNNER, minFreeMemMb: 0, minFreeDiskGb: 0, ...runner }, ...machine(env) });
   const lane = makeLane(env, "a");
   lkOk(env, ["new", "task", "--title", "work"]);
-  const started = lkIn(env, lane, ["start", "DEMO-0001", "--tier", "deep"]);
+  if (own) lkOk(env, ["lane", "add", "own", "--own"]);
+  const started = lkIn(env, own ? env.proj : lane, ["start", "DEMO-0001", "--tier", "deep"]);
   assert.equal(started.status, 0, started.stderr);
   const age = (m, phase = activity) => {
     const dir = storeDir(env);
@@ -159,9 +184,9 @@ function handClaim(min, { activity = "idle", bare = false, runner = {}, machine 
     const at = new Date(Date.now() - m * 60000).toISOString();
     fs.mkdirSync(path.join(dir, "activity", "m"), { recursive: true });
     fs.writeFileSync(path.join(dir, "activity", "m", "a.json"), JSON.stringify({ activity: phase, since: at, heartbeat: at, heartbeatSec: 600 }));
-    if (bare) {
+    if (by) {
       const item = path.join(dir, "items", "DEMO-0001.md");
-      fs.writeFileSync(item, fs.readFileSync(item, "utf8").replace(/^claimed_by: m:a$/m, "claimed_by: m"));
+      fs.writeFileSync(item, fs.readFileSync(item, "utf8").replace(/^claimed_by: m:a$/m, `claimed_by: ${by}`));
     }
     git(dir, "add", "-A");
     git(dir, "commit", "-q", "-m", `m beat ${m}`);
@@ -278,7 +303,7 @@ test("a lane resting at waiting for resources makes no store commit on a pass wh
   });
   assert.equal(due.after.activity, due.before.activity);
   assert.equal(due.commits, 1, `a due heartbeat is one commit:\n${due.log}`);
-  assert.equal(due.log.trim(), "heartbeat(m): 1 lane(s) holding claims");
+  assert.match(due.log.trim(), /^activity\(m:a\): waiting for resources: /, "the tick's own, and the pass adds none after it");
   assert.equal(due.after.since, rest.after.since, "since is kept across the refresh");
   assert.ok(Date.now() - Date.parse(due.after.heartbeat) < 5 * 60000, "the heartbeat is new");
   assert.deepEqual(w.seen(), [], "the resting lane is not silent");
@@ -310,7 +335,7 @@ test("with the project paused for this host in the portfolio, a lane without a t
 });
 
 test("while a task is claimed by the bare machine name, a worker lane with a record keeps its heartbeat though it holds no claim", () => {
-  const w = handClaim(45, { bare: true });
+  const w = handClaim(45, { by: "m" });
   const dir = storeDir(w.env);
   assert.match(fs.readFileSync(path.join(dir, "items", "DEMO-0001.md"), "utf8"), /^claimed_by: m$/m);
   assert.equal(w.seen().length, 1, "the bare claim with an old record reads silent");
@@ -318,4 +343,292 @@ test("while a task is claimed by the bare machine name, a worker lane with a rec
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(w.seen(), [], "the lane's record is refreshed");
   assert.ok(Date.now() - Date.parse(record(w.env).heartbeat) < 5 * 60000);
+});
+
+test("while a task is claimed from the project's own checkout or by a lane no longer registered, a worker lane with a record keeps its heartbeat", () => {
+  for (const [what, opts, by] of [["the own checkout", { own: true }, "m:own"], ["a lane not registered", { by: "m:gone" }, "m:gone"]]) {
+    const w = handClaim(45, opts);
+    assert.match(fs.readFileSync(path.join(storeDir(w.env), "items", "DEMO-0001.md"), "utf8"), new RegExp(`^claimed_by: ${by}$`, "m"));
+    assert.equal(w.seen().length, 1, `${what}: the old record reads silent`);
+    const r = lkIn(w.env, w.env.proj, ["run", "--once"]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(w.seen(), [], `${what}: the running worker is not silent`);
+  }
+});
+
+test("a rest phase is kept in a lane without a tick: no store commit while its heartbeat is not due, one that keeps phase and since when it is", () => {
+  const phase = "waiting for resources: free disk 1.0 GB is below 5 GB";
+  const w = handClaim(2, { activity: phase });
+  const { env } = w;
+  const pass = () => {
+    const before = record(env);
+    const n = commits(env);
+    const r = lkIn(env, env.proj, ["run", "--once"]);
+    assert.equal(r.status, 0, r.stderr);
+    return { before, after: record(env), log: git(env.remote, "log", "--format=%s", `-${commits(env) - n}`, "main").trim() };
+  };
+  const rest = pass();
+  assert.equal(rest.log, "", "not due: nothing is written");
+  assert.deepEqual(rest.after, rest.before);
+  w.age(45);
+  const due = pass();
+  assert.equal(due.log, "heartbeat(m): 1 lane(s) holding claims");
+  assert.equal(due.after.activity, phase, "the phase stays");
+  assert.equal(due.after.since, due.before.since, "and its since");
+  assert.ok(Date.now() - Date.parse(due.after.heartbeat) < 5 * 60000, "the heartbeat is new");
+});
+
+test("a lane whose agent attempt failed is resumed by the next pass: the pass adds no store commit and the record keeps its since", () => {
+  const env = setup();
+  projectRepo(env, { run: { models: { default: "m1" }, attempts: 6 } });
+  writeMachine(env, { user: "sam", runner: { bin: RUNNER, minFreeMemMb: 0, minFreeDiskGb: 0 } });
+  makeLane(env, "a");
+  lkOk(env, ["new", "task", "--title", "work", "--exit", "true"]);
+  const scenario = path.join(env.root, "scenario.json");
+  fs.writeFileSync(scenario, JSON.stringify({ steps: [1, 2, 3].map(() => ({ exit: 2, error: "boom" })) }));
+  const pass = () => {
+    const n = commits(env);
+    const r = lkIn(env, env.proj, ["run", "--once"], "a", { FAKE_SCENARIO: scenario });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^demo:a tick: stopped DEMO-0001 \(agent exited 2: boom\)$/m);
+    return git(env.remote, "log", "--format=%s", `-${commits(env) - n}`, "main").trim();
+  };
+  assert.match(pass(), /^activity\(m:a\): building DEMO-0001$/m, "the first attempt claims and builds");
+  const first = record(env);
+  assert.equal(first.activity, "building DEMO-0001");
+  for (const attempt of [2, 3]) {
+    assert.equal(pass(), "", `attempt ${attempt}: no commit`);
+    assert.deepEqual(record(env), first, `attempt ${attempt}: the record as the first attempt wrote it`);
+  }
+});
+
+// A worker over every lane, as a process of its own, with the fake agent's scenario and more environment.
+function worker(env, scenario, more = {}) {
+  const set = { FAKE_SCENARIO: scenario, ...more };
+  const keep = Object.fromEntries(Object.keys(set).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, set);
+  try {
+    const w = lkSpawn(env, env.proj, ["run"]);
+    let stdout = "";
+    w.child.stdout.on("data", (d) => (stdout += d));
+    const stop = async () => {
+      w.child.kill("SIGTERM");
+      return w.done;
+    };
+    return { ...w, stdout: () => stdout, stop };
+  } finally {
+    for (const [k, v] of Object.entries(keep)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
+const hanging = (env) => {
+  const scenario = path.join(env.root, "scenario.json");
+  fs.writeFileSync(scenario, JSON.stringify({ steps: [{ hang: true }] }));
+  return scenario;
+};
+
+test("a lane a runner works in is left to it: neither its own worker nor a second lk run on the machine rewrites its record, also while the machine is paused", async () => {
+  const env = setup();
+  projectRepo(env, { run: { models: { default: "m1" }, pollSec: 1 } });
+  writeMachine(env, { user: "sam", runner: { bin: RUNNER, minFreeMemMb: 0, minFreeDiskGb: 0 } });
+  makeLane(env, "a");
+  lkOk(env, ["new", "task", "--title", "work", "--exit", "true"]);
+  const scenario = hanging(env);
+  const w = worker(env, scenario);
+  try {
+    await waitFor(() => fs.existsSync(`${scenario}.pid`), "the agent");
+    const working = record(env);
+    assert.equal(working.activity, "building DEMO-0001");
+    // Paused, a lane without a runner that still reads building would be rewritten paused: away.
+    lkOk(env, ["pause", "--reason", "away"]);
+    const n = commits(env);
+    await new Promise((r) => setTimeout(r, 2500));
+    assert.equal(commits(env), n, "the worker's own passes write nothing over its running tick");
+    assert.deepEqual(record(env), working);
+    const second = lkIn(env, env.proj, ["run", "--once"]);
+    assert.equal(second.status, 0, second.stderr);
+    assert.equal(commits(env), n, `a second lk run writes nothing over the tick of the first:\n${git(env.remote, "log", "--format=%s", "-2", "main")}`);
+    assert.deepEqual(record(env), working);
+  } finally {
+    await w.stop();
+  }
+});
+
+test("a lane whose tick ended in an error keeps its record while its journal waits for the next poll", async () => {
+  // Lane a holds DEMO-0001 with a journal of another agent, so each of its ticks ends in an
+  // error; lane b works, so the worker passes again without waiting for the poll.
+  const w = handClaim(2, { activity: "building DEMO-0001", run: { pollSec: 1 } });
+  const { env } = w;
+  makeLane(env, "b");
+  lkOk(env, ["new", "task", "--title", "more", "--exit", "true"]);
+  const journal = runFiles(path.join(env.root, "home-a"), "demo", "a").journal;
+  fs.mkdirSync(path.dirname(journal), { recursive: true });
+  fs.writeFileSync(journal, JSON.stringify({ id: "DEMO-0001", phase: "implement", agent: "another" }));
+  const before = record(env);
+  const scenario = hanging(env);
+  const run = worker(env, scenario);
+  try {
+    await waitFor(() => fs.existsSync(`${scenario}.pid`), "the agent in lane b");
+    await waitFor(() => (run.stdout().match(/^demo:a tick: error /gm) ?? []).length >= 3, "three ticks of lane a");
+    assert.deepEqual(record(env), before, "building DEMO-0001, since unchanged");
+    assert.doesNotMatch(git(env.remote, "log", "--format=%s", "main"), /^heartbeat\(m\)/m);
+  } finally {
+    await run.stop();
+  }
+});
+
+test("with the remote out of reach a pass raises nothing for a host that reads silent in its checkout, and leaves no commit there", async () => {
+  const env = setup();
+  projectRepo(env, { run: { models: { default: "m1" }, pollSec: 1 } });
+  writeMachine(env, { user: "sam", runner: { bin: RUNNER, minFreeMemMb: 0, minFreeDiskGb: 0 } });
+  makeLane(env, "a");
+  lkOk(env, ["new", "task", "--title", "work", "--exit", "true"]);
+  lkOk(env, ["new", "task", "--title", "other", "--exit", "true"]);
+  otherHost(env, 20, "DEMO-0002");
+  const scenario = hanging(env);
+  const skew = path.join(env.root, "skew");
+  fs.writeFileSync(skew, "0");
+  // A tick works, so the passes do not sync the store; then the remote goes away, and 15 minutes pass.
+  const w = worker(env, scenario, { LANEKIT_CLOCK_SKEW: skew });
+  try {
+    await waitFor(() => fs.existsSync(`${scenario}.pid`), "the agent");
+    fs.renameSync(env.remote, `${env.remote}.off`);
+    fs.writeFileSync(skew, String(15 * 60000));
+    await waitFor(() => /host check/.test(w.stderr()), "the host check");
+    assert.match(w.stderr(), /^lk run: demo: host check skipped, the store did not sync: /m);
+    assert.doesNotMatch(w.stderr(), /host check failed/);
+    const dir = storeDir(env);
+    assert.equal(git(dir, "log", "--format=%s", "origin/main..HEAD").trim(), "", "no unpushed commit");
+    assert.deepEqual(fs.readdirSync(path.join(dir, "items")).filter((f) => f.startsWith("DEMO-")).sort(), ["DEMO-0001.md", "DEMO-0002.md"], "no item");
+  } finally {
+    await w.stop();
+    fs.renameSync(`${env.remote}.off`, env.remote);
+  }
+});
+
+test("a host check whose push fails while the remote goes away takes its commit back; the next pass raises the item", () => {
+  const env = setup();
+  projectRepo(env, { run: { models: { default: "m1" } } });
+  writeMachine(env, { user: "sam", runner: { bin: RUNNER, minFreeMemMb: 0, minFreeDiskGb: 0 } });
+  lkOk(env, ["new", "task", "--title", "work"]);
+  otherHost(env, 45);
+  const dir = storeDir(env);
+  // The remote answers the pass's sync and is gone when the item is pushed.
+  const hook = path.join(dir, ".git", "hooks", "pre-push");
+  fs.mkdirSync(path.dirname(hook), { recursive: true });
+  fs.writeFileSync(hook, `#!/bin/sh\nmv ${JSON.stringify(env.remote)} ${JSON.stringify(`${env.remote}.off`)}\nexit 1\n`, { mode: 0o755 });
+  const r = lkIn(env, env.proj, ["run", "--once"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /^lk run: demo: host check failed: /m);
+  assert.doesNotMatch(r.stdout, /is silent/);
+  assert.equal(git(dir, "log", "--format=%s", "origin/main..HEAD").trim(), "", "no unpushed commit");
+  assert.equal(fs.existsSync(path.join(dir, "items", "DEMO-0002.md")), false, "no item");
+  fs.rmSync(hook);
+  fs.renameSync(`${env.remote}.off`, env.remote);
+  const again = lkIn(env, env.proj, ["run", "--once"]);
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /DEMO-0002 Host server is silent/);
+  assert.deepEqual(JSON.parse(lkOk(env, ["inbox", "--json"])).map((q) => q.id), ["DEMO-0002"]);
+});
+
+test("a working host whose every heartbeat reads 40 minutes old gets one item and one notify over four heartbeats", () => {
+  const env = setup();
+  projectRepo(env, { run: { models: { default: "m1" } } });
+  writeMachine(env, { user: "sam", runner: { bin: RUNNER, minFreeMemMb: 0, minFreeDiskGb: 0 } });
+  lkOk(env, ["new", "task", "--title", "work"]);
+  const log = path.join(env.root, "notify.log");
+  lkOk(env, ["config", "set", "--machine", "m", "notify", `printf '%s\\n' "$LANEKIT_NOTIFY_ID" >> ${JSON.stringify(log)}`]);
+  const beats = new Set();
+  for (const n of [1, 2, 3, 4]) {
+    otherHost(env, 40 - n / 100);
+    beats.add(JSON.parse(fs.readFileSync(path.join(storeDir(env), "activity", "server", "a.json"), "utf8")).heartbeat);
+    const r = lkIn(env, env.proj, ["run", "--once"]);
+    assert.equal(r.status, 0, r.stderr);
+  }
+  assert.equal(beats.size, 4, "four heartbeats");
+  assert.deepEqual(JSON.parse(lkOk(env, ["inbox", "--json"])).map((q) => q.id), ["DEMO-0002"]);
+  assert.deepEqual(fs.readdirSync(path.join(storeDir(env), "items")).filter((f) => f.startsWith("DEMO-")).sort(), ["DEMO-0001.md", "DEMO-0002.md"], "one item in all");
+  assert.deepEqual(fs.readFileSync(log, "utf8").trim().split("\n"), ["DEMO-0002"], "one notify");
+  otherHost(env, 1);
+  lkOk(env, ["run", "--once"]);
+  assert.deepEqual(JSON.parse(lkOk(env, ["inbox", "--json"])), [], "dropped when a heartbeat reads fresh");
+});
+
+test("the watch runs while the worker is paused, and a notify command that fails is one line of the run", () => {
+  const env = setup();
+  projectRepo(env, { run: { models: { default: "m1" } } });
+  writeMachine(env, { user: "sam", runner: { bin: RUNNER, minFreeMemMb: 0, minFreeDiskGb: 0 } });
+  lkOk(env, ["new", "task", "--title", "work"]);
+  lkOk(env, ["config", "set", "--machine", "m", "notify", "echo no such service >&2; exit 3"]);
+  lkOk(env, ["pause", "--reason", "away"]);
+  otherHost(env, 45);
+  const r = lkIn(env, env.proj, ["run", "--once"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /DEMO-0002 Host server is silent/);
+  assert.match(r.stderr, /^lk run: notify for DEMO-0002 failed: exit 3$/m);
+});
+
+test("a failure of the heartbeat write or of the host check is one line each, and the pass goes on", () => {
+  const w = handClaim(45);
+  const { env } = w;
+  lkOk(env, ["new", "task", "--title", "other"]);
+  otherHost(env, 45, "DEMO-0002");
+  // A record nobody can read: every store write is refused until it is repaired.
+  const dir = storeDir(env);
+  fs.writeFileSync(path.join(dir, "items", "DEMO-0009.md"), "not a record\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "a broken record");
+  git(dir, "push", "-q", "origin", "main");
+  const n = commits(env);
+  const r = lkIn(env, env.proj, ["run", "--once"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^tick: idle$/m);
+  assert.match(r.stderr, /^lk run: demo: heartbeat failed: .*DEMO-0009/m);
+  assert.match(r.stderr, /^lk run: demo: host check failed: .*DEMO-0009/m);
+  assert.equal(commits(env), n);
+});
+
+const item = { id: "DEMO-0002", title: "Host server is silent", host: "server" };
+
+test("notify logs one line for a command that exits nonzero or cannot start, none for one that ends well", async () => {
+  const lines = [];
+  const log = (l) => lines.push(l);
+  notify("exit 3", item, { log });
+  await waitFor(() => lines.length === 1, "the line");
+  assert.deepEqual(lines, ["lk run: notify for DEMO-0002 failed: exit 3"]);
+  notify("true", item, { log, spawnFn: () => { throw new Error("spawn sh ENOENT\nmore"); } });
+  assert.deepEqual(lines.slice(1), ["lk run: notify for DEMO-0002 failed: spawn sh ENOENT"]);
+  const done = path.join(setup().root, "done");
+  notify(`: > ${JSON.stringify(done)}`, item, { log });
+  await waitFor(() => fs.existsSync(done), "the command");
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(lines.length, 2);
+});
+
+test("a notify command still running at its limit is killed with the children of a compound command, and logged", async () => {
+  const lines = [];
+  const pidFile = path.join(setup().root, "pid");
+  const alive = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  // sh waits on a child, as in `sleep 30 && true`: a kill of sh alone leaves the child running.
+  notify(`sleep 30 & echo $! > ${JSON.stringify(pidFile)}; wait $! && true`, item, { limitMs: 500, log: (l) => lines.push(l) });
+  await waitFor(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, "utf8").trim() !== "", "the child");
+  const pid = Number(fs.readFileSync(pidFile, "utf8"));
+  try {
+    assert.equal(alive(pid), true);
+    await waitFor(() => lines.length === 1, "the stop");
+    assert.deepEqual(lines, ["lk run: notify for DEMO-0002 failed: stopped after 0.5 s"]);
+    await waitFor(() => !alive(pid), "the child to end", 3000);
+  } finally {
+    if (alive(pid)) process.kill(pid, "SIGKILL");
+  }
 });

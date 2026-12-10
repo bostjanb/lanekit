@@ -17,7 +17,7 @@ import { asList } from "./items.mjs";
 import { run as reconcile } from "./commands/reconcile.mjs";
 import { run as parkTask } from "./commands/park.mjs";
 import { appendLog, readJournal, readLaneState, runFiles, writeJournal } from "./journal.mjs";
-import { takeLock } from "./lock.mjs";
+import { takeLock, tryLock } from "./lock.mjs";
 import { readActive } from "./machine-state.mjs";
 import { hostView, notWorked, pauseOf, startDecision } from "./portfolio.mjs";
 import { createIdleTask, idleGapCandidates, openIdleTask } from "./idle-work.mjs";
@@ -502,11 +502,23 @@ const DOING = { implement: (id) => `building ${id}`, review: (id) => `review of 
 const PRECHECKING = (id) => `precheck ${id}`;
 
 // Whether a lane's recorded phase is one a tick holds only while it works on a task: the DOING
-// phases and the precheck inside the gate. In a lane without a tick such a record is what a
-// killed tick left behind, and the pass replaces it (SPEC 8.10); every other phase is a rest.
+// phases and the precheck inside the gate. In a lane no runner works in and no pass is about to
+// resume, such a record is what a killed tick left behind, and the pass replaces it (SPEC 8.10);
+// every other phase is a rest.
 export function workingPhase(text) {
   const id = text.slice(text.lastIndexOf(" ") + 1);
   return [...Object.values(DOING), PRECHECKING].some((phase) => phase(id) === text);
+}
+
+const runLock = (project, lane) => `run-${project.project}-${lane.name}.lock`;
+
+// Whether a runner is at work in the lane, in this process or another: a tick or a bundle
+// holds the lane's run lock from its start to its end. The lock is tried and given back at
+// once, so the lock's own test of a holder that died decides.
+export function runnerIn(home, project, lane) {
+  const r = tryLock(home, runLock(project, lane));
+  r.release?.();
+  return !r.release;
 }
 
 function newJournal(t, rec) {
@@ -750,7 +762,7 @@ export async function bundleTick(ctx) {
   fs.mkdirSync(files.dir, { recursive: true });
   let release;
   try {
-    release = takeLock(home, `run-${project.project}-${lane.name}.lock`, "runner");
+    release = takeLock(home, runLock(project, lane), "runner");
   } catch (e) {
     if (e instanceof Refused) return { status: "locked", note: e.message };
     throw e;
@@ -800,7 +812,7 @@ export async function tick(ctx) {
   };
   let release;
   try {
-    release = takeLock(home, `run-${project.project}-${lane.name}.lock`, "runner");
+    release = takeLock(home, runLock(project, lane), "runner");
   } catch (e) {
     if (e instanceof Refused) return { status: "locked", note: e.message };
     throw e;

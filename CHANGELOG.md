@@ -96,19 +96,27 @@ and command behaviour may change between minor versions.
 
 ### Added
 
-- A worker that sees another host's heartbeat older than 30 minutes while that host holds
-  claims raises one owner inbox item, `Host <host> is silent: no heartbeat since <time> while it
-  holds <ids>`, with the claims and the last heartbeat in its body. The item is raised once per
-  silence, whichever workers see it, and dropped when the host's heartbeat returns or its claims
-  end. The new profile key `notify` is a command the worker runs once for each item it raises,
-  with the title as `$1`, to put the news on a phone. A worker that ticks nothing while its
-  machine holds claims (paused, or a lane holding a claim made by hand) keeps those lanes'
-  heartbeats, so it is not called silent. A rest phase a tick wrote, such as `waiting for
-  resources: ...`, stays as it is and is written again only when its heartbeat is due, so a
-  lane that rests at every pass costs no store commit of its own; a working phase a killed tick
-  left (`building <id>`) becomes `idle`, or `paused: <reason>` while the machine or the project
-  is paused on this host. An item is dropped only when its host's newest heartbeat is a
-  different one or its claims ended, never because the observer's clock says under 30 minutes.
+- The worker over every lane (`lk run` without `--lane`, outside a lane) that sees another host's
+  heartbeat older than 30 minutes while that host holds claims raises one owner inbox item, `Host
+  <host> is silent: no heartbeat since <time> while it holds <ids>`, with the claims and the last
+  heartbeat in its body. The item is raised once per silence, whichever workers see it, and
+  dropped when the host's heartbeat reads fresh again or its claims end; a host whose every
+  heartbeat reads silent, as with a clock far behind, keeps that one item. Before an item is
+  raised or dropped the store is synced, and nothing is raised while the remote does not answer.
+  The new profile key `notify` is a command the worker runs once for each item it raises, with the
+  title as `$1`, to put the news on a phone; its process group is killed when it still runs after
+  a minute, and a command that fails is one line, `lk run: notify for <id> failed: <reason>`.
+  While its machine holds claims, the same worker keeps the heartbeat of each lane no runner works
+  in (it is paused, or the claim was made by hand, also from the project's own checkout), so it is
+  not called silent. A rest phase a tick wrote, such as `waiting for resources: ...`, and the
+  phase of a lane the worker resumes at a later pass, as after a failed agent attempt, stay as
+  they are and are written again only when the heartbeat is due: the pass makes no store commit
+  for them between two heartbeats. A working phase in a lane nothing resumes, as a killed tick
+  left it (`building <id>`), becomes `idle`, or `paused: <reason>` while the machine or the
+  project is paused on this host. A one-lane worker (`lk run --lane <name>`) does neither. A host
+  on an lk without this change keeps no heartbeat for a lane without a tick, so it can be reported
+  silent while it is paused or holds only claims made by hand: set `notify` after every host that
+  reads the store runs an lk that has it.
 - A result file takes `verdict` (`pass`, `fix` or `block`) and `findings`. Lines outside the
   grammar are kept as `notes` instead of refused, with a warning that names their line
   numbers; a `notes: <text>` line is a note without a warning, so a stored result can be

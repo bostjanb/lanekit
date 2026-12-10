@@ -328,21 +328,25 @@ export function silentHosts(state, activities, self, now = new Date(), beats = h
 
 const silentItems = (state) => state.records.filter((r) => r.fm.kind === "question" && r.fm.plan === undefined && String(r.fm.handle ?? "").startsWith(SILENT_PREFIX));
 
-// The store writes that keep one owner inbox item per silent host: an open question for each
-// silence that has none yet (an item answered or dropped for the same last heartbeat counts),
-// and `dropped` for each open one whose host is back: it holds no claims, or its newest heartbeat
-// (`beats`, from hostBeats) is not the item's last heartbeat. An observer's own clock does not
-// drop an item: one whose clock runs behind would otherwise drop what another worker raised for
-// the same heartbeat, and that dropped item would keep the silence from being raised again.
-// The observer's own item is dropped: its worker runs. `raised` names the new ones.
+// The store writes that keep one owner inbox item per silent host. A silent host gets an open
+// question unless it has an open one already or one, answered or dropped, for the same last
+// heartbeat. An open item is `dropped` when its host is back: it holds no claims, or its newest
+// heartbeat (`beats`, from hostBeats) is not the item's last heartbeat and does not read silent
+// either. So one silence is one item however the clocks differ: a host whose every heartbeat
+// reads silent to the observer keeps the item it has, not a new one per heartbeat, and an
+// observer whose clock runs behind does not drop what another worker raised for the heartbeat
+// that is still the newest, which would keep that silence from being raised again. The
+// observer's own item is dropped: its worker runs. `raised` names the new ones.
 export function hostSilentWrites(state, silent, { owner, observer, beats = new Map() }) {
   const items = silentItems(state);
   const beatOf = (r) => LAST_BEAT.exec(r.body ?? "")?.[1] ?? null;
   const at = (iso) => `${iso.slice(0, 16).replace("T", " ")} UTC`;
-  const fresh = silent.filter((s) => !items.some((r) => r.fm.handle === silentHandle(s.host) && beatOf(r) === s.heartbeat));
-  const keep = new Set(silent.map((s) => `${silentHandle(s.host)} ${s.heartbeat}`));
-  for (const [host, b] of beats) if (host !== observer && b.claims.length && b.heartbeat) keep.add(`${silentHandle(host)} ${b.heartbeat}`);
-  const drop = items.filter((r) => r.fm.state === "open" && !keep.has(`${r.fm.handle} ${beatOf(r)}`)).map((r) => updated(r, { state: "dropped" }));
+  const quiet = new Set(silent.map((s) => silentHandle(s.host)));
+  const newest = new Map();
+  for (const [host, b] of beats) if (host !== observer && b.claims.length && b.heartbeat) newest.set(silentHandle(host), b.heartbeat);
+  const waits = (r) => r.fm.state === "open" && (quiet.has(r.fm.handle) || newest.get(r.fm.handle) === beatOf(r));
+  const drop = items.filter((r) => r.fm.state === "open" && !waits(r)).map((r) => updated(r, { state: "dropped" }));
+  const fresh = silent.filter((s) => !items.some((r) => r.fm.handle === silentHandle(s.host) && (waits(r) || beatOf(r) === s.heartbeat)));
   const writes = {};
   for (const r of drop) writes[r.file] = recordText(r);
   const raised = [];

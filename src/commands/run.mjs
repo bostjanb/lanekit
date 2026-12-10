@@ -7,13 +7,13 @@ import { pausedNow } from "../control.mjs";
 import { hostView, notWorked, openPortfolio, pauseOf } from "../portfolio.mjs";
 import { UsageError } from "../errors.mjs";
 import { Stopped, installSignals, live, sleep } from "../exec.mjs";
-import { GitTimeout } from "../git.mjs";
+import { GitTimeout, gitTry } from "../git.mjs";
 import { activityWrites, readActivity, readActivities } from "../activity.mjs";
 import { hostBeats, hostSilentWrites, silentHosts, syncPortfolioAsync, writeLocalHeartbeat } from "../hosts.mjs";
 import { runFiles } from "../journal.mjs";
 import { claimedTasks, laneBusy, machineClaims, ownCheckout, requireKey, workerLane } from "../lanes.mjs";
 import { readProfile, useProfile } from "../profile.mjs";
-import { bundleLane, bundleTick, laneKind, tick, workerTasks, workingPhase } from "../runner.mjs";
+import { bundleLane, bundleTick, laneKind, runnerIn, tick, workerTasks, workingPhase } from "../runner.mjs";
 import { checkPlans, checkProjects, lacksOf, makeScope, plansOf } from "../run-scope.mjs";
 import { createStore } from "../store.mjs";
 
@@ -126,7 +126,8 @@ export function sleepWatch(home, clock = { wall: () => Date.now(), mono: () => p
 }
 
 // Tests set LANEKIT_CLOCK_SKEW to a file holding milliseconds the wall clock is ahead, so a fake
-// agent can make the host seem to have slept while it ran.
+// agent can make the host seem to have slept while it ran, and a test can let time pass for the
+// watch on the other hosts' heartbeats.
 function testClock(env = process.env) {
   const file = env.LANEKIT_CLOCK_SKEW;
   if (!file) return undefined;
@@ -242,47 +243,95 @@ function projectsOf(ctx, view) {
 }
 
 const NOTIFY_MS = 60_000;
+// The stop of every notify command that still runs.
+const notifying = new Set();
 
 // The profile's notify command, once per raised item: `sh -c <command>` with the item's title
-// as $1 and in LANEKIT_NOTIFY_TITLE, not waited on, killed after a minute.
-export function notify(command, item, spawnFn = spawn) {
+// as $1 and in LANEKIT_NOTIFY_TITLE. The worker does not wait on it. It runs in a process group
+// of its own, which is killed when it still runs after a minute, so the children of a compound
+// command end with it. A command that cannot start, exits nonzero or is killed gets one line
+// on stderr. The process does not exit before the command ended, so a run that ends, as with
+// --once, still stops it at the minute and prints that line.
+export function notify(command, item, { spawnFn = spawn, limitMs = NOTIFY_MS, log = console.error } = {}) {
+  const failed = (why) => log(`lk run: notify for ${item.id} failed: ${why}`);
+  let child;
   try {
-    const child = spawnFn("sh", ["-c", command, "lk-notify", item.title], {
+    child = spawnFn("sh", ["-c", command, "lk-notify", item.title], {
       stdio: "ignore",
+      detached: true,
       env: { ...process.env, LANEKIT_NOTIFY_TITLE: item.title, LANEKIT_NOTIFY_ID: item.id, LANEKIT_NOTIFY_HOST: item.host },
     });
-    child.on("error", (e) => console.error(`lk run: notify failed: ${e.message}`));
-    const timer = setTimeout(() => child.kill(), NOTIFY_MS);
-    timer.unref();
-    child.on("exit", () => clearTimeout(timer));
-    child.unref();
   } catch (e) {
-    console.error(`lk run: notify failed: ${e.message.split("\n")[0]}`);
+    failed(e.message.split("\n")[0]);
+    return;
   }
+  let killed = null;
+  let over = false;
+  const stop = (why) => {
+    killed = why;
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      child.kill("SIGKILL");
+    }
+  };
+  const timer = setTimeout(() => stop(`stopped after ${limitMs / 1000} s`), limitMs);
+  const end = (why) => {
+    if (over) return;
+    over = true;
+    clearTimeout(timer);
+    notifying.delete(stop);
+    if (why) failed(why);
+  };
+  notifying.add(stop);
+  child.on("error", (e) => end(e.message.split("\n")[0]));
+  child.on("exit", (code, signal) => end(killed ?? (code === 0 ? null : code === null ? `signal ${signal}` : `exit ${code}`)));
+}
+
+// store.write leaves its commit in the checkout when the push fails and the remote cannot be
+// fetched either. What a pass wrote from a view that may be old by the time the remote is back
+// is not kept for a later sync to push: the commit is taken back.
+function takeBack(c, message) {
+  if (message === null) return;
+  const cwd = c.store.dir;
+  const unpushed = gitTry(["log", "-1", "--format=%s", `refs/remotes/origin/${c.project.store.branch}..HEAD`], { cwd });
+  if (unpushed.code === 0 && unpushed.stdout.trim() === message) gitTry(["reset", "--quiet", "--hard", "HEAD~1"], { cwd });
 }
 
 // Another host whose heartbeat went quiet while it holds claims gets one owner inbox item in
-// the store, dropped when it returns (SPEC 8.10). The write is a fresh store object's, so it
-// never takes the staged writes of a tick, and only happens when an item changes.
-function watchHosts(c) {
+// the store, dropped when it returns (SPEC 8.10). The pass does not sync a store while one of
+// its ticks runs, so the checkout may be older than the remote and a host that beats may read
+// silent in it: when the checkout says an item is to be raised or dropped, the store is synced
+// first and judged again, and when that sync fails nothing is raised. The write is a fresh
+// store object's, so it never takes the staged writes of a tick.
+async function watchHosts(c, guarded, now) {
   const self = c.machine.machine;
   const opts = { owner: c.machine.user, observer: self };
   const plan = (state) => {
     const beats = hostBeats(state, readActivities(c.store.dir));
-    return hostSilentWrites(state, silentHosts(state, [], self, new Date(), beats), { ...opts, beats });
+    return hostSilentWrites(state, silentHosts(state, [], self, now, beats), { ...opts, beats });
   };
   if (!Object.keys(plan(c.store.load({ strict: false })).writes).length) return;
+  try {
+    // Without waiting, as a tick syncs: a child process beside a tick's store write could fail either.
+    await guarded(storeKey(c.project.project), async () => c.store.sync());
+  } catch (e) {
+    console.error(`lk run: ${c.project.project}: host check skipped, the store did not sync: ${e.message.split("\n")[0]}`);
+    return;
+  }
   let raised = [];
+  let message = null;
   try {
     createStore(c.project, c.home).write((state) => {
       const p = plan(state);
       raised = p.raised;
       const what = [...p.raised.map((r) => `${r.id} ${r.host} silent`), ...p.dropped.map((id) => `${id} host returned`)].join(", ");
-      return { writes: p.writes, message: `host-silent(${self}): ${what}`, result: null };
+      message = `host-silent(${self}): ${what}`;
+      return { writes: p.writes, message, result: null };
     });
   } catch (e) {
-    console.error(`lk run: ${c.project.project}: host check failed: ${e.message.split("\n")[0]}`);
-    return;
+    takeBack(c, message);
+    throw e;
   }
   for (const item of raised) {
     console.log(`${c.project.project}: ${item.id} ${item.title}`);
@@ -290,37 +339,62 @@ function watchHosts(c) {
   }
 }
 
+// Whether a pass starts a tick in the lane without looking for a task: the lane has a journal,
+// or it is a server lane that holds a claim.
+const resumesTick = (home, project, lane, held) => fs.existsSync(runFiles(home, project.project, lane.name).journal) || (held && laneKind(lane) === "server");
+
 // While this machine holds claims in the project, the pass keeps the heartbeat record (SPEC 8.10)
-// of each of its worker lanes that runs no tick: a lane holding a claim, and while a task is
-// claimed by the bare machine name every lane with a record. Only a tick writes the record
-// otherwise, so a paused worker, or one whose lane holds a claim made by hand, would look silent
-// to every other host. A rest phase a tick wrote, such as `waiting for resources: <short>`, is
-// kept as it is and rewritten only when its heartbeat is due, `since` unchanged: the next tick
-// of that lane would write it again, and each write is a store commit and a push. Only a
-// working phase, which without a tick is what a killed one left behind, and a lane without a
+// of each of its worker lanes no runner works in: a lane holding a claim, and while a task is
+// claimed by this machine outside these lanes (by the bare machine name, the project's own
+// checkout, a lane no longer registered) every lane with a record. Only a tick writes the
+// record otherwise, so a paused worker, or one whose machine holds only claims made by hand,
+// would look silent to every other host. It runs after the pass started its ticks, and a lane
+// whose run lock is held, by a tick of this worker or of another `lk run` on this machine, is
+// left to that runner. A record is kept as it is and rewritten only when its heartbeat is due,
+// `since` unchanged, when it is a rest phase a tick wrote, such as `waiting for resources:
+// <short>`, or when a later pass resumes the lane (`resumes`: the pass looks at the project's
+// lanes, and the lane has a journal or is a server lane holding a claim), since the tick to
+// come would write the same phase again and each write is a store commit and a push. Only a
+// working phase in a lane nothing resumes, as a killed tick left it, and a lane without a
 // record get the phase true for a lane without a tick: `paused: <reason>` while the machine or
 // the project is paused here, else `idle`, with a new `since`. All of a pass's writes go in
 // one store commit.
-function keepHeartbeats(c, running, view) {
+function keepHeartbeats(c, view, worked) {
   const { machine, project, store, home } = c;
   const state = store.load({ strict: false });
   const pause = [pauseOf(machine, home, store.dir, view), view?.projects[project.project]?.paused].find((p) => p && pausedNow(p));
   const phase = pause ? (pause.reason ? `paused: ${pause.reason}` : "paused") : "idle";
-  const bare = claimedTasks(state, (by) => by === machine.machine).length > 0;
+  const lanes = machine.lanes.filter((l) => l.project === project.project && workerLane(l));
+  const actors = new Set(lanes.map((l) => laneActor(machine, l)));
+  const loose = claimedTasks(state, (by) => by === machine.machine || (by.startsWith(`${machine.machine}:`) && !actors.has(by))).length > 0;
   const writes = {};
-  for (const lane of machine.lanes.filter((l) => l.project === project.project && workerLane(l))) {
-    if (running.has(`${project.project}:${lane.name}`)) continue;
+  for (const lane of lanes) {
     const actor = laneActor(machine, lane);
     const old = readActivity(store.dir, machine.machine, lane.name);
-    if (!claimedTasks(state, (by) => by === actor).length && !(bare && old)) continue;
-    const kept = old && !workingPhase(old.activity) ? old.activity : phase;
-    Object.assign(writes, activityWrites(store.dir, actor, kept, { heartbeatSec: machine.runner.heartbeatSec, force: false }));
+    const held = claimedTasks(state, (by) => by === actor).length > 0;
+    if (!held && !(loose && old)) continue;
+    const resumes = worked && fs.existsSync(expandHome(lane.path)) && resumesTick(home, project, lane, held);
+    const kept = old && (resumes || !workingPhase(old.activity)) ? old.activity : phase;
+    const write = activityWrites(store.dir, actor, kept, { heartbeatSec: machine.runner.heartbeatSec, force: false });
+    if (Object.keys(write).length && !runnerIn(home, project, lane)) Object.assign(writes, write);
   }
   if (!Object.keys(writes).length) return;
+  const message = `heartbeat(${machine.machine}): ${Object.keys(writes).length} lane(s) holding claims`;
   try {
-    createStore(project, c.home).write(() => ({ writes, message: `heartbeat(${machine.machine}): ${Object.keys(writes).length} lane(s) holding claims`, result: null }));
+    createStore(project, home).write(() => ({ writes, message, result: null }));
   } catch (e) {
-    console.error(`lk run: ${project.project}: heartbeat write failed: ${e.message.split("\n")[0]}`);
+    takeBack(c, message);
+    throw e;
+  }
+}
+
+// What a pass does beside its ticks: a failure is one line, and the pass goes on.
+async function beside(c, what, fn) {
+  try {
+    await fn();
+  } catch (e) {
+    if (e instanceof Stopped) throw e;
+    console.error(`lk run: ${c.project.project}: ${what} failed: ${e.message.split("\n")[0]}`);
   }
 }
 
@@ -445,13 +519,11 @@ async function pass(ctx, running, rested, start, guarded) {
     scope.checked = true;
   }
   for (const c of contexts) {
-    if (!guarded.isDown(storeKey(c.project.project))) {
-      keepHeartbeats(c, running, view);
-      watchHosts(c);
-    }
     seen.claims.push(...machineClaims(c.store.load({ strict: false }), c.machine).map((r) => r.stem));
     if (c.machine.profile?.keepAwake === false) seen.keepAwake = false;
   }
+  // The projects whose lanes this pass looks at: not paused, assigned to this machine, the run open.
+  const worked = new Set();
   const claims = () => contexts.reduce((n, c) => n + machineClaims(c.store.load({ strict: false }), c.machine).length, 0);
   for (const pctx of contexts) {
     const { project, store, machine, home } = pctx;
@@ -468,6 +540,7 @@ async function pass(ctx, running, rested, start, guarded) {
     }
     const cap = view?.projects[project.project].lanes ?? Infinity;
     if (scope.closed()) continue;
+    worked.add(project.project);
     const lanes = machine.lanes.filter((l) => l.project === project.project && workerLane(l)).map((l) => ({ ...l, path: expandHome(l.path) }));
     let looked = false;
     // Started after this pass's claims, so its store sync does not meet theirs.
@@ -479,7 +552,7 @@ async function pass(ctx, running, rested, start, guarded) {
       const lctx = { ...pctx, lane, actor, slots: "worker" };
       const state = store.load({ strict: false });
       const held = claimedTasks(state, (by) => by === actor).length > 0;
-      const resumes = fs.existsSync(runFiles(home, project.project, lane.name).journal) || (held && laneKind(lane) === "server");
+      const resumes = resumesTick(home, project, lane, held);
       if (!resumes) {
         if (held || workerTasks(lctx, state, laneKind(lane)).length === 0) continue;
         if (scope.full()) continue;
@@ -512,6 +585,12 @@ async function pass(ctx, running, rested, start, guarded) {
     if (looked && !quiet) continue;
     const at = bundleLane(pctx, state, free.filter((l) => !laneBusy({ ...pctx, state }, l)), quiet);
     if (at) start(`${project.project}:${at.name}`, { ...pctx, lane: at, actor: laneActor(machine, at) }, false, bundleTick);
+  }
+  // After the lanes, so a lane this pass started or resumed has its tick and is left to it.
+  const now = new Date(ctx.clock?.wall() ?? Date.now());
+  for (const c of contexts) {
+    await beside(c, "heartbeat", () => keepHeartbeats(c, view, worked.has(c.project.project)));
+    await beside(c, "host check", () => watchHosts(c, guarded, now));
   }
   return seen;
 }
@@ -618,7 +697,8 @@ export async function run(ctx) {
   if (ctx.positionals.length) throw new UsageError(`usage: ${meta.usage}`);
   ctx.scope = makeScope(ctx.values);
   ctx.awake = keepAwake();
-  ctx.watch = sleepWatch(ctx.home, testClock());
+  ctx.clock = testClock();
+  ctx.watch = sleepWatch(ctx.home, ctx.clock);
   const off = installSignals();
   try {
     if (ctx.values.lane || (ctx.lane && workerLane(ctx.lane))) {
@@ -630,5 +710,7 @@ export async function run(ctx) {
   } finally {
     ctx.awake.set(false);
     off();
+    // A worker that ends waits for a notify command that still runs; one stopped by a signal stops it.
+    if (live.stopping) for (const stop of [...notifying]) stop("stopped with the worker");
   }
 }

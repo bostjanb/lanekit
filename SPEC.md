@@ -247,7 +247,7 @@ any machine. All keys are optional; an unknown key is a usage error.
 | `keepAwake` | `true` or `false`, default `true`: on macOS the worker keeps the host awake while it has work (8.13). `false` in the profile of any project the worker serves turns it off |
 | `memoryMaxMb` | integer >= 0: the hard memory limit, in MB, of the worker's systemd unit (`MemoryMax`, 8.13). Absent: the RAM of the host less 2048 MB, at least half of it. `0`: no limit. The worker serves every project of the host, so the unit takes the lowest cap of the profiles of all of them (8.13) |
 | `memoryHighMb` | integer >= 1, not above `memoryMaxMb`, not with `memoryMaxMb` 0: the soft limit (`MemoryHigh`, 8.13). Absent: 1024 MB under the hard limit, at least three quarters of it; a value above the default hard limit is lowered to it |
-| `notify` | a shell command the worker runs, not waited on and stopped after a minute, once for each silent-host item it raises (8.10): `sh -c <command>` with the item's title as `$1` and in `LANEKIT_NOTIFY_TITLE`, its id in `LANEKIT_NOTIFY_ID` and the host in `LANEKIT_NOTIFY_HOST`. Absent: none |
+| `notify` | a shell command the worker runs once for each silent-host item it raises (8.10), without waiting for it: `sh -c <command>` in a process group of its own, with the item's title as `$1` and in `LANEKIT_NOTIFY_TITLE`, its id in `LANEKIT_NOTIFY_ID` and the host in `LANEKIT_NOTIFY_HOST`. The group is killed when the command still runs after a minute. A command that cannot start, exits nonzero or is killed prints `lk run: notify for <id> failed: <reason>`. A run that ends, as with `--once`, ends after the command did; a worker stopped by a signal kills it. Set it once every host that reads the store runs an lk that knows the key and keeps the heartbeats of 8.10. Absent: none |
 
 Project settings key `sets`: `{ "<name>": { "gate"?: [...], "precheck"?: [...] } }`, the
 name lowercase and not `full`. On a machine whose profile names a set, the `gate` and the
@@ -554,7 +554,9 @@ that tick's store writes commit, push and on a rejected push fetch in the same c
 without waiting on the loop, and a fetch or push of the pass beside them could fail either
 side on a locked ref (`cannot lock ref`) or turn a push that reached the remote into a failed
 write (`git push failed, nothing was changed`). The pass works from the checkout as the tick
-leaves it, and the first pass after the project's last tick ends syncs it again. A store whose
+leaves it, and the first pass after the project's last tick ends syncs it again. The host
+check of 8.10 is the exception: before it raises or drops an item it syncs such a store in one
+blocking call, as a tick does, so nothing of the loop runs beside it. A store whose
 remote is down is still tried in the background while its ticks run, since their writes to it
 fail at once without the network until a try gets an answer. Other `lk` processes on the
 machine that write the same checkout (an agent's `lk note`, a second worker) are not
@@ -1385,24 +1387,37 @@ works, a timer rewrites the record at that interval, so a long agent run or gate
 heartbeat. A failed write is logged and never stops the tick. No record holds a progress
 percentage. `lk lane remove` deletes the lane's record.
 
-A worker that runs no tick in a lane keeps that lane's heartbeat too, while the machine holds
-claims in the project: at every pass, paused or not, it looks at each worker lane of this
-machine without a running tick that holds a claim (and, while a task is claimed by the bare
-machine name, each such lane that has a record). A record whose phase is a rest (`idle`,
-`paused: <reason>`, `waiting for resources: <what>`, every phase but the working ones) is kept
-as it is and rewritten only when its heartbeat is due, with the same phase and the same
-`since`: a lane whose tick rests at every pass costs no store commit between two heartbeats,
-and its `since` does not move. A working phase (`building <id>`, `review of <id>`, `gate
-<id>`, `precheck <id>`), which in a lane without a tick is what a killed tick left, and a lane
-without a record are written at once with the phase true for a lane without a tick: `paused:
-<reason>` (`paused` without a reason) while the machine, or the project on this host (10.6),
-is paused, else `idle`, with a new `since`. A kept phase does not follow a pause that begins
-or ends: a record that reads `idle` stays `idle` while the worker is paused, and one that
-reads `paused: <reason>` stays so after the resume, until a tick of that lane writes it. All
-of a pass's writes go in one store commit `heartbeat(<machine>): <n> lane(s) holding claims`.
-So a paused worker, or one whose lane holds a claim made by hand, does not read as silent.
-Not for a store whose remote is down (4.1); a failed write prints `lk run: <project>:
-heartbeat write failed: <reason>`.
+The worker over every lane (`lk run` outside a worker lane and without `--lane`) also keeps the
+heartbeat of a lane it runs no tick in, while the machine holds claims in the project. At the end
+of every pass, paused or not, after the pass started its ticks, it looks at each worker lane of
+this machine that holds a claim and, while a task is claimed by this machine outside those lanes
+(by the bare machine name, from the project's own checkout, by a lane that is no longer
+registered), at each of them that has a record. A lane a runner works in is left to that runner:
+its run lock (8.3) is held, by a tick or a bundle of this worker or of another `lk run` on the
+machine. In the other lanes a record is kept as it is, and rewritten only when its heartbeat is
+due, with the same phase and the same `since`, in two cases. Its phase is a rest (`idle`, `paused:
+<reason>`, `waiting for resources: <what>`, every phase but the working ones). Or a later pass
+resumes the lane: the pass looks at the project's lanes (the machine and the project are not
+paused here, the project is assigned to this machine, the run is not stopping or past its `--for`
+time) and the lane has a journal or is a `server` lane that holds a claim. That is a lane whose
+tick ended with its task unfinished, as after a failed agent attempt or an error, and whose next
+tick writes the same phase again. For a kept record the pass makes no store commit between two
+heartbeats, and its `since` does not move. A working phase (`building <id>`, `review of <id>`,
+`gate <id>`, `precheck <id>`) in a lane that no runner works in and no pass resumes, as a killed
+tick left it or one that ended unfinished before a pause, and a lane without a record are written
+at once with the phase true for a lane without a tick: `paused: <reason>` (`paused` without a
+reason) while the machine, or the project on this host (10.6), is paused, else `idle`, with a new
+`since`. A kept phase does not follow a pause that begins or ends: a record that reads `idle`
+stays `idle` while the worker is paused, and one that reads `paused: <reason>` stays so after the
+resume, until a tick of that lane writes it. All of a pass's writes go in one store commit
+`heartbeat(<machine>): <n> lane(s) holding claims`. Not for a store whose remote is down (4.1). A
+failure prints `lk run: <project>: heartbeat failed: <reason>` and the pass goes on; a commit
+whose push failed while the remote was out of reach is taken back from the checkout. So a host
+whose worker over every lane runs does not read as silent while it is paused or while its lanes
+hold claims made by hand. A one-lane worker (`lk run --lane <name>`, or `lk run` inside a worker
+lane) writes only the record of the lane it ticks. A host on an lk without this rule keeps no
+heartbeat for a lane without a tick, so it can be reported silent (below) while it is paused or
+holds only claims made by hand.
 
 A heartbeat older than 20 minutes reads `no heartbeat since <UTC time>`: the worker died or
 lost the network. The row then shows the claim, not the worker's old phase.
@@ -1422,26 +1437,40 @@ for that. A failed write prints `lk run: heartbeat write failed:
 Readers (9.4, 9.6) ignore records of this machine's lanes that are no longer registered.
 
 A host is silent while it holds claims (tasks `claimed` by one of its lanes, or by the bare
-machine name) and the newest heartbeat of all its lanes' records is older than 30 minutes. A
-host without any record is not judged: its claims were made by hand. A host whose worker runs
-keeps its claim-holding lanes' heartbeats while it ticks nothing (above), so a silence means
-its worker stopped or lost the network. At every pass the worker of every other machine looks
-at each store it serves (not one whose remote is down, 4.1) and keeps one owner inbox item per
-silence: an open question, `waits_on` the `user` of its machine file, `handle:
-host-silent-<host>`, titled `Host <host> is silent: no heartbeat since <UTC time> while it
-holds <ids>`, whose body lists the claims with their titles and ends with `Last heartbeat:
-<ISO>`. It raises one only when no question with that handle and that last heartbeat exists in
-any state, so the worker of a second machine, a later pass, or an owner who answered or dropped
-it raise none again; the store write retries on a rejected push and sees the item another
-machine raised. An open one whose host is back, because it holds no claims or its newest
-heartbeat is not the item's `Last heartbeat`, is set `dropped` by any worker; the worker of the
-host itself drops its own item. A worker does not drop an item by its own clock: one whose
-clock runs behind would drop what another raised for the same heartbeat, and that dropped item
-would keep the silence from being raised again. A later silence has a new last heartbeat and
-gets a new item. The worker that raised an item prints `<project>: <id> <title>` and runs the
-`notify` command of its profile (1.4) for it once. The check reads the store as the pass synced
-it and writes only when an item changes; a failed write prints `lk run: <project>: host check
-failed: <reason>` and never stops the worker.
+machine name) and the newest heartbeat of all its lanes' records is older than 30 minutes by the
+clock of the worker that looks. A host without any record is not judged: its claims were made by
+hand. A host whose worker over every lane runs keeps its heartbeats while it ticks nothing
+(above), so a silence most often means that its worker stopped or lost the network. A host also
+reads silent when it runs only one-lane workers, or none, and its last tick ended more than 30
+minutes ago, when its lk is one without the rule above, and when its clock is far behind the clock
+of the worker that looks. At the end of every pass, paused or not, the worker over every lane of
+every other machine (a one-lane worker does not watch) looks at each store it serves, not one
+whose remote is down (4.1), and keeps one owner inbox item per silence: an open question,
+`waits_on` the `user` of its machine file, `handle: host-silent-<host>`, titled `Host <host> is
+silent: no heartbeat since <UTC time> while it holds <ids>`, whose body lists the claims with
+their titles and ends with `Last heartbeat: <ISO>`. It raises one only when the host has no open
+question with that handle, and no question with that handle and that last heartbeat in any state,
+so the worker of a second machine, a later pass, or an owner who answered or dropped it raise none
+again; the store write retries on a rejected push and sees the item another machine raised. An
+open one is set `dropped` by any worker when its host is back: it holds no claims, or its newest
+heartbeat is not the item's `Last heartbeat` and does not read silent to that worker either; the
+worker of the host itself drops its own item. So a host that works while its clock is far behind,
+each of whose heartbeats reads silent, keeps the one item it has, and gets no new item and no new
+`notify` per heartbeat. A worker does not drop an item by its own clock alone: one whose clock
+runs behind would drop what another raised for the same heartbeat, and that dropped item would
+keep the silence from being raised again. A later silence, after the item was dropped or answered,
+has a new last heartbeat and gets a new item. The worker that raised an item prints `<project>:
+<id> <title>` and runs the `notify` command of its profile (1.4) for it once. `notify` may be
+missed when the push that raised the item timed out after it arrived: the write counts as failed,
+and the next pass finds the item raised.
+
+A pass does not sync a store while one of its ticks runs (4.1), so its checkout can be older than
+the remote, and a host that beats can read silent in it. The check judges the checkout first and
+goes on only when an item is to be raised or dropped; then it syncs the store and judges again in
+the write. When that sync fails it raises and drops nothing and prints `lk run: <project>: host
+check skipped, the store did not sync: <reason>`. A commit whose push failed while the remote went
+out of reach is taken back from the checkout, so no item waits there unpushed. Any other failure
+prints `lk run: <project>: host check failed: <reason>`, and the pass goes on.
 
 ### 8.11 Limits for unattended days
 
