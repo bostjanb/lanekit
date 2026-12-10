@@ -10,8 +10,9 @@ const LISTS = SECTIONS.filter((s) => s !== "checks" && s !== "questions");
 const MODIFIERS = ["blocks", "waits_on"];
 const KEYS = [...SECTIONS, "verdict", ...MODIFIERS];
 // The first word of a line when a colon follows it with no letter or digit between the two:
-// whatever stands before the word (whitespace, a list or quote marker, emphasis marks).
-const NAMED = /^[^A-Za-z]*([A-Za-z]+(?:_[A-Za-z]+)*)[^A-Za-z0-9:]*:/;
+// whatever stands before the word (whitespace, a list or quote marker, a ticked box, emphasis
+// marks).
+const NAMED = /^(?:\[[xX]\]|[^A-Za-z])*([A-Za-z]+(?:_[A-Za-z]+)*)[^A-Za-z0-9:]*:/;
 const CHECK = /^(.+?): (\d+)\/(\d+)(?:, (\d+) skipped)?$/;
 
 const checkOf = (m) => ({ name: m[1], passed: Number(m[2]), total: Number(m[3]), ...(Number(m[4]) > 0 ? { skipped: Number(m[4]) } : {}) });
@@ -47,7 +48,7 @@ export function parseResult(text, file = "<result>") {
     const known = KEYS.includes(name);
     if (known && !raw.startsWith(`${name}:`)) {
       last = null;
-      err(`a ${name} line must start with "${name}: " in lower case, got ${shown(raw)}`);
+      err(`the ${name} line must start with "${name}: " in lower case, got ${shown(raw)}`);
       return;
     }
     let key;

@@ -2447,8 +2447,9 @@ order. `lk done` prints `warning: <file>: N line(s) outside the result grammar k
 for more), so a near miss such as `check: unit: 1/4` can be found. A `notes: <text>` line is
 a note as well, stored without a second prefix and without a warning, so a stored result
 given again as a result file is stored the same. It follows the line grammar: an inline list
-is one note per element, an empty one is an error, and a malformed one is a line outside the
-grammar; only `notes:` in lower case at the start of the line is one. The notes hold up to
+is one note per element, an empty list adds nothing, a `notes:` line without text is an
+error, and a malformed one is a line outside the grammar; only `notes:` in lower case at the
+start of the line is one. The notes hold up to
 4000 characters in all, counting their text and one line break between two notes; the rest
 is cut, in the middle of a line or between two lines, and neither whitespace nor half of a
 surrogate pair is left at the end. `lk done` then also prints `warning: <file>: the notes are
@@ -2458,11 +2459,12 @@ alone is valid, and so is a file of `verdict` alone.
 
 A line whose first word is the name of a section, `verdict`, `blocks` or `waits_on`, with a
 colon after it and no letter or digit between the two, is never a note: whatever the case of
-the name, whatever stands before it that is not a letter (whitespace, a list or quote
-marker, a number, `**`) and whatever stands between it and the colon. Such a line is an
+the name, whatever stands before it that is not a letter of the English alphabet
+(whitespace, a list or quote marker, a number, `**`) or is a ticked box (`- [x]`), and
+whatever stands between it and the colon. Such a line is an
 error unless it starts with the name in lower case and the colon: `  checks: unit: 1/4`,
 `Checks: unit: 1/4`, `- checks: unit: 1/4`, `> checks: unit: 1/4`, `checks : unit: 1/4` and
-`**Verdict:** block` are errors, reported as `a checks line must start with "checks: " in
+`**Verdict:** block` are errors, reported as `the checks line must start with "checks: " in
 lower case, got "- checks: unit: 1/4"` with the line as given (a tab or a character that
 cannot be seen is escaped). It is an error too when it is malformed (no space after the
 colon, an unterminated list or quote, a bad escape). Only the first word counts:

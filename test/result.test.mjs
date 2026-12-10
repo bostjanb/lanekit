@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { canonical, checkText, checkTotals, failing, parseResult, readStored, refuseRed } from "../src/result.mjs";
+import { canonical, checkText, checkTotals, emptyResult, failing, parseResult, readStored, refuseRed } from "../src/result.mjs";
 import { commitIn, git, lk, lkIn, lkOk, lkOkIn, makeLane, projectRepo, setup, storeDir } from "./helpers.mjs";
 
 const GOOD = `built: Parsed the file
@@ -52,23 +52,25 @@ const BAD = [
   ["an unterminated verdict list", "verdict: [pass", /r\.txt:1: unterminated list/],
   ["an unterminated questions quote", "questions: \"why", /r\.txt:1: unterminated quoted string/],
   ["an unterminated blocks list", "questions: a\nblocks: [DEMO-0002", /r\.txt:2: unterminated list/],
-  ["an indented checks line", "built: x\n  checks: unit: 1/4", /r\.txt:2: a checks line must start with "checks: " in lower case, got " {2}checks: unit: 1\/4"$/],
-  ["a checks line after a tab", "\tchecks: unit: 1/4", /r\.txt:1: a checks line must start with "checks: " in lower case, got "\\tchecks: unit: 1\/4"$/],
-  ["a checks line after a byte order mark", "\ufeffchecks: unit: 1/4", /r\.txt:1: a checks line must start with "checks: " in lower case, got "\\ufeffchecks: unit: 1\/4"$/],
-  ["a capitalised checks line", "Checks: unit: 1/4", /r\.txt:1: a checks line must start with "checks: " in lower case, got "Checks: unit: 1\/4"$/],
-  ["an indented upper-case verdict", " VERDICT: pass", /r\.txt:1: a verdict line must start with "verdict: " in lower case, got " VERDICT: pass"$/],
-  ["a capitalised modifier", "questions: a\nBlocks: DEMO-0002", /r\.txt:2: a blocks line must start with "blocks: " in lower case, got "Blocks: DEMO-0002"$/],
-  ["a checks line in a dash list", "- checks: unit: 1/4", /r\.txt:1: a checks line must start with "checks: " in lower case, got "- checks: unit: 1\/4"$/],
-  ["a checks line in a star list", "* checks: unit: 1/4", /r\.txt:1: a checks line must start with "checks: "/],
-  ["a checks line in a numbered list", "1. checks: unit: 1/4", /r\.txt:1: a checks line must start with "checks: "/],
-  ["a quoted checks line", "> checks: unit: 1/4", /r\.txt:1: a checks line must start with "checks: " in lower case, got "> checks: unit: 1\/4"$/],
-  ["a checks line with a space before the colon", "checks : unit: 1/4", /r\.txt:1: a checks line must start with "checks: " in lower case, got "checks : unit: 1\/4"$/],
-  ["a checks name in bold", "**checks:** unit: 1/4", /r\.txt:1: a checks line must start with "checks: "/],
-  ["a checks name in backticks", "`checks`: unit: 1/4", /r\.txt:1: a checks line must start with "checks: "/],
-  ["a verdict in a dash list", "- verdict: block", /r\.txt:1: a verdict line must start with "verdict: "/],
-  ["a capitalised verdict in bold", "**Verdict:** block", /r\.txt:1: a verdict line must start with "verdict: " in lower case, got "\*\*Verdict:\*\* block"$/],
-  ["a modifier in a dash list", "questions: a\n- blocks: DEMO-0002", /r\.txt:2: a blocks line must start with "blocks: "/],
-  ["a modifier in underscores", "questions: a\n_waits_on_: sam", /r\.txt:2: a waits_on line must start with "waits_on: "/],
+  ["an indented checks line", "built: x\n  checks: unit: 1/4", /r\.txt:2: the checks line must start with "checks: " in lower case, got " {2}checks: unit: 1\/4"$/],
+  ["a checks line after a tab", "\tchecks: unit: 1/4", /r\.txt:1: the checks line must start with "checks: " in lower case, got "\\tchecks: unit: 1\/4"$/],
+  ["a checks line after a byte order mark", "\ufeffchecks: unit: 1/4", /r\.txt:1: the checks line must start with "checks: " in lower case, got "\\ufeffchecks: unit: 1\/4"$/],
+  ["a capitalised checks line", "Checks: unit: 1/4", /r\.txt:1: the checks line must start with "checks: " in lower case, got "Checks: unit: 1\/4"$/],
+  ["an indented upper-case verdict", " VERDICT: pass", /r\.txt:1: the verdict line must start with "verdict: " in lower case, got " VERDICT: pass"$/],
+  ["a capitalised modifier", "questions: a\nBlocks: DEMO-0002", /r\.txt:2: the blocks line must start with "blocks: " in lower case, got "Blocks: DEMO-0002"$/],
+  ["a checks line in a dash list", "- checks: unit: 1/4", /r\.txt:1: the checks line must start with "checks: " in lower case, got "- checks: unit: 1\/4"$/],
+  ["a checks line in a star list", "* checks: unit: 1/4", /r\.txt:1: the checks line must start with "checks: "/],
+  ["a checks line behind a ticked box", "- [x] checks: unit: 1/4", /r\.txt:1: the checks line must start with "checks: " in lower case, got "- \[x\] checks: unit: 1\/4"$/],
+  ["a checks line after a no-break space", "\u00a0checks: unit: 1/4", /r\.txt:1: the checks line must start with "checks: " in lower case, got "\\u00a0checks: unit: 1\/4"$/],
+  ["a checks line in a numbered list", "1. checks: unit: 1/4", /r\.txt:1: the checks line must start with "checks: "/],
+  ["a quoted checks line", "> checks: unit: 1/4", /r\.txt:1: the checks line must start with "checks: " in lower case, got "> checks: unit: 1\/4"$/],
+  ["a checks line with a space before the colon", "checks : unit: 1/4", /r\.txt:1: the checks line must start with "checks: " in lower case, got "checks : unit: 1\/4"$/],
+  ["a checks name in bold", "**checks:** unit: 1/4", /r\.txt:1: the checks line must start with "checks: "/],
+  ["a checks name in backticks", "`checks`: unit: 1/4", /r\.txt:1: the checks line must start with "checks: "/],
+  ["a verdict in a dash list", "- verdict: block", /r\.txt:1: the verdict line must start with "verdict: "/],
+  ["a capitalised verdict in bold", "**Verdict:** block", /r\.txt:1: the verdict line must start with "verdict: " in lower case, got "\*\*Verdict:\*\* block"$/],
+  ["a modifier in a dash list", "questions: a\n- blocks: DEMO-0002", /r\.txt:2: the blocks line must start with "blocks: "/],
+  ["a modifier in underscores", "questions: a\n_waits_on_: sam", /r\.txt:2: the waits_on line must start with "waits_on: "/],
   ["an empty notes line", "built: x\nnotes:", /r\.txt:2: empty entry in notes/],
   ["a checks line with no space after the colon", "checks:unit: 1/4", /r\.txt:1: expected "key: value", got "checks:unit: 1\/4"/],
   ["an empty entry", "built: [a, \"\"]", /empty entry in built/],
@@ -153,9 +155,9 @@ test("only the first word of a line names a section: prose that holds a name lat
 });
 
 test("runs of whitespace in a note are stored as one space", () => {
-  const { result } = parseResult("  The   review\t found  nothing.  \nnotes:   kept   as  given \n", "r.txt");
-  assert.deepEqual(result.notes, ["The review found nothing.", "kept as given"]);
-  assert.equal(canonical(result), "notes: The review found nothing.\nnotes: kept as given");
+  const { result } = parseResult("  The   review\t found  nothing.  \nnotes:   kept   as  given \ncolour:   red   here\n", "r.txt");
+  assert.deepEqual(result.notes, ["The review found nothing.", "kept as given", "colour: red here"]);
+  assert.equal(canonical(result), "notes: The review found nothing.\nnotes: kept as given\nnotes: colour: red here");
 });
 
 test("the notes warning names the lines: one, several, and the first ten of many with a count", () => {
@@ -242,6 +244,8 @@ test("a cut does not leave half of a surrogate pair", () => {
   assert.deepEqual(result.notes, ["x".repeat(3999)]);
   assert.equal(warnings[1], "r.txt: the notes are cut to 4000 characters (4010 given), 1 of 1 stored");
   assert.deepEqual(parseResult(`${"x".repeat(3998)}\u{1F600}`, "r.txt").result.notes, [`${"x".repeat(3998)}\u{1F600}`]);
+  assert.deepEqual(parseResult(`${"x".repeat(3998)} \u{1F600}tail`, "r.txt").result.notes, ["x".repeat(3998)]);
+  assert.deepEqual(parseResult("built: x\nnotes: []\n", "r.txt"), { issues: [], warnings: [], result: { ...emptyResult(), built: ["x"] } });
 });
 
 test("lk done stores notes and verdict, warns, and brief and results show the verdict", () => {
@@ -307,7 +311,7 @@ test("a result with an invalid file or an unknown blocks target changes nothing"
     write(`built: x\nA note.\n${line}\n`);
     const named = lk(env, ["done", "DEMO-0001", "--result-file", "result.txt"]);
     assert.equal(named.status, 1);
-    assert.ok(named.stderr.includes(`result.txt:3: a checks line must start with "checks: " in lower case, got ${JSON.stringify(line)}`), named.stderr);
+    assert.ok(named.stderr.includes(`result.txt:3: the checks line must start with "checks: " in lower case, got ${JSON.stringify(line)}`), named.stderr);
   }
   write("questions: q\nblocks: DEMO-0099\n");
   const unknown = lk(env, ["done", "DEMO-0001", "--result-file", "result.txt"]);

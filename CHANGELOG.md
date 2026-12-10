@@ -105,7 +105,7 @@ and command behaviour may change between minor versions.
   or `waits_on` with a colon after it is never a note, whatever its case and whatever stands
   before it: indented, capitalised, in a list or a quote (`- checks: unit: 1/4`), in bold,
   with a space before the colon or malformed (an unterminated list or quote, a bad `checks`
-  entry) it is an error that quotes the line as given, so a failing check is not lost.
+  entry) it is an error, so a failing check is not lost.
   `lk brief` and `lk results` show the verdict.
 - `lk worker install` on Linux caps the worker's memory: the systemd unit carries
   `MemoryHigh` and `MemoryMax` from the new machine profile keys `memoryHighMb` and
