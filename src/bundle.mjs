@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { mainCheckout } from "./config.mjs";
 import { Refused } from "./errors.mjs";
 import { git, gitTry } from "./git.mjs";
@@ -9,7 +12,11 @@ import { runCommands } from "./shell.mjs";
 import { markDone } from "./commands/done.mjs";
 import { reopen } from "./commands/reject.mjs";
 
-export const DEFAULTS = { min: 3, maxGates: 4 };
+export const DEFAULTS = { min: 3, maxGates: 4, maxPushRetries: 3 };
+// Names the file that lists the incoming files, one path per line, for a gate that runs
+// after the work branch moved (SPEC 7.3).
+export const INCOMING_ENV = "LANEKIT_INCOMING_FILES";
+const AUTHORS_SHOWN = 3;
 const REVIEW = "refs/remotes/origin/review/";
 const lines = (text) => text.split("\n").filter(Boolean);
 const short = (sha) => sha.slice(0, 7);
@@ -104,6 +111,9 @@ export function survey(ctx, cwd, plan = null) {
   return { start, tips, ...readyTasks(ctx.state, project, tips, inWork, { plan }) };
 }
 
+// The end of what git said, on one line.
+const gitWords = (stderr) => lines(stderr.trim()).slice(-3).join(" / ") || "unknown error";
+
 // Bundle merges run with --no-verify: they are lanekit's own commits, and a repository
 // commit-msg hook (commitlint) would refuse "merge <id>: <title>" and stop the merge.
 function conflicted(cwd, stderr = "") {
@@ -111,20 +121,119 @@ function conflicted(cwd, stderr = "") {
   gitTry(["merge", "--abort"], { cwd });
   gitTry(["reset", "--quiet", "--hard"], { cwd });
   if (files.length) return files.join(", ");
-  const why = stderr.trim().split("\n").filter(Boolean).slice(-3).join(" / ");
-  return `no file (git: ${why || "unknown error"})`;
+  return `no file (git: ${gitWords(stderr)})`;
+}
+
+// What the work branch gained from `from` to `to`: how many commits, by whom, in which files.
+// -z keeps a file name as it is; without it git quotes a name that is not ASCII.
+function incoming(cwd, from, to) {
+  return {
+    commits: Number(git(["rev-list", "--count", `${from}..${to}`], { cwd }).trim()),
+    authors: [...new Set(lines(git(["log", "--format=%an", `${from}..${to}`], { cwd })))],
+    files: git(["diff", "--name-only", "-z", from, to], { cwd }).split("\0").filter(Boolean),
+  };
+}
+
+// "push refused: main moved by 2 commit(s) by sam, kim", or "main moved ... during the gate"
+// when lk saw it at its fetch and tried no push. A few authors at most, then how many more.
+export function movedLine(work, m) {
+  const more = m.authors.length - AUTHORS_SHOWN;
+  const by = `${m.authors.slice(0, AUTHORS_SHOWN).join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+  return `${m.refused ? "push refused: " : ""}${work} moved by ${m.commits} commit(s) by ${by}${m.refused ? "" : " during the gate"}`;
+}
+
+// Runs `run` with INCOMING_ENV naming a file of `files`. runCommands gives its commands the
+// environment of this process, so the variable is set here for as long as they run.
+function withIncoming(files, run) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lk-incoming-"));
+  process.env[INCOMING_ENV] = path.join(dir, "files");
+  try {
+    fs.writeFileSync(process.env[INCOMING_ENV], files.map((f) => `${f}\n`).join(""));
+    return run();
+  } finally {
+    delete process.env[INCOMING_ENV];
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Step 6 of a bundle (SPEC 7.3): pushes the gated bundle `commit`, built on the tip `start`
+// of the work branch, and returns once the work branch has it. The commit is kept under
+// refs/wip on origin from here until that push, and every refusal names the ref. A work
+// branch that moved since `start` is merged into the commit and gated again with
+// `gate(commands)`, at most bundle.maxPushRetries times.
+function pushGated(ctx, cwd, out, { start, commit, gate }) {
+  const { project } = ctx;
+  const work = project.landBranch;
+  const maxRetries = project.bundle?.maxPushRetries ?? DEFAULTS.maxPushRetries;
+  const own = project.bundle?.incomingGate ?? [];
+  const ref = `refs/wip/${ctx.machine.machine}/${ctx.lane.name}/bundle-${short(commit)}`;
+  let head = commit;
+  let seen = start;
+  let saved = false;
+  let unsaved = "";
+  const keep = () => {
+    const r = gitTry(["push", "--force", "origin", `${head}:${ref}`], { cwd });
+    saved ||= r.code === 0;
+    unsaved = gitWords(r.stderr);
+  };
+  const kept = () => (saved ? `the gated commit is kept at ${ref} on origin` : `the gated commit ${short(head)} is only in the reflog of lane ${ctx.lane.name}, as writing ${ref} to origin failed (${unsaved})`);
+  const stopped = (m, why) => new Refused(`${movedLine(work, m)}; ${why}; ${kept()}: land it by hand, or run lk bundle again`);
+  const failed = (what, stderr) => new Refused(`${what}, so no task landed; ${kept()}: ${stderr.trim()}\nrun lk bundle again`);
+  // What the work branch gained since the head was built, or null. A tip the head already
+  // has, such as that of a branch that went back, brings nothing to merge or to gate.
+  const look = (refused) => {
+    const fetched = gitTry(["fetch", "--quiet", "origin", `+refs/heads/${work}:refs/remotes/origin/${work}`], { cwd });
+    if (fetched.code !== 0) throw failed(`the fetch of ${work} before the push of the bundle failed`, fetched.stderr);
+    const tip = shaOf(cwd, `refs/remotes/origin/${work}`);
+    if (tip === seen || gitTry(["merge-base", "--is-ancestor", tip, head], { cwd }).code === 0) return null;
+    return { refused, tip, ...incoming(cwd, seen, tip) };
+  };
+
+  keep();
+  for (;;) {
+    let m = look(false);
+    if (m === null) {
+      const pushed = gitTry(["push", "origin", `${head}:refs/heads/${work}`], { cwd });
+      if (pushed.code === 0) break;
+      m = look(true);
+      if (m === null) throw failed(`the push of the bundle to ${work} failed`, pushed.stderr);
+    }
+    if (out.moved.length >= maxRetries) {
+      throw stopped(m, `this bundle merged ${work} ${out.moved.length} time(s) and bundle.maxPushRetries is ${maxRetries}, so nothing was pushed and no task was touched`);
+    }
+    git(["checkout", "--quiet", "--detach", head], { cwd });
+    const merged = gitTry(["merge", "--no-edit", "--no-verify", "-m", `merge ${work} into bundle ${short(commit)}`, m.tip], { cwd });
+    if (merged.code !== 0) {
+      throw stopped(m, `merging it into the gated bundle conflicts in ${conflicted(cwd, merged.stderr)}, so nothing was pushed and no task was touched`);
+    }
+    const which = own.length ? "incoming" : "full";
+    out.incomingGates += 1;
+    const failure = withIncoming(m.files, () => gate(own.length ? own : project.gate));
+    if (failure !== null) {
+      throw stopped(m, `lk merged it, and the ${which} gate is red with it (${failure}), so nothing was pushed and no task was sent back: the tasks of the bundle passed the gate before ${work} moved`);
+    }
+    head = git(["rev-parse", "HEAD"], { cwd }).trim();
+    seen = m.tip;
+    out.moved.push({ refused: m.refused, commits: m.commits, authors: m.authors, files: m.files.length, tip: m.tip, merge: head, gate: which });
+    keep();
+  }
+  if (!saved) return;
+  const dropped = gitTry(["push", "origin", `:${ref}`], { cwd });
+  if (dropped.code !== 0) out.warnings.push(`could not delete ${ref} on origin: ${dropped.stderr.trim()}`);
 }
 
 // One bundle (SPEC 7.3), in the clean checkout `cwd` of lane `ctx.lane`. Returns
-//   { commit, landed: [id], sentBack: [{ id, why }], left: [{ id, why }], gates, warnings }
-// commit is null when nothing reached the work branch.
+//   { commit, landed: [id], sentBack: [{ id, why }], left: [{ id, why }], gates, incomingGates, moved, warnings }
+// commit is null when nothing reached the work branch. moved has one entry for each time the
+// work branch moved under the bundle and was merged in:
+//   { refused, commits, authors: [name], files, tip, merge, gate: "incoming" | "full" }
 export function bundle(ctx, cwd, { plan = null } = {}) {
   const { project } = ctx;
   const work = project.landBranch;
   const base = project.integrationBranch;
   const maxGates = project.bundle?.maxGates ?? DEFAULTS.maxGates;
   const release = takeLandLock(ctx.home, project.project);
-  const out = { commit: null, landed: [], sentBack: [], left: [], gates: 0, warnings: [] };
+  const out = { commit: null, landed: [], sentBack: [], left: [], gates: 0, incomingGates: 0, moved: [], warnings: [] };
   try {
     git(["fetch", "--quiet", "--prune", "origin"], { cwd });
     const { start, tips, ready, waiting } = survey(ctx, cwd, plan);
@@ -178,9 +287,9 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
     const accepted = [];
     const red = new Map();
     let rootGreen = null;
-    const gate = () => {
+    const gate = (commands = project.gate) => {
       try {
-        runCommands(project.gate, cwd, ctx.lane.name, work, heavyOf(ctx));
+        runCommands(commands, cwd, ctx.lane.name, work, heavyOf(ctx));
         return null;
       } catch (e) {
         if (e instanceof Refused) return e.message;
@@ -226,8 +335,7 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
     git(["checkout", "--quiet", "--detach", start], { cwd });
     git(["merge", "--no-ff", "--no-edit", "--no-verify", "-m", `bundle: ${ids.join(", ")}`, tip], { cwd });
     const commit = git(["rev-parse", "HEAD"], { cwd }).trim();
-    const pushed = gitTry(["push", "origin", `HEAD:refs/heads/${work}`], { cwd });
-    if (pushed.code !== 0) throw new Refused(`the push of the bundle to ${work} failed, so no task landed: ${pushed.stderr.trim()}\nrun lk bundle again`);
+    pushGated(ctx, cwd, out, { start, commit, gate });
     out.commit = commit;
     for (const id of ids) {
       markDone(ctx.store, id, ctx.actor, { landed: true, commits: `${start}..${commit}`, note: `bundle ${short(commit)} of ${ids.length} task(s)`, user: ctx.machine.user });

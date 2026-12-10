@@ -43,7 +43,7 @@ Keep the gate itself in a script of the repository (`"gate": ["scripts/gate.sh"]
 | `precheck` | none | cheap commands for `lk precheck`; the worker runs them before it publishes |
 | `sets` | none | named lighter check sets, `{ "<name>": { "gate": [...], "precheck": [...] } }`; a machine profile picks one with `set` |
 | `serialPaths` | none | paths where two branches cannot both add a file; see [The daily loop](daily-loop.md#serial-paths) |
-| `bundle` | none | `{ "min": 3, "maxGates": 4, "maxWaitHours": 24 }`. With this block the worker bundles review work by itself. `maxGates` is the most gate runs one bundle spends on finding a red task; `maxWaitHours` is how long the oldest ready task waits before a bundle is due with fewer than `min` ready |
+| `bundle` | none | `{ "min": 3, "maxGates": 4, "maxWaitHours": 24, "incomingGate": [], "maxPushRetries": 3 }`. With this block the worker bundles review work by itself. `maxGates` is the most gate runs one bundle spends on finding a red task; `maxWaitHours` is how long the oldest ready task waits before a bundle is due with fewer than `min` ready. `incomingGate` and `maxPushRetries` are for a work branch that moves while the gate runs; see [When the work branch moves under a bundle](#when-the-work-branch-moves-under-a-bundle) |
 | `migrations` | none | the migration chains; see [The migrations block](#the-migrations-block) |
 | `lane.setup` | none | commands that `lk lane create` runs in the new clone |
 | `lane.copy` | none | files that `lk lane create` copies from the main checkout (from a lane when there is none), if they exist |
@@ -57,6 +57,25 @@ Keep the gate itself in a script of the repository (`"gate": ["scripts/gate.sh"]
 The older names `integrationBranch` (for `branches.base`) and `landBranch` (for `branches.work`) still work. Any other top-level key is an error.
 
 Every command string runs through `sh -c` in the lane's folder. `{lane}` is replaced by the lane name, and in gate commands `{base}` by `origin/<work branch>`.
+
+### When the work branch moves under a bundle
+
+A bundle gate can run for hours. When someone pushes to the work branch meanwhile, lk does not throw the gated bundle away: it merges the new tip into the gated commit, gates the merge and pushes. Two keys of the `bundle` block say how.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `incomingGate` | none | commands that gate the merge, in place of the full `gate`. Without them the full gate runs again |
+| `maxPushRetries` | 3 | how often one bundle merges a moved work branch and gates again. Each time costs a gate run, so the number is small; `0` never merges. Past it the bundle stops with nothing pushed |
+
+The commands of that gate run, `incomingGate` or the full gate, find the path of a file in `LANEKIT_INCOMING_FILES`. It lists the files the new commits changed, one path per line, relative to the repository root. The file lies outside the checkout and is gone when the commands end. A gate script can use it to run only what those files need:
+
+```
+"bundle": { "incomingGate": ["scripts/gate.sh --only-for \"$LANEKIT_INCOMING_FILES\""] }
+```
+
+The variable is set only for these runs, so a full gate script can also test for it and narrow itself. These runs do not count against `maxGates`.
+
+From the end of the gate until the push, the gated commit is on the origin as `refs/wip/<machine>/<lane>/bundle-<short sha>`. When the merge conflicts, the incoming gate is red, the retries are used up or the push fails for another reason, nothing is pushed, no task is sent back, and the message names that ref. `lk bundle` again starts from the tasks; to land the kept commit by hand instead, merge the work branch into it, gate it, push it to the work branch and run `lk reconcile`. Delete a ref you no longer need with `git push origin :<ref>`.
 
 ### The agent block
 

@@ -1,6 +1,6 @@
 import { Refused, UsageError } from "../errors.mjs";
 import { git } from "../git.mjs";
-import { bundle, serialClash, survey } from "../bundle.mjs";
+import { bundle, movedLine, serialClash, survey } from "../bundle.mjs";
 import { getRecord } from "../items.mjs";
 import { claimedTasks, ownCheckout, refuseIfDirty, requireKey, requireLane } from "../lanes.mjs";
 import { requireFullSet } from "../profile.mjs";
@@ -41,8 +41,10 @@ export function run(ctx) {
   git(["fetch", "--quiet", "--prune", "origin"], { cwd });
   refuseUnintegrated(cwd, `lane/${lane.name}`, work);
   const r = bundle(ctx, cwd, { plan });
+  // One line, moves of the work branch included: the worker's tick line is this line.
+  const moved = r.moved.map((m) => `; ${movedLine(work, m)} (merged, ${m.gate} gate green)`).join("");
   const head = r.commit
-    ? `bundle ${r.commit.slice(0, 7)} on ${work}: ${r.landed.length} task(s) landed (${r.landed.join(", ")}) after ${r.gates} gate run(s)`
+    ? `bundle ${r.commit.slice(0, 7)} on ${work}: ${r.landed.length} task(s) landed (${r.landed.join(", ")}) after ${r.gates} gate run(s)${moved}`
     : `nothing bundled${r.gates ? ` after ${r.gates} gate run(s)` : ""}`;
   const text = [head, ...rows("sent back", r.sentBack), ...rows("left in review", r.left), ...r.warnings.map((w) => `warning: ${w}`)].join("\n");
   return { text, json: { work, ...r } };

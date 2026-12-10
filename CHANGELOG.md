@@ -8,6 +8,21 @@ and command behaviour may change between minor versions.
 
 ### Changed
 
+- A gated bundle is no longer lost when the work branch moved while its gate ran. `lk bundle`
+  fetches before it pushes; when the work branch has new commits, at that fetch or after a
+  refused push, it merges them into the gated commit, gates the merge and pushes. The new
+  `bundle.incomingGate` is the list of commands for that gate (without it the full `gate`
+  runs again); the commands read the files the new commits changed from the file named in
+  `LANEKIT_INCOMING_FILES`, one path per line. One bundle does this at most
+  `bundle.maxPushRetries` times (new, default 3). From the end of the gate until the push the
+  gated commit is on the origin as `refs/wip/<machine>/<lane>/bundle-<short sha>`. A merge
+  that conflicts, a red incoming gate, used-up retries and a push that fails for another
+  reason push nothing and send no task back, and the message, which is also the worker's
+  tick line, says `<work> moved by <n> commit(s) by <authors>` (with `push refused:` in
+  front after a refused push), what lk did and where the gated commit is, in place of git's
+  `fetch first` hint. `--json` gains `incomingGates` and `moved`; the incoming gate runs do
+  not count against `bundle.maxGates`. See SPEC 7.3.
+
 - The landing lock is per project: `lk land`, `lk accept` and `lk bundle` take
   `locks/land-<project>.lock` and no longer the machine-wide `locks/land.lock`, so a long
   gate or bundle of one project does not refuse the landings of another. Two landings of one
