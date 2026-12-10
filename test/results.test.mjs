@@ -5,6 +5,7 @@ import test from "node:test";
 import { parseSince, resultsModel } from "../src/commands/results.mjs";
 import { needsAttention } from "../src/hygiene.mjs";
 import { buildState } from "../src/items.mjs";
+import { renderMarkdown, reportModel } from "../src/report.mjs";
 import { NOW, hoursAgo, rec } from "./fixtures.mjs";
 import { lk, lkOk, setup } from "./helpers.mjs";
 
@@ -165,4 +166,11 @@ test("skipped tests show in the checks column and are not a need; a shortfall be
   const json = JSON.parse(lkOk(env, ["results", "--since", "1d", "--all", "--json"]));
   assert.deepEqual(json.tasks[0].checks, { passed: 740, total: 743, skipped: 3 });
   assert.deepEqual(json.tasks[0].needs, []);
+});
+
+test("the team report line of a landed task shows the skipped tests of its result", () => {
+  const plan = rec("alpha", { kind: "plan", title: "alpha", state: "active" }, "plans");
+  const s = state([plan, task(1, { plan: "alpha", state: "landed", landed_at: hoursAgo(1) }, "\n## Result\n\nbuilt: x\nchecks: node --test: 740/743, 3 skipped\n")]);
+  const md = renderMarkdown(reportModel(s, { audience: "team", since: "2026-06-14", now: NOW }), "demo");
+  assert.match(md, /^- task 1 \(DEMO-0001\) - built: x - checks 740\/743 \(3 skipped\)$/m);
 });

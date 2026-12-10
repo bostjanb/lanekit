@@ -306,4 +306,7 @@ test("lk done stores skipped tests without marking the result red, and a shortfa
   write("built: x\nchecks: node --test: 739/743, 3 skipped\n");
   assert.match(lkOk(env, ["done", "DEMO-0001", "--result-file", "result.txt"]), /result is red: node --test 739\/743 \(3 skipped\)/);
   assert.match(item(env, "DEMO-0001"), /^result_red: true$/m);
+  const refused = lk(env, ["done", "DEMO-0001", "--landed"]);
+  assert.equal(refused.status, 2);
+  assert.match(refused.stderr, /failing checks: node --test 739\/743 \(3 skipped\)/);
 });
