@@ -302,12 +302,16 @@ const headOf = (cwd, rev = "HEAD") => {
 export function takeBack(cwd, before, files) {
   const head = headOf(cwd);
   if (before === null || head === null || head === before) return null;
+  // After a rejected push store.write starts again from the remote's branch: HEAD is then a
+  // commit of the remote, not one of this write.
+  const onRemote = gitTry(["for-each-ref", "--contains", "HEAD", "refs/remotes"], { cwd });
+  if (onRemote.code === 0 && onRemote.stdout.trim() !== "") return null;
   const left = `the commit ${head.slice(0, 7)} stays in the store checkout unpushed`;
   if (headOf(cwd, "HEAD~1") !== before) return `${left}: it is not the only one since the write began`;
   const changed = gitTry(["diff", "--name-only", "-z", "HEAD~1", "HEAD"], { cwd });
   const names = changed.code === 0 ? changed.stdout.split("\0").filter(Boolean).sort() : null;
   if (names === null || names.join("\0") !== [...files].sort().join("\0")) return `${left}: it holds other changes of the checkout`;
-  return gitTry(["reset", "--quiet", "--hard", "HEAD~1"], { cwd }).code === 0 ? null : `${left}: git reset failed`;
+  return gitTry(["reset", "--quiet", "--keep", "HEAD~1"], { cwd }).code === 0 ? null : `${left}: git reset failed`;
 }
 
 // Another host whose heartbeat went quiet while it holds claims gets one owner inbox item in

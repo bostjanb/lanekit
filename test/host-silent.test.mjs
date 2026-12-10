@@ -9,6 +9,7 @@ import { SILENT_MS, hostBeats, hostSilentWrites, silentHandle, silentHosts } fro
 import { runFiles } from "../src/journal.mjs";
 import { parseProfile } from "../src/profile.mjs";
 import { notify, takeBack } from "../src/commands/run.mjs";
+import { startOf } from "../src/lock.mjs";
 import { runnerIn, workingPhase } from "../src/runner.mjs";
 import { git, lkIn, lkOk, lkSpawn, makeLane, projectRepo, setup, storeDir, waitFor, writeMachine } from "./helpers.mjs";
 
@@ -568,15 +569,21 @@ test("a commit is taken back only when it is the one commit since the write bega
   assert.equal(takeBack(dir, earlier, ["own"]), null);
   assert.equal(head(), earlier, "a write that made no commit takes none back");
   commit({ own: "1\n" });
+  fs.writeFileSync(path.join(dir, "b"), "edited while the push ran\n");
   assert.equal(takeBack(dir, earlier, ["own"]), null);
   assert.equal(head(), earlier, "its own commit is taken back");
   assert.equal(fs.existsSync(path.join(dir, "own")), false);
+  assert.equal(fs.readFileSync(path.join(dir, "b"), "utf8"), "edited while the push ran\n", "an edit made meanwhile stays");
+  git(dir, "checkout", "-q", "--", "b");
   const swept = commit({ own: "1\n", draft: "by hand\n" });
   assert.match(takeBack(dir, earlier, ["own"]), /^the commit [0-9a-f]{7} stays in the store checkout unpushed: it holds other changes of the checkout$/);
   assert.equal(head(), swept, "a commit that took another file with it stays");
   assert.equal(fs.readFileSync(path.join(dir, "draft"), "utf8"), "by hand\n");
   assert.match(takeBack(dir, first, ["own", "draft"]), /^the commit [0-9a-f]{7} stays in the store checkout unpushed: it is not the only one since the write began$/);
   assert.equal(head(), swept, "nor is a commit taken back with one before it");
+  git(dir, "update-ref", "refs/remotes/origin/main", swept);
+  assert.equal(takeBack(dir, earlier, ["own"]), null, "a commit the remote has is not one of this write: no line");
+  assert.equal(head(), swept);
 });
 
 // A store with a silent host, whose remote answers the pass's sync and is gone when the item is
@@ -733,7 +740,9 @@ test("the probe for a runner only reads the lane's run lock: a lock file it find
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const gone = spawnSync(process.execPath, ["-e", ""]).pid;
   const cases = [
-    [`${process.pid}\n${JSON.stringify({ boot: "b", start: 1 })}\n`, true, "a holder that runs"],
+    [`${process.pid}\n${JSON.stringify({ start: startOf(process.pid) })}\n`, true, "a holder that runs"],
+    [`${process.pid}\n`, true, "a holder that runs and gave no start time"],
+    [`${process.pid}\n${JSON.stringify({ start: startOf(process.pid) - 3600 })}\n`, false, "a pid that now belongs to a process started at another time"],
     ["", true, "a file between its creation and its write"],
     ['{"half', true, "a file that names no process"],
     [`${gone}\n`, false, "a holder that is gone"],

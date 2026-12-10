@@ -1401,7 +1401,9 @@ registered), at each of them that has a record. A lane a runner works in is left
 its run lock (8.3) is held, by a tick or a bundle of this worker or of another `lk run` on the
 machine. The pass only reads the lock file and takes or removes none: a file that names a
 process that runs is a runner, and so, for this pass, is one it cannot read or that names no
-process yet. In the other lanes a record is kept as it is, and rewritten only when its heartbeat is
+process yet. A file that is stale by the rule of the lock (8.3: taken before the last boot, or
+its pid now belongs to a process started at another time) is no runner, so a lane whose tick
+died is kept again. In the other lanes a record is kept as it is, and rewritten only when its heartbeat is
 due, with the same phase and the same `since`, in two cases. Its phase is a rest (`idle`, `paused:
 <reason>`, `waiting for resources: <what>`, every phase but the working ones). Or a later pass
 resumes the lane: the pass looks at the project's lanes (the machine and the project are not

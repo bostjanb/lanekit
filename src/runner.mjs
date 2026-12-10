@@ -17,7 +17,7 @@ import { asList } from "./items.mjs";
 import { run as reconcile } from "./commands/reconcile.mjs";
 import { run as parkTask } from "./commands/park.mjs";
 import { appendLog, readJournal, readLaneState, runFiles, writeJournal } from "./journal.mjs";
-import { takeLock } from "./lock.mjs";
+import { bootId, startOf, takeLock } from "./lock.mjs";
 import { readActive } from "./machine-state.mjs";
 import { hostView, notWorked, pauseOf, startDecision } from "./portfolio.mjs";
 import { createIdleTask, idleGapCandidates, openIdleTask } from "./idle-work.mjs";
@@ -510,12 +510,17 @@ export function workingPhase(text) {
   return [...Object.values(DOING), PRECHECKING].some((phase) => phase(id) === text);
 }
 
+// The start time `ps` reports on macOS is in whole seconds; the lock allows the same slack.
+const START_SLACK = 2;
 const runLock = (project, lane) => `run-${project.project}-${lane.name}.lock`;
 
 // Whether a runner may be at work in the lane, in this process or another: a tick or a bundle
 // holds the lane's run lock from its start to its end. The lock file is only read, never taken
 // or removed: no file, or one whose pid is not running, is no runner; a file that cannot be
-// read or names no pid, as one caught between its creation and its write, may be one.
+// read or names no pid, as one caught between its creation and its write, may be one. A pid
+// that runs is the holder only while it is the process that took the lock: a lock from before
+// the last boot, or one whose pid now belongs to a process with another start time, is stale
+// (the rule of the lock itself, 8.3), or a lane whose tick died would never be kept again.
 export function runnerIn(home, project, lane) {
   let text;
   try {
@@ -523,14 +528,22 @@ export function runnerIn(home, project, lane) {
   } catch (e) {
     return e.code !== "ENOENT";
   }
-  const pid = Number(text.split("\n")[0].trim());
+  const [first, ...rest] = text.split("\n");
+  const pid = Number(first.trim());
   if (!Number.isInteger(pid) || pid <= 0) return true;
   try {
     process.kill(pid, 0);
-    return true;
   } catch (e) {
-    return e.code === "EPERM";
+    if (e.code !== "EPERM") return false;
   }
+  let info = null;
+  try {
+    info = JSON.parse(rest.join("\n"));
+  } catch {}
+  const boot = bootId();
+  if (info?.boot && boot && info.boot !== boot) return false;
+  const start = info?.start ? startOf(pid) : null;
+  return !(start && Math.abs(start - info.start) > START_SLACK);
 }
 
 function newJournal(t, rec) {
