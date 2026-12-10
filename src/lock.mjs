@@ -151,6 +151,13 @@ export function takeLock(home, name, what) {
   throw new Refused(`another ${what} is running (pid ${r.holder.pid})`);
 }
 
+// The landing lock of a project (SPEC 7 step 2): a second landing of the project is refused
+// while one runs, a landing of another project is not. A project name is any non-empty
+// string, so it is percent-encoded: a name with a slash is still one file name under locks/.
+export const landLockName = (project) => `land-${encodeURIComponent(project)}.lock`;
+
+export const takeLandLock = (home, project) => takeLock(home, landLockName(project), "landing");
+
 export const waitingLine = (holder) => `waiting for ${holder.info?.actor ?? `pid ${holder.pid}`} (${holder.info?.command ?? "unknown command"}) since ${holder.info?.since ?? "unknown"}`;
 
 function timedOut(holder, waitSec) {

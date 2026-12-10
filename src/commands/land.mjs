@@ -1,7 +1,7 @@
 import { Refused, UsageError } from "../errors.mjs";
 import { git, gitTry } from "../git.mjs";
 import { claimedTasks, machineClaims, ownCheckout, refuseIfDirty, refuseOutsidePaths, requireBranch, requireKey, requireTaskLane } from "../lanes.mjs";
-import { takeLock } from "../lock.mjs";
+import { takeLandLock } from "../lock.mjs";
 import { heavyOf } from "../heavy.mjs";
 import { requireFullSet } from "../profile.mjs";
 import { runCommands } from "../shell.mjs";
@@ -44,21 +44,17 @@ function landOnce(ctx, cwd, target) {
   return null;
 }
 
+// Lands the head of `cwd` and marks the task. The caller holds the landing lock.
 export function landAndMark(ctx, cwd, target, id) {
-  const release = takeLock(ctx.home, "land.lock", "landing");
-  try {
-    let landed = null;
-    for (let round = 0; round < ROUNDS && !landed; round++) landed = landOnce(ctx, cwd, target);
-    if (!landed) throw new Refused(`origin/${target} kept moving; gave up after ${ROUNDS} rounds`);
-    const range = landed.old ? `${landed.old}..${landed.head}` : landed.head;
-    const openGaps = id ? markDone(ctx.store, id, ctx.actor, { landed: true, commits: range, force: ctx.values.force, user: ctx.machine.user }).openGaps : [];
-    if (ctx.project.services.down.length && machineClaims(ctx.store.load({ strict: false }), ctx.machine).length === 0) {
-      down(ctx);
-    }
-    return { text: [`landed ${range} on ${target}`, ...reminderLines(id, openGaps)].join("\n"), json: { range, target, id, openGaps } };
-  } finally {
-    release();
+  let landed = null;
+  for (let round = 0; round < ROUNDS && !landed; round++) landed = landOnce(ctx, cwd, target);
+  if (!landed) throw new Refused(`origin/${target} kept moving; gave up after ${ROUNDS} rounds`);
+  const range = landed.old ? `${landed.old}..${landed.head}` : landed.head;
+  const openGaps = id ? markDone(ctx.store, id, ctx.actor, { landed: true, commits: range, force: ctx.values.force, user: ctx.machine.user }).openGaps : [];
+  if (ctx.project.services.down.length && machineClaims(ctx.store.load({ strict: false }), ctx.machine).length === 0) {
+    down(ctx);
   }
+  return { text: [`landed ${range} on ${target}`, ...reminderLines(id, openGaps)].join("\n"), json: { range, target, id, openGaps } };
 }
 
 export function run(ctx) {
@@ -84,5 +80,10 @@ export function run(ctx) {
   }
   if (own) refuseOutsidePaths(lane.path, task);
   refuseIfDirty(git, lane.path);
-  return landAndMark(ctx, lane.path, target, id);
+  const release = takeLandLock(ctx.home, ctx.project.project);
+  try {
+    return landAndMark(ctx, lane.path, target, id);
+  } finally {
+    release();
+  }
 }

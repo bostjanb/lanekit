@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { commitIn, git, lkIn, lkOkIn, makeLane, projectRepo, setup, storeDir } from "./helpers.mjs";
+import { commitIn, git, lkIn, lkOk, lkOkIn, makeLane, projectRepo, setup, storeDir } from "./helpers.mjs";
 
 const item = (env, id) => fs.readFileSync(path.join(storeDir(env), "items", `${id}.md`), "utf8");
 const originOf = (env) => path.join(env.root, "project.git");
@@ -16,6 +16,29 @@ function started(extra = () => ({})) {
   const id = lkOkIn(env, env.proj, ["new", "task", "--title", "work"]);
   lkOkIn(env, dir, ["start"]);
   return { env, dir, id };
+}
+
+// A second project `other` in the LANEKIT_HOME of `env`, with its own origin, a lane and a
+// claimed task.
+function otherProject(env) {
+  const other = setup({ init: false });
+  fs.symlinkSync(path.join(env.root, "home-a"), path.join(other.root, "home-a"));
+  other.config = { ...other.config, project: "other", idPrefix: "OTHER" };
+  fs.writeFileSync(path.join(other.proj, "lanekit.json"), JSON.stringify(other.config));
+  lkOk(other, ["store", "init"]);
+  projectRepo(other, { gate: ["true"] });
+  const dir = makeLane(other, "a");
+  lkOkIn(other, other.proj, ["new", "task", "--title", "work"]);
+  lkOkIn(other, dir, ["start"]);
+  return { env: other, dir };
+}
+
+// Writes the lock `name` as held by `pid`; this process is a holder that stays alive.
+function hold(env, name, pid = process.pid) {
+  const lock = path.join(env.root, "home-a", "locks", name);
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  fs.writeFileSync(lock, String(pid));
+  return lock;
 }
 
 function otherClone(env) {
@@ -89,16 +112,75 @@ test("a target that moves between gate and push is rebased onto and the gate run
 test("a stale lock is replaced and a live lock is refused", () => {
   const { env, dir } = started({ gate: ["true"] });
   commitIn(dir, "feature.txt");
-  const lock = path.join(env.root, "home-a", "locks", "land.lock");
-  fs.mkdirSync(path.dirname(lock), { recursive: true });
-  fs.writeFileSync(lock, String(process.pid));
+  const lock = hold(env, "land-demo.lock");
   const live = lkIn(env, dir, ["land"]);
   assert.equal(live.status, 2);
   assert.match(live.stderr, new RegExp(`another landing is running \\(pid ${process.pid}\\)`));
   assert.equal(fs.readFileSync(lock, "utf8"), String(process.pid));
   const dead = spawnSync(process.execPath, ["-e", ""]).pid;
-  fs.writeFileSync(lock, String(dead));
+  hold(env, "land-demo.lock", dead);
   lkOkIn(env, dir, ["land"]);
+  assert.equal(fs.existsSync(lock), false);
+});
+
+test("the landing lock is per project: a landing does not wait for another project, nor for the land.lock of an older lk", () => {
+  const { env, dir } = started({ gate: ["true"] });
+  const other = otherProject(env);
+  commitIn(dir, "feature.txt");
+  commitIn(other.dir, "feature.txt");
+  const before = mainSha(env);
+  const held = hold(env, "land-other.lock");
+  const old = hold(env, "land.lock");
+
+  const refused = lkIn(other.env, other.dir, ["land"]);
+  assert.equal(refused.status, 2);
+  assert.match(refused.stderr, new RegExp(`another landing is running \\(pid ${process.pid}\\)`));
+  assert.equal(mainSha(other.env), git(other.dir, "rev-parse", "origin/main").trim());
+
+  assert.match(lkOkIn(env, dir, ["land"]), /^landed .* on main$/m);
+  assert.notEqual(mainSha(env), before);
+  assert.deepEqual(fs.readdirSync(path.dirname(held)).sort(), ["land-other.lock", "land.lock"]);
+
+  fs.rmSync(held);
+  assert.match(lkOkIn(other.env, other.dir, ["land"]), /^landed .* on main$/m);
+  assert.equal(fs.readFileSync(old, "utf8"), String(process.pid));
+});
+
+test("the lock of a project whose name is no file name is one file under locks/", () => {
+  const { env, dir } = started({ gate: ["true"], project: "team/demo app" });
+  commitIn(dir, "feature.txt");
+  const lock = hold(env, "land-team%2Fdemo%20app.lock");
+  assert.match(lkIn(env, dir, ["land"]).stderr, /another landing is running/);
+  fs.rmSync(lock);
+  lkOkIn(env, dir, ["land"]);
+  assert.deepEqual(fs.readdirSync(path.dirname(lock)), []);
+});
+
+test("accept takes the landing lock before it fetches or checks out the review branch, and takes it once", () => {
+  const env = setup();
+  projectRepo(env, { gate: ["true"] });
+  const dir = makeLane(env, "a");
+  const id = lkOkIn(env, env.proj, ["new", "task", "--title", "work"]);
+  const clone = otherClone(env);
+  commitIn(clone, "feature.txt");
+  git(clone, "push", "-q", "origin", `HEAD:refs/heads/review/${id}`);
+  lkOk(env, ["set", id, "state=review"]);
+  const before = mainSha(env);
+  const ref = `refs/remotes/origin/review/${id}`;
+
+  const lock = hold(env, "land-demo.lock");
+  const live = lkIn(env, dir, ["accept", id]);
+  assert.equal(live.status, 2);
+  assert.match(live.stderr, new RegExp(`another landing is running \\(pid ${process.pid}\\)`));
+  assert.equal(git(dir, "for-each-ref", ref), "");
+  assert.equal(git(dir, "rev-parse", "HEAD").trim(), before);
+  assert.equal(mainSha(env), before);
+  assert.match(item(env, id), /^state: review$/m);
+
+  fs.rmSync(lock);
+  assert.match(lkOkIn(env, dir, ["accept", id]), /^landed .* on main$/m);
+  assert.equal(mainSha(env), git(clone, "rev-parse", "HEAD").trim());
+  assert.match(item(env, id), /^state: landed$/m);
   assert.equal(fs.existsSync(lock), false);
 });
 

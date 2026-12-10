@@ -71,7 +71,7 @@ flowchart LR
 
 There are two ways from a lane to the work branch.
 
-**Land it yourself: `lk land`.** It takes a machine-wide lock, fetches, rebases onto the work branch (on a conflict it stops and names the files), runs every gate command and pushes without force. When the branch moved meanwhile it starts again, at most three rounds, and the gate runs again each round. Then it marks the task landed with the range of commits. A red gate pushes nothing.
+**Land it yourself: `lk land`.** It takes the landing lock of the project, fetches, rebases onto the work branch (on a conflict it stops and names the files), runs every gate command and pushes without force. When the branch moved meanwhile it starts again, at most three rounds, and the gate runs again each round. Then it marks the task landed with the range of commits. A red gate pushes nothing.
 
 **Hand it to review: `lk done <id>`.** The task moves to `review` and somebody else lands it. This is what the worker does with every task, and what a machine on a lighter check set must do, because only the full gate may put work on a branch. With `--result-file` the task carries a structured result for the reviewer; see [Working through an agent](with-an-agent.md#what-comes-back).
 
@@ -82,6 +82,8 @@ Work in review lands in one of three ways:
 | `lk accept <id>` | one task: check out its review branch in a free dev lane, rebase, gate, push, mark landed. `lk reject <id> --note "<why>"` sends it back to `open`; the work is kept under `refs/wip/rejected/<id>` |
 | `lk bundle` | every ready task at once, with one gate run |
 | `lk reconcile --apply` | the work was merged outside lanekit, for example by a merge request on the git host: mark those tasks landed |
+
+`lk land`, `lk accept` and `lk bundle` hold the landing lock of their project while they work. A second one for the same project stops at once with `another landing is running (pid N)`: run it again when the first has ended. The lock is per project, so a long gate or bundle of one project does not stop another project from landing. `lk accept` takes the lock before it touches the lane.
 
 ## Bundles
 

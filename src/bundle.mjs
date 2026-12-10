@@ -3,7 +3,7 @@ import { Refused } from "./errors.mjs";
 import { git, gitTry } from "./git.mjs";
 import { heavyOf } from "./heavy.mjs";
 import { asList, isResolved } from "./items.mjs";
-import { takeLock } from "./lock.mjs";
+import { takeLandLock } from "./lock.mjs";
 import { hasPassed } from "./precheck.mjs";
 import { runCommands } from "./shell.mjs";
 import { markDone } from "./commands/done.mjs";
@@ -123,7 +123,7 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
   const work = project.landBranch;
   const base = project.integrationBranch;
   const maxGates = project.bundle?.maxGates ?? DEFAULTS.maxGates;
-  const release = takeLock(ctx.home, "land.lock", "landing");
+  const release = takeLandLock(ctx.home, project.project);
   const out = { commit: null, landed: [], sentBack: [], left: [], gates: 0, warnings: [] };
   try {
     git(["fetch", "--quiet", "--prune", "origin"], { cwd });

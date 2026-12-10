@@ -235,6 +235,28 @@ test("lk bundle needs a free dev lane and the full gate, and runs bundle.after o
   assert.equal(fs.readFileSync(path.join(w.env.root, "after.txt"), "utf8"), "origin/main\n");
 });
 
+test("a bundle holds the landing lock of its project: a held one refuses it, the lock of another project and land.lock do not", () => {
+  const w = world();
+  const id = review(w, "one.txt");
+  const before = tip(w, "main");
+  const locks = path.join(w.env.root, "home-a", "locks");
+  fs.mkdirSync(locks, { recursive: true });
+  const hold = (name) => fs.writeFileSync(path.join(locks, name), String(process.pid));
+  hold("land-demo.lock");
+  const held = bundle(w);
+  assert.equal(held.status, 2);
+  assert.match(held.stderr, new RegExp(`another landing is running \\(pid ${process.pid}\\)`));
+  assert.equal(state(w, id), "review");
+  assert.equal(tip(w, "main"), before);
+
+  fs.rmSync(path.join(locks, "land-demo.lock"));
+  hold("land-other.lock");
+  hold("land.lock");
+  assert.match(lkOkIn(w.env, w.lane, ["bundle"]), /1 task\(s\) landed/);
+  assert.equal(state(w, id), "landed");
+  assert.deepEqual(fs.readdirSync(locks).sort(), ["land-other.lock", "land.lock"]);
+});
+
 test("bundle order keeps a task after what it needs, by plan and phase", () => {
   const rec = (stem, fm) => ({ stem, fm: { kind: "task", state: "review", ...fm } });
   const plan = { stem: "p", fm: { kind: "plan", phases: ["a", "b"] } };

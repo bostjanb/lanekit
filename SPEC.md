@@ -276,7 +276,7 @@ All under `$LANEKIT_HOME`:
 - `state.json`: `{ "activeProject": "demo" | null }`, which project has its services up,
   and `"sessionTier": { "<project>": "<tier>" }`, the `--tier` of the last `lk claim` or
   `lk start` per project (9.4).
-- `locks/land.lock`, `locks/run-<project>-<lane>.lock`: lock files holding a pid (see 4.4).
+- `locks/land-<project>.lock` (7), `locks/run-<project>-<lane>.lock`: lock files holding a pid (see 4.4).
 - `runs/<project>/<lane>.json`: runner journal. It names the `agent` that wrote it (absent: `claude-code`); a journal of another agent than the selected one is refused. `.outcome.json`: outcome file. `.result`: the agent's result file (13.1). `.log`:
   appended log (see 8.2).
 
@@ -832,8 +832,14 @@ checkout; with none free it exits 2 and names each lane and why.
 
 1. The lane must have exactly one claimed task, unless `--no-item`. A dirty working tree is
    refused.
-2. Take the machine-wide lock `$LANEKIT_HOME/locks/land.lock`. Held by a live pid: exit 2
-   `another landing is running (pid N)`.
+2. Take the landing lock of the project, `$LANEKIT_HOME/locks/land-<project>.lock`. Held by
+   a live pid: exit 2 `another landing is running (pid N)`. The lock is per project: `lk
+   land`, `lk accept` and `lk bundle` of one project exclude each other, and none of them is
+   refused because another project lands; the heavy locks (13.5) bound what the gates of
+   all projects run at once. In the file name the project name is percent-encoded as
+   `encodeURIComponent` does, so a name with a slash or a space is still one file name. The
+   machine-wide `locks/land.lock` of an older lk is ignored: a landing that an older lk
+   still runs does not refuse this one.
 3. Fetch. If `origin/T` exists, rebase onto it; on a conflict abort the rebase and exit 2
    naming the files. If HEAD equals `origin/T`: exit 2 `nothing to land`.
 4. Run each `gate` command in order. The first non-zero exit gives exit 2 naming the
@@ -935,7 +941,8 @@ The run-record actor `reconcile` is not a lane (9.6).
 branch (`landBranch`) as one gated bundle. It runs inside a dev lane that is not the
 project's own checkout, with a clean tree, no claimed task and nothing on `lane/<name>`
 that the work branch lacks, and only on a machine that runs the full check set (1.4): a
-task built under a lighter set gets its full gate here. It holds the landing lock.
+task built under a lighter set gets its full gate here. It holds the landing lock of the
+project (7 step 2) from before its first merge until it ends.
 
 **Ready.** A task is ready when it is in `review`, `origin/review/<id>` exists, it has no
 `result_red`, its `precheck` names the tip of that branch (when the project has `precheck`
@@ -1296,9 +1303,12 @@ commit is ever lost.
 ### 8.6 Accept and reject
 
 `lk accept <id>` runs inside a dev lane with a clean tree and no claimed task. The item must
-be in state `review`. A lane branch with unintegrated commits is refused. It fetches, runs
-`git checkout -B lane/<name> origin/review/<id>`, then lands exactly as `lk land` does
-(rebase, gate, push, mark `<id>` landed from state `review`), then deletes
+be in state `review`. It takes the landing lock of the project (7 step 2) before it fetches
+or changes anything in the lane and holds it until it ends, so while another landing of the project
+runs it exits 2 `another landing is running (pid N)` and has neither fetched nor checked
+anything out. A lane branch with unintegrated commits is refused. It fetches, runs
+`git checkout -B lane/<name> origin/review/<id>`, then lands exactly as `lk land` does from
+step 3 (rebase, gate, push, mark `<id>` landed from state `review`), then deletes
 `origin/review/<id>`. On a rebase conflict or a gate failure nothing is pushed, the item
 stays `review` and the lane is reset to `origin/<landBranch>`.
 

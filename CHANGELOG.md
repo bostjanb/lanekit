@@ -8,6 +8,13 @@ and command behaviour may change between minor versions.
 
 ### Changed
 
+- The landing lock is per project: `lk land`, `lk accept` and `lk bundle` take
+  `locks/land-<project>.lock` and no longer the machine-wide `locks/land.lock`, so a long
+  gate or bundle of one project does not refuse the landings of another. Two landings of one
+  project still refuse with `another landing is running (pid N)`. `lk accept` takes the lock
+  before it fetches or changes anything in the lane, not after the checkout of the review branch. A
+  `land.lock` that an older lk still holds is ignored.
+
 - A `checks` entry of a result may record skipped tests (`node --test: 740/743, 3 skipped`).
   A result is red only when passed plus skipped is below the total, so a platform that skips
   some tests no longer needs `--force` to land. `lk results` shows the skips in the checks

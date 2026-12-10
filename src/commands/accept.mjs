@@ -2,6 +2,7 @@ import { Refused } from "../errors.mjs";
 import { git, gitTry } from "../git.mjs";
 import { getRecord, oneId } from "../items.mjs";
 import { claimedTasks, enterLane, ownCheckout, refuseIfDirty, requireFreeLane, requireKey, requireLane } from "../lanes.mjs";
+import { takeLandLock } from "../lock.mjs";
 import { refuseRed } from "../result.mjs";
 import { landAndMark } from "./land.mjs";
 import { refuseUnintegrated } from "./start.mjs";
@@ -26,22 +27,28 @@ export function run(ctx) {
   const mine = claimedTasks(ctx.state, (by) => by === ctx.actor)[0];
   if (mine) throw new Refused(`lane ${lane.name} already has ${mine.stem} claimed`);
   const cwd = lane.path;
-  refuseIfDirty(git, cwd);
-  git(["fetch", "--quiet", "origin"], { cwd });
-  const ref = `refs/remotes/origin/review/${id}`;
-  if (gitTry(["rev-parse", "--verify", "-q", ref], { cwd }).code !== 0) throw new Refused(`origin/review/${id} does not exist`);
-  const branch = `lane/${lane.name}`;
-  refuseUnintegrated(cwd, branch, target);
-  git(["checkout", "--quiet", "-B", branch, `origin/review/${id}`], { cwd });
-  let result;
+  // The lock comes before the fetch and any change to the lane: another landing may be at work in it.
+  const release = takeLandLock(ctx.home, ctx.project.project);
   try {
-    result = landAndMark(ctx, cwd, target, id);
-  } catch (e) {
-    gitTry(["reset", "--quiet", "--hard"], { cwd });
-    gitTry(["checkout", "--quiet", "-B", branch, `origin/${target}`], { cwd });
-    throw e;
+    refuseIfDirty(git, cwd);
+    git(["fetch", "--quiet", "origin"], { cwd });
+    const ref = `refs/remotes/origin/review/${id}`;
+    if (gitTry(["rev-parse", "--verify", "-q", ref], { cwd }).code !== 0) throw new Refused(`origin/review/${id} does not exist`);
+    const branch = `lane/${lane.name}`;
+    refuseUnintegrated(cwd, branch, target);
+    git(["checkout", "--quiet", "-B", branch, `origin/review/${id}`], { cwd });
+    let result;
+    try {
+      result = landAndMark(ctx, cwd, target, id);
+    } catch (e) {
+      gitTry(["reset", "--quiet", "--hard"], { cwd });
+      gitTry(["checkout", "--quiet", "-B", branch, `origin/${target}`], { cwd });
+      throw e;
+    }
+    const deleted = gitTry(["push", "origin", `:refs/heads/review/${id}`], { cwd });
+    const warn = deleted.code === 0 ? "" : `\nwarning: could not delete origin/review/${id}: ${deleted.stderr.trim()}`;
+    return { text: `${result.text}${warn}`, json: result.json };
+  } finally {
+    release();
   }
-  const deleted = gitTry(["push", "origin", `:refs/heads/review/${id}`], { cwd });
-  const warn = deleted.code === 0 ? "" : `\nwarning: could not delete origin/review/${id}: ${deleted.stderr.trim()}`;
-  return { text: `${result.text}${warn}`, json: result.json };
 }
