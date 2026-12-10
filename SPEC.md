@@ -1298,8 +1298,8 @@ did nothing. An `own` lane without `worker` is refused. The scope options of thi
     with `--name <x>` before its `--`, the runner takes `<x>` first, then the slots, and
     names both as held, so the `lk exclusive` of the command runs its command directly. The
     order is then that of every other holder, a named lock and then a heavy slot; the locks
-    are released in reverse. The locks that the commands before it in the list name this way
-    are taken with it, in the order of the list, because those commands run under the same
+    are released in reverse. The locks that the commands run before it (below) name this way
+    are taken with it, in the order of those commands, because they run under the same
     slots on the base. A named lock taken deeper in a command, in a script for example,
     cannot be seen: such a command can wait on a holder that waits for a heavy slot, so put
     the lock at the start of the command. Green alone: the runner notes `<precheck|gate>
@@ -1309,15 +1309,18 @@ did nothing. An `own` lane without `worker` is refused. The scope options of thi
     `base` (detached, forced; the journal keeps the branch in `onBase` until it is back; a
     stop or park goes back before it parks, and a tick after a runner killed there goes back
     first, before the sync, also a tick that then ends paused, offline, unassigned or short
-    of resources). There it runs the commands of the same list (precheck or gate) from the
-    first up to and including the red one: the red command may read what the earlier ones
-    leave in the tree, a build output for example, and on the base it must read the base's
-    output, not what the task's commits left there. Then it checks the task's commits out
-    again.
-    - Red on the base too, with an exit code below 126: the failure is not the task's. The
-      commands before it are run again on the task's commits, so that the tree holds the
-      task's output for the commands that follow; one of them that is red now is a failure
-      of that command as any other, with that run's output. Otherwise the runner notes
+    of resources). There it runs the commands that ran before the red one and then the red
+    one: the commands of its list from the first, and for a gate command the precheck
+    commands before those. The red command may read what the earlier ones leave in the
+    tree, a build output for example, and on the base it must read the base's output, not
+    what the task's commits left there. Then it checks the task's commits out again and
+    runs the earlier commands once more, whatever the base run showed, so that the tree holds the
+    task's output for the commands that follow or for the agent of the fix round. An
+    earlier command that this gate run already passed as red on the base is expected to be
+    red in both runs and stops neither.
+    - Red on the base too, with an exit code below 126: the failure is not the task's. An
+      earlier command that was red when run once more on the task's commits is then a
+      failure of that command as any other, with that run's output. Otherwise the runner notes
       `<precheck|gate> command fails on the base <short> too, so it is not the task's and was
       passed: <command>` and goes on, and the gate result of the run record names the
       command: `pass(red on base <short>: precheck <command>; <command>)`, in the order the
@@ -1326,7 +1329,8 @@ did nothing. An `own` lane without `worker` is refused. The scope options of thi
       written again when the task's `## Log` already holds it for the same base and command.
     - Green on the base: the failure is the task's.
     - The base cannot tell, and the failure stays the task's, with a line in the runner log
-      that says why: a command before the red one is red on the base (the line names it);
+      that says why: a command before the red one is red on the base and was not passed as
+      red on the base itself (the line names it);
       the run on the base ended with an exit code of 126 or more, which is a command that
       did not run to its end (the shell could not run it, or a signal ended it); or the lane
       could not be checked out at `base`.

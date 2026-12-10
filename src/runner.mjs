@@ -452,24 +452,30 @@ async function runOnBase(t, j, run) {
   }
 }
 
-// A red command, entry `at` of the precheck or gate list `lines` (SPEC 8.4). Returns null
-// when the task goes on, or the failure that is the task's: `{ line, r }`.
-async function redAgain(t, j, what, lines, at, merge) {
+const markOf = (what, line) => (what === "gate" ? line : `${what} ${line}`);
+
+// A red command, entry `at` of the precheck or gate list `lines` (SPEC 8.4). `before` are the
+// commands of the list run before this one's (the precheck commands, for a gate command).
+// Returns null when the task goes on, or the failure that is the task's: `{ line, r }`.
+async function redAgain(t, j, what, lines, at, merge, before = []) {
   const line = lines[at];
-  const upTo = lines.slice(0, at + 1);
+  const own = { what, line, merge };
+  const earlier = [...before, ...lines.slice(0, at).map((l) => ({ what, line: l, merge }))];
   t.log(`${what} failed: ${line}; running it again alone under the heavy lock`);
   const alone = await holdAlone(heavyOf(t.ctx), line, {
     onWait: (holder) => t.log(waitingLine(holder)),
     between: checkpoint,
-    named: upTo.map(namedLock).filter(Boolean),
+    named: [...earlier, own].map((e) => namedLock(e.line)).filter(Boolean),
   });
-  const run = async (how, l) => {
-    const r = await execLine(t, l, merge, alone);
-    appendLog(t.files.log, `${what} ${how} ${l} -> ${r.code}\n${r.stdout}${r.stderr}`);
+  const run = async (how, e) => {
+    const r = await execLine(t, e.line, e.merge, alone);
+    appendLog(t.files.log, `${e.what} ${how} ${e.line} -> ${r.code}\n${r.stdout}${r.stderr}`);
     return r;
   };
+  // An earlier command that this gate run passed as red on the base is red in these runs too.
+  const passed = (e) => (j.redOnBase ?? []).includes(markOf(e.what, e.line));
   try {
-    const again = await run("alone", line);
+    const again = await run("alone", own);
     if (again.code === 0) {
       noteTask(t, j, `${what} command passed when run again alone, after failing beside other work: ${line}`);
       return null;
@@ -490,27 +496,31 @@ async function redAgain(t, j, what, lines, at, merge) {
       // The commands before it run on the base first: the base's output for it to read, not
       // what the task's commits left in the tree.
       const base = await runOnBase(t, j, async () => {
-        for (const earlier of upTo.slice(0, -1)) {
-          const r = await run(`on base ${short}`, earlier);
-          if (r.code !== 0) return { earlier, code: r.code };
+        for (const e of earlier) {
+          const r = await run(`on base ${short}`, e);
+          if (r.code !== 0 && !passed(e)) return { earlier: e.line, code: r.code };
         }
-        return run(`on base ${short}`, line);
+        return run(`on base ${short}`, own);
       });
       if (base === null) return cannotTell("the lane could not be checked out at the base");
+      // Back on the task's commits the tree holds the base's output of the earlier commands:
+      // they run again, for the commands that follow or for the agent of the fix round.
+      let broken = null;
+      for (const e of earlier) {
+        const r = await run("again after the base", e);
+        if (r.code === 0 || passed(e)) continue;
+        t.log(`${e.what} failed when run again after the base: ${e.line}`);
+        broken = { line: e.line, r };
+        break;
+      }
       if (base.earlier !== undefined) return cannotTell(`the earlier command ${base.earlier} is red on the base (exit ${base.code})`);
       if (base.code >= NOT_COMPLETED) return cannotTell(`the run on the base did not complete (exit ${base.code})`);
       if (base.code === 0) return mine;
-      // Back on the task's commits the tree holds the base's output of the earlier commands:
-      // they run again for the commands that follow. One that is red now is a failure as any.
-      for (const earlier of upTo.slice(0, -1)) {
-        const r = await run("again after the base", earlier);
-        if (r.code === 0) continue;
-        t.log(`${what} failed when run again after the base: ${earlier}`);
-        return { line: earlier, r };
-      }
+      // Red on the base too. An earlier command that is red now is a failure as any.
+      if (broken) return broken;
     }
     noteTask(t, j, note, { once: true });
-    j.redOnBase = [...(j.redOnBase ?? []), what === "gate" ? line : `${what} ${line}`];
+    j.redOnBase = [...(j.redOnBase ?? []), markOf(what, line)];
     save(t, j);
     return null;
   } finally {
@@ -567,11 +577,12 @@ async function gate(t, j) {
     return "next";
   }
   const lines = t.ctx.project.gate.map((command) => expandCommand(command, t.ctx.lane.name, t.target));
+  const before = t.ctx.project.precheck.map((command) => ({ what: "precheck", line: expandCommand(command, t.ctx.lane.name, t.target), merge: true }));
   for (const [at, line] of lines.entries()) {
     const r = await execLine(t, line);
     appendLog(t.files.log, `gate ${line} -> ${r.code}\n${r.stdout}${r.stderr}`);
     if (r.code === 0) continue;
-    const red = await redAgain(t, j, "gate", lines, at, false);
+    const red = await redAgain(t, j, "gate", lines, at, false, before);
     if (red === null) continue;
     j.gate = `fail: ${red.line}`;
     return fixRound(t, j, [`gate command failed: ${red.line}\n${tailLines(`${red.r.stdout}${red.r.stderr}`, 200)}`], `gate failed (${red.line})`);

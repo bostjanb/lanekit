@@ -772,7 +772,46 @@ test("a gate command green on the base only by its own output there is the task'
   const log = runLog(w);
   assert.match(log, /gate on base [0-9a-f]{7} cp src\.txt dist\.out -> 0\n/);
   assert.match(log, /gate on base [0-9a-f]{7} grep -q good dist\.out -> 0\n/);
+  // The fix round starts on the task's output, not on what the base run left in the tree.
+  assert.match(log, /gate on base [0-9a-f]{7} grep -q good dist\.out -> 0\n[^]*?gate again after the base cp src\.txt dist\.out -> 0\n/);
   assert.equal(git(w.origin, "show", "refs/heads/review/DEMO-0001:src.txt"), "good again\n");
+});
+
+test("a gate command that reads what a precheck command built is run on the base after the precheck commands", { timeout: 90000 }, async () => {
+  const w = world({
+    steps: [
+      { commit: [{ file: "src.txt", text: "bad\n" }], outcome: done.outcome },
+      { commit: [{ file: "src.txt", text: "good again\n" }], outcome: done.outcome },
+    ],
+    gate: ["grep -q good dist.out"],
+    extra: { precheck: ["cp src.txt dist.out"] },
+  });
+  fs.writeFileSync(path.join(w.env.proj, "src.txt"), "good\n");
+  fs.writeFileSync(path.join(w.env.proj, ".gitignore"), "dist.out\n");
+  git(w.env.proj, "add", "-A");
+  git(w.env.proj, "commit", "-q", "-m", "a source and its ignored output");
+  git(w.env.proj, "push", "-q", "origin", "main");
+  assert.match(await tickWithin(w), /tick: finished DEMO-0001/);
+  assert.equal(state(w), "review");
+  const c = calls(w);
+  assert.equal(c.length, 2);
+  assert.match(c[1].prompt, /gate command failed: grep -q good dist\.out/);
+  assert.match(item(w), /gate=pass$/m);
+  assert.doesNotMatch(item(w), /fails on the base/);
+  const log = runLog(w);
+  assert.match(log, /precheck on base [0-9a-f]{7} cp src\.txt dist\.out -> 0\n[^]*?gate on base [0-9a-f]{7} grep -q good dist\.out -> 0\n[^]*?precheck again after the base cp src\.txt dist\.out -> 0\n/);
+});
+
+test("two commands of one list red on the base are both passed: the first, passed already, does not stop the base run of the second", { timeout: 90000 }, async () => {
+  const w = world({ steps: [done], gate: ["echo r1; exit 1", "echo r2; exit 1", "test -f a.txt"] });
+  assert.match(await tickWithin(w), /tick: finished DEMO-0001/);
+  assert.equal(state(w), "review");
+  assert.equal(calls(w).length, 1);
+  assert.match(item(w), /gate=pass\(red on base [0-9a-f]{7}: echo r1; exit 1; echo r2; exit 1\)$/m);
+  const log = runLog(w);
+  assert.doesNotMatch(log, /cannot tell/);
+  assert.doesNotMatch(log, /failed when run again after the base/);
+  assert.match(log, /gate on base [0-9a-f]{7} echo r1; exit 1 -> 1\n[^]*?gate on base [0-9a-f]{7} echo r2; exit 1 -> 1\n/);
 });
 
 test("an earlier command red on the base: the base cannot tell, the failure stays the task's and the log names the command", { timeout: 90000 }, async () => {
