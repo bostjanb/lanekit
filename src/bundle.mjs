@@ -221,8 +221,8 @@ function pushGated(ctx, cwd, out, { start, commit, seal, gate }) {
       const pushed = gitTry(["push", "origin", `${head}:refs/heads/${work}`], { cwd });
       if (pushed.code === 0) break;
       tip = tipNow();
-      // The push arrived and only its answer was lost.
-      if (tip === head) break;
+      // The push arrived and only its answer was lost, whatever was pushed on it since.
+      if (tip !== null && within(head, tip)) break;
       if (!news(tip)) throw failed(`the push of the bundle to ${work} failed`, pushed.stderr);
       refused = true;
     }

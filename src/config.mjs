@@ -349,7 +349,7 @@ function parseSerialPaths(file, v) {
 }
 
 // When the worker bundles by itself; null when the project does not say, and then it never does.
-// incomingGate is what a bundle runs after it merged a work branch that moved under its gate
+// incomingGate is what a bundle runs after it was built again on a work branch that moved under its gate
 // (empty: the full gate), maxPushRetries how often one bundle does that; 0 is never.
 function parseBundle(file, v) {
   if (v === undefined) return null;

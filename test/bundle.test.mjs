@@ -511,6 +511,19 @@ test("a push that reached the origin and reported a failure counts as pushed, an
   assert.equal(state(lost, id), "landed");
   assert.deepEqual(wipRefs(lost), []);
 
+  // The same, and someone pushed on the bundle before lk looked: the bundle is in the work branch.
+  const under = world();
+  const below = review(under, "one.txt");
+  const late = meanwhile(under.env, [[{ file: "late.txt" }]]);
+  const thenMore = `"push origin "[0-9a-f]*":refs/heads/main") "$REAL" "$@"; ${late}; echo 'fatal: the remote end hung up unexpectedly' >&2; exit 1;;`;
+  const u = lkIn(under.env, under.lane, ["bundle"], "a", { PATH: fakeGit(under, thenMore) });
+  assert.equal(u.status, 0, u.stderr);
+  assert.deepEqual(firstParents(under, "main~2..main"), ["add late.txt", `bundle: ${below}`]);
+  assert.equal(u.stdout.trim(), `bundle ${tip(under, "main~1").slice(0, 7)} on main: 1 task(s) landed (${below}) after 1 gate run(s)`);
+  assert.match(item(under, below), new RegExp(`landed commits=${tip(under, "main~2")}\\.\\.${tip(under, "main~1")} `));
+  assert.equal(state(under, below), "landed");
+  assert.deepEqual(wipRefs(under), []);
+
   const noFetch = '"fetch --quiet origin +refs/heads/main:"*) echo "fatal: unable to access the origin" >&2; exit 128;;';
   const blind = world();
   const landed = review(blind, "one.txt");

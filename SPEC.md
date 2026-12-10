@@ -983,8 +983,8 @@ after the tasks it needs.
    branch that moved**, below). Each bundle is one commit on the first-parent line of the
    work branch, so it can be reverted alone. When the push fails, no task lands, and the
    message says where the gated commit is. A push that reports a failure has still arrived
-   when the fetch after it shows the bundle commit as the tip of the work branch, and then
-   the bundle goes on.
+   when the fetch after it shows the bundle commit in the work branch, at its tip or under
+   commits pushed since, and then the bundle goes on.
 7. Mark each taken task `landed`, with `commits=<the tip the bundle commit is built
    on>..<bundle commit>` and `bundle <commit> of <n> task(s)` in the run record, and delete
    its review branch. Then delete the ref under `refs/wip`; a deletion that fails is a
