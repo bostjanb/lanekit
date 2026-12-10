@@ -43,7 +43,7 @@ test("the window holds tasks that reached review or landed since the date, once 
   ]);
   assert.deepEqual(resultsModel(s, new Date(NOW.getTime() - 24 * 3600000), NOW).map((t) => t.id), ["DEMO-0001", "DEMO-0002"]);
   const rows = resultsModel(s, new Date(NOW.getTime() - 24 * 3600000), NOW);
-  assert.deepEqual(rows[0], { id: "DEMO-0001", title: "task 1", state: "landed", checks: { passed: 2, total: 2 }, questions: 0, gaps: 0, unverified: 0, needs: [], noResult: false });
+  assert.deepEqual(rows[0], { id: "DEMO-0001", title: "task 1", state: "landed", verdict: null, checks: { passed: 2, total: 2 }, questions: 0, gaps: 0, unverified: 0, needs: [], noResult: false });
 });
 
 test("--since takes dates, date-times and durations and refuses anything else", () => {
@@ -166,6 +166,28 @@ test("skipped tests show in the checks column and are not a need; a shortfall be
   const json = JSON.parse(lkOk(env, ["results", "--since", "1d", "--all", "--json"]));
   assert.deepEqual(json.tasks[0].checks, { passed: 740, total: 743, skipped: 3 });
   assert.deepEqual(json.tasks[0].needs, []);
+});
+
+test("a row holds the verdict of its result before the checks; a result without one prints as before", () => {
+  const s = state([
+    task(1, { state: "review", review_at: hoursAgo(2) }, "\n## Result\n\nverdict: fix\nbuilt: x\nchecks: node --test: 740/743, 3 skipped\nfindings: a.txt:3 off by one\nnotes: Some prose.\n"),
+    task(2, { state: "review", review_at: hoursAgo(2) }, "\n## Result\n\nbuilt: x\nchecks: node --test: 740/743, 3 skipped\n"),
+    task(3, { state: "review", review_at: hoursAgo(2) }, "\n## Result\n\nverdict: perhaps\nbuilt: x\n"),
+  ]);
+  const rows = resultsModel(s, new Date(NOW.getTime() - 24 * 3600000), NOW);
+  assert.deepEqual(rows.map((t) => [t.verdict, t.checks, t.needs]), [["fix", { passed: 740, total: 743, skipped: 3 }, []], [null, { passed: 740, total: 743, skipped: 3 }, []], [null, null, []]]);
+  const env = setup();
+  const file = path.join(env.proj, "r.txt");
+  for (const [id, text] of [["DEMO-0001", "verdict: pass\nbuilt: ok\nchecks: unit: 2/2\n"], ["DEMO-0002", "built: ok\nchecks: unit: 2/2\n"]]) {
+    lkOk(env, ["new", "task", "--title", "t"]);
+    lkOk(env, ["claim", id]);
+    fs.writeFileSync(file, text);
+    lkOk(env, ["done", id, "--result-file", "r.txt"]);
+  }
+  const lines = lkOk(env, ["results", "--since", "1d", "--all"]).split("\n");
+  assert.equal(lines[1], "DEMO-0001  review  t  verdict pass  checks 2/2  questions 0  gaps 0  unverified 0");
+  assert.equal(lines[2], "DEMO-0002  review  t  checks 2/2  questions 0  gaps 0  unverified 0");
+  assert.deepEqual(JSON.parse(lkOk(env, ["results", "--since", "1d", "--all", "--json"])).tasks.map((t) => t.verdict), ["pass", null]);
 });
 
 test("the team report line of a landed task shows the skipped tests of its result", () => {

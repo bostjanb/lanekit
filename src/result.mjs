@@ -1,9 +1,14 @@
 import { FrontmatterError, formatLine, parseLine } from "./frontmatter.mjs";
 import { Refused } from "./errors.mjs";
 
-export const SECTIONS = ["built", "checks", "proven", "gaps", "questions", "attack", "unverified"];
+export const SECTIONS = ["built", "checks", "proven", "gaps", "questions", "attack", "unverified", "findings"];
+export const VERDICTS = ["pass", "fix", "block"];
+export const NOTES_LIMIT = 4000;
 const LISTS = SECTIONS.filter((s) => s !== "checks" && s !== "questions");
 const MODIFIERS = ["blocks", "waits_on"];
+const KEYS = [...SECTIONS, "verdict", ...MODIFIERS];
+// The name a line opens with, whatever its case and the whitespace before it.
+const NAMED = /^\s*([A-Za-z_][A-Za-z0-9_-]*):/;
 const CHECK = /^(.+?): (\d+)\/(\d+)(?:, (\d+) skipped)?$/;
 
 const checkOf = (m) => ({ name: m[1], passed: Number(m[2]), total: Number(m[3]), ...(Number(m[4]) > 0 ? { skipped: Number(m[4]) } : {}) });
@@ -14,23 +19,42 @@ const ITEM_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const flat = (s) => s.replace(/\s+/g, " ").trim();
 
 export function emptyResult() {
-  return { built: [], checks: [], proven: [], gaps: [], attack: [], unverified: [], questions: [] };
+  return { verdict: null, built: [], checks: [], proven: [], gaps: [], attack: [], unverified: [], findings: [], questions: [], notes: [] };
 }
 
 export function parseResult(text, file = "<result>") {
   const issues = [];
+  const warnings = [];
   const result = emptyResult();
+  const notes = [];
   let last = null;
   text.split("\n").forEach((raw, i) => {
     if (raw.trim() === "") return;
     const err = (msg) => issues.push(`${file}:${i + 1}: ${msg}`);
+    // A line that names a section, verdict or a modifier is never a note: when it does not
+    // parse, a failing check or a verdict would be lost without a word.
+    const named = NAMED.exec(raw);
+    const name = named ? named[1].toLowerCase() : null;
+    const known = KEYS.includes(name);
+    if (known && named[0] !== `${name}:`) {
+      last = null;
+      err(`"${name}:" must be in lower case and start the line, got "${flat(raw)}"`);
+      return;
+    }
     let key;
     let value;
     try {
       [key, value] = parseLine(raw);
     } catch (e) {
       if (!(e instanceof FrontmatterError)) throw e;
-      err(e.message);
+      last = null;
+      if (known) err(e.message);
+      else notes.push(flat(raw));
+      return;
+    }
+    if (!known) {
+      last = null;
+      notes.push(flat(raw));
       return;
     }
     const values = (Array.isArray(value) ? value : [value]).map(flat);
@@ -46,8 +70,11 @@ export function parseResult(text, file = "<result>") {
       return;
     }
     last = null;
-    if (!SECTIONS.includes(key)) {
-      err(`unknown section ${key}; the sections are ${SECTIONS.join(", ")}`);
+    if (key === "verdict") {
+      if (Array.isArray(value)) err("verdict takes one value, not a list");
+      else if (!VERDICTS.includes(values[0])) err(`verdict "${values[0]}" is not one of ${VERDICTS.join(", ")}`);
+      else if (result.verdict !== null) err("duplicate verdict");
+      else result.verdict = values[0];
       return;
     }
     for (const v of values) {
@@ -66,19 +93,26 @@ export function parseResult(text, file = "<result>") {
       } else result[key].push(v);
     }
   });
-  if (issues.length === 0 && SECTIONS.every((k) => result[k].length === 0)) issues.push(`${file}: the result has no entries`);
-  return { issues, result };
+  // The limit is on the notes joined by one line break each; a note holds no line break.
+  const given = notes.join("\n");
+  const cut = given.length > NOTES_LIMIT;
+  result.notes = given.slice(0, NOTES_LIMIT).split("\n").filter((n) => n !== "");
+  if (notes.length) warnings.push(`${file}: ${cut ? `${result.notes.length} of ${notes.length}` : notes.length} line(s) outside the result grammar kept as notes${cut ? `, cut to ${NOTES_LIMIT} characters (${given.length} given)` : ""}`);
+  if (issues.length === 0 && result.verdict === null && result.notes.length === 0 && SECTIONS.every((k) => result[k].length === 0)) issues.push(`${file}: the result has no entries`);
+  return { issues, warnings, result };
 }
 
 const entry = (key, v) => (/^[["]/.test(v) || v !== v.trim() ? formatLine(key, v) : `${key}: ${v}`);
 
 export function canonical(result, questionIds = []) {
   const lines = [];
+  if (result.verdict) lines.push(`verdict: ${result.verdict}`);
   for (const key of SECTIONS) {
     if (key === "checks") for (const c of result.checks) lines.push(entry("checks", `${c.name}: ${c.passed}/${c.total}${skippedOf(c) ? `, ${c.skipped} skipped` : ""}`));
     else if (key === "questions") result.questions.forEach((q, i) => lines.push(entry("questions", `${questionIds[i]} ${q.text}`)));
     else for (const v of result[key]) lines.push(entry(key, v));
   }
+  for (const v of result.notes) lines.push(entry("notes", v));
   return lines.join("\n");
 }
 
@@ -99,7 +133,10 @@ export function readStored(body) {
       continue;
     }
     if (typeof value !== "string") continue;
-    if (key === "checks") {
+    if (key === "verdict") {
+      if (VERDICTS.includes(value)) result.verdict = value;
+    } else if (key === "notes") result.notes.push(value);
+    else if (key === "checks") {
       const c = CHECK.exec(value);
       if (c) result.checks.push(checkOf(c));
     } else if (key === "questions") {

@@ -1,10 +1,8 @@
 ## The loop
 
-The session hook prints `lk status --brief` when you start in a lane: where you are, what
-you hold, what is next. Do not read the full status to find your task.
-
-You work in a lane: a persistent clone of the project. The plan lives in a store that
-only `lk` may change. One task at a time:
+The session hook prints `lk status --brief` when you start in a lane: where you are, what you hold,
+what is next. Do not read the full status to find your task. You work in a lane: a persistent clone
+of the project. The plan lives in a store that only `lk` may change. One task at a time:
 
 1. Pick: `lk next` lists what may start. `lk next -n 3`
 2. Read: `lk brief DEMO-0003` prints everything you need for the task, in one document.
@@ -24,8 +22,10 @@ only `lk` may change. One task at a time:
 
 ## The result file
 
-One `section: value` per line. Sections: `built`, `checks`, `proven`, `gaps`,
-`questions`, `attack`, `unverified`. A section may repeat.
+One `section: value` per line; a section may repeat. Sections: `built`, `checks`, `proven`, `gaps`,
+`questions`, `attack`, `unverified`; a reviewer adds `verdict: pass`, `fix` or `block` (once) and
+`findings`. Any other line is kept as a note and `lk done` warns (4000 characters in all, the rest
+is cut). An indented, capitalised or malformed section line (`checks: 3 of 4`) is an error.
 
 ```
 built: the CSV reader and its header check

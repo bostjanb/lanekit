@@ -33,9 +33,9 @@ export function readResultFile(file) {
   } catch (e) {
     throw new UsageError(`${file}: ${e.message}`);
   }
-  const { issues, result } = parseResult(text, file);
+  const { issues, warnings, result } = parseResult(text, file);
   if (issues.length) throw new UsageError(issues.join("\n"));
-  return result;
+  return { ...result, warnings };
 }
 
 function withResult(state, rec, doc, user) {
@@ -109,7 +109,7 @@ export function markDone(store, id, actor, { landed: landedWanted, commits, resu
     for (const r of extra.extra) writes[r.file] = recordText(r);
     if (extra.ids.length) writes["counters.json"] = countersText(extra.counters);
     const openGaps = landed ? stillOpen(state, asList(rec.fm.closes)) : [];
-    const warnings = [];
+    const warnings = [...(resultDoc?.warnings ?? [])];
     if (!landed && head && asList(state.config.precheck).length && !hasPassed(rec, head)) warnings.push(`${id} has no passing precheck for HEAD ${head.slice(0, 7)}; run lk precheck`);
     return { writes, message: `done(${id}): ${noteText !== undefined ? one(noteText) : rec.fm.title}`, result: { to, openGaps, questions: extra.ids, reused: extra.reused, red, warnings } };
   });

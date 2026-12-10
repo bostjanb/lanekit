@@ -2437,13 +2437,31 @@ ignored. A section may repeat; each line, or each element of an inline list, is 
 | `questions` | the question text; a `blocks: <id>` and a `waits_on: <name>` line directly after one `questions` line belong to it |
 | `attack` | what a reviewer should attack first |
 | `unverified` | what was not verified |
+| `verdict` | a reviewer's verdict: `pass`, `fix` or `block`; at most once |
+| `findings` | a reviewer's finding |
 
-An unknown section, a `checks` entry that does not parse, an empty entry, a modifier that
-does not follow a single `questions` line, an unknown or self-referencing `blocks` target and
-an empty file are errors reported as `<file>:<line>: <message>`; nothing is written.
+A line outside this grammar (an unknown section, text that is not `key: value`) is kept as a
+note, its runs of whitespace made one space: stored as `notes: <text>` under `## Result`, in
+order. The notes hold up to 4000 characters in all, counting their text and one line break
+between two notes; the rest is cut, in the middle of a line or between two lines. `lk done`
+prints `warning: <file>: N line(s) outside the result grammar kept as notes`, or, when it
+cut, `warning: <file>: K of N line(s) outside the result grammar kept as notes, cut to 4000
+characters (M given)`: K lines are stored, the cut one included, and M characters were given.
+The warning is in the JSON `warnings`. A file of notes alone is valid.
+
+A line that starts with the name of a section, `verdict`, `blocks` or `waits_on` and a
+colon is never a note, whatever the case of the name and the whitespace before it. It is an
+error when the name is not in lower case at the start of the line (`  checks: unit: 1/4`,
+`Checks: unit: 1/4`) and when the line is malformed (no space after the colon, an
+unterminated list or quote, a bad escape). A `checks` entry that does not parse, a `verdict`
+that is not one of the three, is a list or is given twice, an empty entry, a modifier that
+does not follow a single `questions` line, an unknown or self-referencing `blocks` target
+and an empty file are errors too. An error is reported as `<file>:<line>: <message>`;
+nothing is written.
 
 The result is stored under `## Result` in the item body (before `## Runs`), in the same line
-grammar, sections in the order above. A later result replaces the section. Each question
+grammar, in this order: `verdict`, then the sections of the table above without `verdict`,
+then `notes`. A later result replaces the section. Each question
 becomes an open question item in the same store commit as the state change; `waits_on`
 defaults to the machine `user`, and with `blocks` the target item gets the question in
 `depends_on`. The stored line is `questions: <id> <text>`. An entry that repeats a question
@@ -2456,7 +2474,8 @@ task's stored result; otherwise the entry files a new open question with the who
 included, so a follow-up to an answer reaches the owner. An entry without
 leading ids whose text equals that of an open question in the task's stored result reuses that
 question. `blocks` adds the reused id to the target. `lk show --json` gains `result`
-(`null` without a section). The run line (2.4) gets
+(`null` without a section; in it `verdict` is `null` and `findings` and `notes` are empty
+when the stored result has none). The run line (2.4) gets
 `result=<N> built, checks <p>/<t>[ (<n> skipped)]` unless `--result <text>` is given, which
 wins; `--result` alone keeps working.
 
@@ -2468,6 +2487,8 @@ refuse an item with `result_red` (exit 2, `DEMO-0001 has a red result (failing c
 Readers: the dashboard **Now** row of a `review` task shows `red`, the number of open
 questions and `unverified` when the `unverified` section is not empty; the team report adds
 `built` and `checks` to each delivered item; the client report shows nothing from results.
+`lk brief` shows the verdict, the findings and the notes (13.2); `lk results` shows the
+verdict (13.4).
 
 ### 13.2 `lk brief`
 
@@ -2482,9 +2503,10 @@ order; an empty section is left out:
    (`integrationBranch` when no `landBranch`), or `origin/review/<base>` when the task is
    stacked; an open task whose open dependencies are all in review also names the stacked
    base. A review task shows `origin/review/<id>` and the last recorded commit range.
-3. **Result of the builder**, only for a `review` task: the stored result (13.1) with the
-   `attack` entries first, then `unverified`, `built`, `checks` (failing ones marked `red`),
-   `proven`, `questions` with their current state, `gaps`. Without a structured result:
+3. **Result of the builder**, only for a `review` task: the stored result (13.1) with
+   `Verdict: <verdict>` and `findings` first, then the `attack` entries, then `unverified`,
+   `built`, `checks` (failing ones marked `red`), `proven`, `questions` with their current
+   state, `gaps`, `notes`. Without a structured result:
    `No structured result. Run line: <result=...>`.
 4. **Plan context**: plan id, title, `summary`, `exit`; the task's phase and its position;
    the other tasks of that phase (not dropped, at most 15).
@@ -2550,7 +2572,9 @@ recorded)` when none of them has a structured result or `(M with no result recor
 some do not. `--all` lists the clean tasks as well, a clean one without a result ending in
 `(no result recorded)`, and leaves out the last line. JSON: `{ since, needsAttention, clean,
 cleanWithoutResult, tasks }`, `tasks` being the printed rows with `needs` as codes and
-`noResult` true for a task without a structured result.
+`noResult` true for a task without a structured result. The line of a task whose result has
+a verdict (13.1) holds `verdict <verdict>` before `checks`; each JSON row holds `verdict`,
+`null` without one.
 
 ### 13.5 `lk exclusive` and heavy commands
 
