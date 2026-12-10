@@ -947,6 +947,58 @@ function ownWords(stderr) {
 const BUNDLE_POLL_MS = 1000;
 // How long the worker waits for the store lock to write `idle` once its bundle has ended.
 const IDLE_WAIT_MS = 10000;
+const IDLE_POLL_MS = 250;
+// How long the worker leaves the store lock alone after a write of its own: twice the time
+// between two looks of a bundle that waits for it (lock.mjs), and less than a poll.
+const TURN_MS = 500;
+
+// The writer of a lane's record while its bundle runs (SPEC 7.3): record(text) is one try and
+// says whether the write is settled.
+//   true   nothing is left to do: the record says `text`, or the write failed and was logged
+//   false  the write waits for a later call: the store lock is held, or a try is not due
+// The bundle writes the same store checkout, so `take()` tries the store lock ({ release } or
+// { holder }) and a held one puts the write off, with one log line per write that waits. After
+// a write of its own the worker leaves the lock alone for TURN_MS, so a bundle that waits for
+// it gets it first: a timer that a slow write held up fires again at once. After a write that
+// failed it tries no sooner than a heartbeat interval later, as a tick does: each try is a
+// push made under the lock. `last` is the write after the bundle has ended, which waits for
+// neither. `due(text)` says whether there is something to write, `write(text)` writes it.
+export function bundleRecorder({ heartbeatSec, due, take, write, log, now = Date.now }) {
+  let putOff = false;
+  let notBefore = 0;
+  return (text, { last = false } = {}) => {
+    try {
+      if (!due(text)) return true;
+      if (!last && now() < notBefore) return false;
+      const lock = take(text);
+      if (!lock.release) {
+        if (!putOff) log(`activity write put off: ${waitingLine(lock.holder)}`);
+        putOff = true;
+        return false;
+      }
+      putOff = false;
+      try {
+        write(text);
+      } finally {
+        lock.release();
+      }
+      notBefore = now() + TURN_MS;
+    } catch (e) {
+      notBefore = now() + heartbeatSec * 1000;
+      log(`activity write failed: ${e.message.split("\n")[0]}`);
+    }
+    return true;
+  };
+}
+
+// Tries `once()` every `pollMs` until it says true or `waitMs` have passed; whether it did.
+export async function retried(once, waitMs, pollMs, { now = Date.now, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) } = {}) {
+  for (const end = now() + waitMs; ; ) {
+    if (once()) return true;
+    if (now() >= end) return false;
+    await sleep(pollMs);
+  }
+}
 
 // One lk bundle in the lane, as a process of its own, so a gate does not hold the worker. The
 // lane's heartbeat follows the bundle (SPEC 7.3, 8.10): `bundle gate <n>/<maxGates>: <ids>`
@@ -965,30 +1017,19 @@ export async function bundleTick(ctx) {
     throw e;
   }
   const heartbeatSec = ctx.machine.runner.heartbeatSec;
-  const log = (message) => appendLog(files.log, `${new Date().toISOString()} ${message}`);
-  let putOff = false;
-  // Writes the lane's record when it changed or its heartbeat is due. False when the store
-  // lock is held and the write waits for the next call; a write that fails is logged.
-  const record = (text) => {
+  // From a timer, where nothing catches: a log that cannot be written must not end the worker.
+  const log = (message) => {
     try {
-      if (!Object.keys(activityWrites(ctx.store.dir, ctx.actor, text, { heartbeatSec, force: false })).length) return true;
-      const lock = tryLock(home, storeLockName(project.project), { actor: ctx.actor, command: `lk run: activity ${text}`, since: new Date().toISOString() }, { log });
-      if (!lock.release) {
-        if (!putOff) log(`activity write put off: ${waitingLine(lock.holder)}`);
-        putOff = true;
-        return false;
-      }
-      putOff = false;
-      try {
-        setActivity(ctx.store, ctx.actor, text, { heartbeatSec });
-      } finally {
-        lock.release();
-      }
-    } catch (e) {
-      log(`activity write failed: ${e.message.split("\n")[0]}`);
-    }
-    return true;
+      appendLog(files.log, `${new Date().toISOString()} ${message}`);
+    } catch {}
   };
+  const record = bundleRecorder({
+    heartbeatSec,
+    due: (text) => Object.keys(activityWrites(ctx.store.dir, ctx.actor, text, { heartbeatSec, force: false })).length > 0,
+    take: (text) => tryLock(home, storeLockName(project.project), { actor: ctx.actor, command: `lk run: activity ${text}`, since: new Date().toISOString() }, { log }),
+    write: (text) => setActivity(ctx.store, ctx.actor, text, { heartbeatSec }),
+    log,
+  });
   // Whether the lane's record may name the bundle, so that it must say `idle` at the end.
   let shown = false;
   const follow = () => {
@@ -1002,7 +1043,7 @@ export async function bundleTick(ctx) {
     const r = await exec([process.execPath, process.argv[1], "bundle"], { cwd: lane.path, env: { ...process.env, ...ctx.env } });
     clearInterval(beat);
     // The bundle is gone, and a lock it left is taken over; another writer is waited for.
-    for (const end = Date.now() + IDLE_WAIT_MS; shown && !record("idle") && Date.now() < end; ) await new Promise((resolve) => setTimeout(resolve, 250));
+    if (shown) await retried(() => record("idle", { last: true }), IDLE_WAIT_MS, IDLE_POLL_MS);
     shown = false;
     appendLog(files.log, `${new Date().toISOString()} lk bundle -> ${r.code}\n${r.stdout}${r.stderr}`);
     if (r.code !== 0) return { status: "error", note: `lk bundle: ${ownWords(r.stderr) || `exit ${r.code}`}` };
@@ -1011,7 +1052,7 @@ export async function bundleTick(ctx) {
   } finally {
     clearInterval(beat);
     // A worker that was stopped ends its bundle with it: one try, without a wait.
-    if (shown) record("idle");
+    if (shown) record("idle", { last: true });
     release();
   }
 }

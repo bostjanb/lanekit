@@ -13,6 +13,7 @@ import { hostBeats, hostSilentWrites, silentHosts, syncPortfolioAsync, writeLoca
 import { runFiles } from "../journal.mjs";
 import { claimedTasks, laneBusy, machineClaims, ownCheckout, requireKey, workerLane } from "../lanes.mjs";
 import { readProfile, useProfile } from "../profile.mjs";
+import { bundleNow } from "../bundle.mjs";
 import { bundleLane, bundleTick, laneKind, runnerIn, tick, workerTasks, workingPhase } from "../runner.mjs";
 import { checkPlans, checkProjects, lacksOf, makeScope, plansOf } from "../run-scope.mjs";
 import { createStore } from "../store.mjs";
@@ -375,8 +376,11 @@ const resumesTick = (home, project, lane, held) => fs.existsSync(runFiles(home, 
 // come would write the same phase again and each write is a store commit and a push. Only a
 // working phase in a lane nothing resumes, as a killed tick left it, and a lane without a
 // record get the phase true for a lane without a tick: `paused: <reason>` while the machine or
-// the project is paused here, else `idle`, with a new `since`. All of a pass's writes go in
-// one store commit.
+// the project is paused here, else `idle`, with a new `since`. A lane that bundles holds no
+// claim, so a record that names a phase of a bundle is looked at whatever the claims are: it
+// is left alone while the bundle runs (its record under runs/ is of a live process, SPEC 7.3)
+// and replaced when the bundle is gone, as one whose worker was killed during a gate. All of
+// a pass's writes go in one store commit.
 function keepHeartbeats(c, view, worked) {
   const { machine, project, store, home } = c;
   const state = store.load({ strict: false });
@@ -386,18 +390,26 @@ function keepHeartbeats(c, view, worked) {
   const actors = new Set(lanes.map((l) => laneActor(machine, l)));
   const loose = claimedTasks(state, (by) => by === machine.machine || (by.startsWith(`${machine.machine}:`) && !actors.has(by))).length > 0;
   const writes = {};
+  let ended = 0;
   for (const lane of lanes) {
     const actor = laneActor(machine, lane);
     const old = readActivity(store.dir, machine.machine, lane.name);
     const held = claimedTasks(state, (by) => by === actor).length > 0;
-    if (!held && !(loose && old)) continue;
+    const bundled = Boolean(old) && old.activity.startsWith("bundle ");
+    if (bundled && bundleNow(home, project.project, lane.name) !== null) continue;
+    const kept = held || (loose && Boolean(old));
+    if (!kept && !bundled) continue;
     const resumes = worked && fs.existsSync(expandHome(lane.path)) && resumesTick(home, project, lane, held);
-    const kept = old && (resumes || !workingPhase(old.activity)) ? old.activity : phase;
-    const write = activityWrites(store.dir, actor, kept, { heartbeatSec: machine.runner.heartbeatSec, force: false });
-    if (Object.keys(write).length && !runnerIn(home, project, lane)) Object.assign(writes, write);
+    const text = old && !bundled && (resumes || !workingPhase(old.activity)) ? old.activity : phase;
+    const write = activityWrites(store.dir, actor, text, { heartbeatSec: machine.runner.heartbeatSec, force: false });
+    if (!Object.keys(write).length || runnerIn(home, project, lane)) continue;
+    Object.assign(writes, write);
+    if (!kept) ended += 1;
   }
-  if (!Object.keys(writes).length) return;
-  const message = `heartbeat(${machine.machine}): ${Object.keys(writes).length} lane(s) holding claims`;
+  const count = Object.keys(writes).length;
+  if (!count) return;
+  const what = [count > ended ? `${count - ended} lane(s) holding claims` : null, ended ? `${ended} lane(s) whose bundle is gone` : null].filter(Boolean).join(", ");
+  const message = `heartbeat(${machine.machine}): ${what}`;
   createStore(project, home).write(() => ({ writes, message, result: null }));
 }
 

@@ -278,6 +278,7 @@ All under `$LANEKIT_HOME`:
   and `"sessionTier": { "<project>": "<tier>" }`, the `--tier` of the last `lk claim` or
   `lk start` per project (9.4).
 - `locks/land-<project>.lock` (7), `locks/run-<project>-<lane>.lock`, `locks/store-<project>.lock` (7.3): lock files holding a pid (see 4.4).
+- `runs/<project>/<lane>.bundle.json`: what the bundle that runs in the lane does now (7.3).
 - `runs/<project>/<lane>.json`: runner journal. It names the `agent` that wrote it (absent: `claude-code`); a journal of another agent than the selected one is refused. `.outcome.json`: outcome file. `.result`: the agent's result file (13.1). `.log`:
   appended log (see 8.2).
 
@@ -285,7 +286,9 @@ Tests set `LANEKIT_HOME` and `LANEKIT_MACHINE` to temporary paths and use local 
 repositories as remotes. `LANEKIT_FRESH_SEC` (default 30, 4.1), `LANEKIT_SLOW_SYNC_SEC`
 (default 5, 4.1) and `LANEKIT_GIT_TIMEOUT_SEC` (default 120, 4.1) tune the sync; tests set the
 first to 0. `LANEKIT_STORE_WAIT_SEC` (default 300, 7.3) is how long a bundle waits for the
-store lock.
+store lock: a number of seconds above 0, read as `LANEKIT_GIT_TIMEOUT_SEC` is (4.1) with 0
+refused as well, `LANEKIT_STORE_WAIT_SEC must be a number of seconds above 0, not "<value>"`
+(exit 1).
 
 ## 2. Item model and states
 
@@ -1094,16 +1097,40 @@ write there too.
   for <holder>`;
 - the end: `pushed <sha> to <work>: <ids> after <n> gate run(s)`, with ` and <k> after a
   move` when there were any, `nothing landed after <n> gate run(s)`, or `stopped: <the
-  refusal>`.
+  refusal>`;
+- after a push, the commands of `bundle.after` when there are any: `after start: <ids>`,
+  then `after done in <s>s` or `after failed in <s>s: <the command that failed>`.
 
-While it runs, `<LANEKIT_HOME>/runs/<project>/<lane>.bundle.json`, `{ "pid", "activity",
-"ids", "since" }`, holds what it does now: `bundle merging <ids>`, `bundle gate
-<n>/<maxGates>: <ids>` for each gate run (`bundle gate on <work> without any task` for that
-one), `bundle landing <ids>` from the gated commit to the last task marked landed, and
-`bundle incoming gate after move <k>/<maxPushRetries>: <ids>` (or `full gate ...`) while
-the gate after a move runs. The bundle deletes the file when it ends; a file whose process
-is gone is not read. `lk status` shows a bundle in a lane of this machine under "Now" and
-in the lane's row, in its text only (9.4).
+An entry is one line: a command or an output of several lines is written with its lines
+joined by ` / `, as the lines of a refusal are.
+
+While it runs, `<LANEKIT_HOME>/runs/<project>/<lane>.bundle.json` holds what it does now,
+`{ "pid", "start", "boot", "phase", "ids", "activity", "since" }`:
+
+- `phase` is the words before the tasks: `bundle merging`, `bundle gate <n>/<maxGates>:`
+  for each gate run (`bundle gate on <work> without any task:` for that one), `bundle
+  landing` from the gated commit to the last task marked landed, `bundle incoming gate
+  after move <k>/<maxPushRetries>:` (or `full gate ...`) while the gate after a move runs,
+  and `bundle after:` while the commands of `bundle.after` run.
+- `ids` is every task the phase is about.
+- `activity` is the two on one line with the first three tasks at most, `bundle gate 2/4:
+  <id>, <id>, <id> and <k> more`, so the lane's heartbeat and its row stay short for a
+  bundle of any size; a phase without a task loses its colon. The log names every task.
+- `pid`, `start` and `boot` name the process as a lock does (4.4), `start` and `boot` where
+  the system gives them.
+
+The bundle deletes the file when it ends. A file is read only as the record of the process
+that wrote it: one whose pid is gone, whose pid started at another time (within the 2
+seconds of 4.4) or before the last boot, or that does not say when its writer started
+where that can be read, is not read, and neither is a file that is not such a record. Its
+texts are read as one line each. `lk status` shows a bundle in a lane of this machine
+under "Now" and in the lane's row, in its text only (9.4).
+
+Neither the log nor the record can stop a bundle or change how it ends. A write of either
+that fails, as for a log that is read-only, is left out, and a bundle that ends by itself
+says so once among its warnings: `warning: the bundle's log or record could not be written
+(<error>), so the lane log and lk status miss some or all of this bundle`. A bundle that
+stops prints its refusal alone.
 
 **The store lock.** A bundle that the worker started runs beside it, and both write the
 project's store checkout: the bundle when it sends a task back or marks one landed, the
@@ -1112,14 +1139,24 @@ and two at once can take each other's files into the wrong commit or fail each o
 push. So each of the two makes these writes under the lock
 `<LANEKIT_HOME>/locks/store-<project>.lock`, held for one write at a time:
 
-- The bundle waits for it, up to `LANEKIT_STORE_WAIT_SEC` seconds (default 300). Past that
-  it stops (exit 2): before the push with `the store lock stayed held (lk gave up after
-  <s>s waiting for <holder>), so <id> was not sent back and nothing was pushed; run lk
-  bundle again`, after it with `..., so the bundle <sha> is on <work> without these tasks
-  marked landed: <ids>; lk reconcile --apply marks them`.
+- The bundle waits for it, up to `LANEKIT_STORE_WAIT_SEC` seconds (default 300; 1.5), which
+  it reads before it does anything, so a value that is refused never stops a bundle after
+  its push. For a task it sends back the lock covers the store write alone, not the pushes
+  that move the review branch after it. Past the wait it stops (exit 2): before the push
+  with `the store lock stayed held (lk gave up after <s>s waiting for <holder>), so <id>
+  was not sent back and nothing was pushed; run lk bundle again`, after it with `..., so
+  the bundle <sha> is on <work> without these tasks marked landed: <ids>; lk reconcile
+  --apply marks them; their review branches stay on origin (lk reconcile --apply deletes
+  them only with branches.deleteMerged, once the base branch holds them), and so does
+  <ref>, which nothing deletes: git push origin :<ref> does`, where `<ref>` is the ref
+  kept under `refs/wip` for the gated commit (left out when none was kept).
 - The worker does not wait: while the lock is held it puts the heartbeat off to its next
   look, a second later, and logs `activity write put off: waiting for <holder>` once for a
-  write that waits.
+  write that waits. After a write of its own it leaves the lock alone for half a second,
+  so a bundle that waits for it, and looks four times a second, gets it before the worker
+  takes it again. A write that fails is logged, `activity write failed: <reason>`, and
+  tried again no sooner than a heartbeat interval later, as a tick does it (8.10): each
+  try is a push made under the lock the bundle needs.
 - A lock whose holder is gone is taken over at once, with one line (4.4).
 
 Only these two take the lock. Any other `lk` that syncs or writes the same store checkout
@@ -1150,8 +1187,11 @@ bundle gate is its full gate. While its bundle runs, the worker reads the bundle
 writes the record when the `activity` changed or the heartbeat is due, under the store lock
 (above), so a gate of hours keeps its heartbeat and `lk worker status` reads `worker:
 working` with `<lane>: bundle gate <n>/<maxGates>: <ids>, heartbeat <age> ago`. When the
-bundle ends the worker writes `idle`, for which it waits up to ten seconds for the lock,
-and appends the output of `lk bundle` to the lane's log.
+bundle ends the worker writes `idle`, for which it tries the lock every quarter of a
+second for up to ten seconds and does not wait out a write that failed before, and
+appends the output of `lk bundle` to the lane's log. A worker that is killed while its
+bundle runs leaves the record at the bundle's phase; the next pass of a worker replaces it
+once the bundle is gone (8.10).
 
 ### 7.4 Migration chains
 
@@ -1631,10 +1671,17 @@ heartbeats, and its `since` does not move. A working phase (`building <id>`, `re
 tick left it or one that ended unfinished before a pause, and a lane without a record are written
 at once with the phase true for a lane without a tick: `paused: <reason>` (`paused` without a
 reason) while the machine, or the project on this host (10.6), is paused, else `idle`, with a new
-`since`. A kept phase does not follow a pause that begins or ends: a record that reads `idle`
+`since`. A lane that bundles holds no claim, so a lane whose record names a phase of a bundle
+(it starts with `bundle `) is looked at in every pass, whatever the machine's claims: while the
+bundle runs, which its `.bundle.json` says (7.3), the record is left as it is, and once the bundle
+is gone and no runner works in the lane it is written with `idle` or the pause. That is the
+record a worker leaves that was killed during a gate. No later pass resumes a bundle, so its
+phase is never kept. A kept phase does not follow a pause that begins or ends: a record that reads `idle`
 stays `idle` while the worker is paused, and one that reads `paused: <reason>` stays so after the
 resume, until a tick of that lane writes it. All of a pass's writes go in one store commit
-`heartbeat(<machine>): <n> lane(s) holding claims`. Not for a store whose remote is down (4.1). A
+`heartbeat(<machine>): <n> lane(s) holding claims`, which says `<n> lane(s) whose bundle is gone`
+for the lanes written only for that, after the others and a comma when it has both. Not for a
+store whose remote is down (4.1). A
 failure prints `lk run: <project>: heartbeat failed: <reason>` and the pass goes on; a commit
 whose push failed while the remote was out of reach stays in the checkout, since it writes only
 this machine's own records, and goes out with the next sync. So a host whose worker over every
@@ -1906,8 +1953,11 @@ runs, under "Now" and in its lane's row (below). Colour is used only on a termin
   names the `activity` and its age where a lane names its task, with the worker's heartbeat
   after it as for a task (`bundle gate 2/4: <ids> for 40m, heartbeat 2m ago`, or `bundle gate
   2/4: <ids> 40m` for a bundle no worker runs), and not `working, unclaimed`, which a lane
-  that bundles would read otherwise (9.6): it holds no claim and has merges in its tree. Bare
-  `lk`, `--brief`, `--json`, `lk ui` and the status page read only the worker's heartbeat;
+  that bundles would read otherwise (9.6): it holds no claim and has merges in its tree. The
+  row names as many of the first three tasks as leave room for the age and the heartbeat in
+  the width of the output, `<id> and <k> more`, and `<phase> <n> task(s)` when not one fits. Bare
+  `lk`, `--brief`, `--json`, `lk ui` and the status page read only the worker's heartbeat:
+  `lk status --json` during a bundle is the store's state, as it is without one;
 - **Plans**: the plans with work left, one line each: bar, percent, weights, in-flight
   count, who is waited on (or `N task(s) blocked`) and the plan title when it differs from
   the key. Active first, then by plan priority, then key; the plans with nothing eligible

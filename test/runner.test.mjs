@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseVmStat } from "../src/resources.mjs";
+import { bundleRecorder, retried } from "../src/runner.mjs";
 import { git, lk, lkIn, lkOk, lkOkIn, lkSpawn, makeLane, projectRepo, setup, storeDir, waitFor, writeMachine } from "./helpers.mjs";
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-claude.mjs");
@@ -1195,4 +1196,110 @@ test("a ready task that waited longer than bundle.maxWaitHours is bundled before
 
 test("bundle.maxWaitHours defaults to 24: a task ready 23 hours waits, one ready 25 hours is bundled", async () => {
   await overdueBundle({ min: 3 }, 23, 25);
+});
+
+// The writer of a lane's record while its bundle runs, with a clock, a store lock and a store
+// of the test's own: `at` is the time in milliseconds, `holder` who holds the lock, `fail`
+// whether a write fails.
+function recorderWorld({ heartbeatSec = 60 } = {}) {
+  const w = { at: 0, holder: null, fail: false, record: null, takes: 0, writes: [], log: [] };
+  w.record = bundleRecorder({
+    heartbeatSec,
+    due: (text) => text !== w.written,
+    take: () => {
+      w.takes += 1;
+      return w.holder ? { holder: w.holder } : { release: () => (w.released = (w.released ?? 0) + 1) };
+    },
+    write: (text) => {
+      if (w.fail) throw new Error("push failed\nfatal: no route");
+      w.written = text;
+      w.writes.push(text);
+    },
+    log: (line) => w.log.push(line),
+    now: () => w.at,
+  });
+  return w;
+}
+
+test("a bundle's heartbeat write that failed is tried again a heartbeat interval later, not at every poll", () => {
+  const w = recorderWorld({ heartbeatSec: 60 });
+  w.fail = true;
+  assert.equal(w.record("bundle gate 1/4: A"), true, "a failed write is settled for this poll");
+  assert.deepEqual(w.log, ["activity write failed: push failed"]);
+  assert.equal(w.released, 1, "the lock is given back after a write that failed");
+  for (w.at = 1000; w.at < 60000; w.at += 1000) assert.equal(w.record("bundle gate 1/4: A"), false);
+  assert.equal(w.takes, 1, "59 polls without a try");
+  // A new phase waits as well: each try is a push under the lock the bundle needs.
+  w.at = 59999;
+  assert.equal(w.record("bundle landing A"), false);
+  assert.equal(w.takes, 1);
+  w.at = 60000;
+  assert.equal(w.record("bundle landing A"), true);
+  assert.equal(w.takes, 2);
+  assert.deepEqual(w.log, ["activity write failed: push failed", "activity write failed: push failed"]);
+  w.fail = false;
+  w.at = 120000;
+  assert.equal(w.record("bundle landing A"), true);
+  assert.deepEqual(w.writes, ["bundle landing A"]);
+  // The write after the bundle has ended does not wait for the interval.
+  w.fail = true;
+  w.at = 121000;
+  assert.equal(w.record("bundle after: A"), true);
+  w.fail = false;
+  w.at = 121250;
+  assert.equal(w.record("idle"), false);
+  assert.equal(w.record("idle", { last: true }), true);
+  assert.deepEqual(w.writes, ["bundle landing A", "idle"]);
+});
+
+test("after a write of its own the worker leaves the store lock alone for half a second, and writes nothing that is not due", () => {
+  const w = recorderWorld();
+  assert.equal(w.record("bundle merging A"), true);
+  // A timer that the write held up fires again at once: the bundle gets the lock first.
+  assert.equal(w.record("bundle gate 1/4: A"), false);
+  w.at = 499;
+  assert.equal(w.record("bundle gate 1/4: A"), false);
+  assert.equal(w.takes, 1);
+  w.at = 500;
+  assert.equal(w.record("bundle gate 1/4: A"), true);
+  assert.deepEqual(w.writes, ["bundle merging A", "bundle gate 1/4: A"]);
+  assert.equal(w.released, 2);
+  // What the record says already is settled without the lock, at any time.
+  assert.equal(w.record("bundle gate 1/4: A"), true);
+  assert.equal(w.takes, 2);
+  assert.equal(w.record("idle", { last: true }), true, "the last write does not wait");
+  assert.deepEqual(w.log, []);
+});
+
+test("a write put off for a held store lock is not settled, is tried at every poll, and is logged once", () => {
+  const w = recorderWorld();
+  w.holder = { pid: 7, info: { actor: "m:a", command: "lk bundle: mark A landed", since: "2026-01-02T03:04:05.000Z" } };
+  for (w.at = 0; w.at < 5000; w.at += 1000) assert.equal(w.record("bundle landing A"), false);
+  assert.equal(w.takes, 5, "a try at every poll");
+  assert.deepEqual(w.log, ["activity write put off: waiting for m:a (lk bundle: mark A landed) since 2026-01-02T03:04:05.000Z"]);
+  assert.equal(w.record("idle", { last: true }), false, "the last write is put off as any other");
+  w.holder = null;
+  assert.equal(w.record("idle", { last: true }), true);
+  assert.deepEqual(w.writes, ["idle"]);
+  // A later write that waits has a line of its own.
+  w.holder = { pid: 8, info: null };
+  w.at = 9000;
+  assert.equal(w.record("bundle merging B"), false);
+  assert.deepEqual(w.log.slice(1), ["activity write put off: waiting for pid 8 (unknown command) since unknown"]);
+});
+
+test("the write after a bundle is tried again until it is settled or the wait is over", async () => {
+  const clock = { at: 0, slept: [] };
+  const opts = { now: () => clock.at, sleep: async (ms) => void (clock.slept.push(ms), (clock.at += ms)) };
+  let tries = 0;
+  assert.equal(await retried(() => ++tries === 4, 10000, 250, opts), true);
+  assert.deepEqual(clock.slept, [250, 250, 250]);
+  tries = 0;
+  clock.at = 0;
+  clock.slept = [];
+  assert.equal(await retried(() => (++tries, false), 10000, 250, opts), false);
+  assert.equal(tries, 41, "a try at the start and one every 250 ms for 10 s");
+  tries = 0;
+  assert.equal(await retried(() => (++tries, true), 10000, 250, opts), true);
+  assert.equal(tries, 1);
 });

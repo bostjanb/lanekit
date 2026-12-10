@@ -2,12 +2,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { mainCheckout } from "./config.mjs";
-import { Refused } from "./errors.mjs";
+import { Refused, UsageError } from "./errors.mjs";
 import { git, gitTry } from "./git.mjs";
 import { heavyOf } from "./heavy.mjs";
 import { asList, isResolved } from "./items.mjs";
 import { appendLog, runFiles } from "./journal.mjs";
-import { takeLandLock, waitLockSync, waitingLine } from "./lock.mjs";
+import { bootId, startOf, takeLandLock, waitLockSync, waitingLine } from "./lock.mjs";
 import { hasPassed } from "./precheck.mjs";
 import { runCommands } from "./shell.mjs";
 import { markDone } from "./commands/done.mjs";
@@ -18,6 +18,7 @@ export const DEFAULTS = { min: 3, maxGates: 4, maxPushRetries: 3 };
 // after the work branch moved (SPEC 7.3).
 export const INCOMING_ENV = "LANEKIT_INCOMING_FILES";
 const AUTHORS_SHOWN = 3;
+const IDS_SHOWN = 3;
 const REVIEW = "refs/remotes/origin/review/";
 const lines = (text) => text.split("\n").filter(Boolean);
 const short = (sha) => sha.slice(0, 7);
@@ -29,14 +30,46 @@ const short = (sha) => sha.slice(0, 7);
 export const storeLockName = (project) => `store-${encodeURIComponent(project)}.lock`;
 // How long a bundle waits for the store lock, in seconds: LANEKIT_STORE_WAIT_SEC, by default
 // 300, which is longer than one store write of the worker takes even when its push and its
-// fetch each run into the time limit of a git command.
+// fetch each run into the time limit of a git command. Read as LANEKIT_GIT_TIMEOUT_SEC is
+// (SPEC 4.1), but 0 is refused as well: there 0 means no limit, and a wait of 0 seconds could
+// be read as that or as no wait at all.
 export function storeWaitSec() {
-  const sec = Number(process.env.LANEKIT_STORE_WAIT_SEC ?? "");
-  return Number.isFinite(sec) && sec > 0 ? sec : 300;
+  const text = (process.env.LANEKIT_STORE_WAIT_SEC ?? "").trim();
+  if (text === "") return 300;
+  if (!/^\d+(\.\d+)?$/.test(text) || Number(text) === 0) {
+    throw new UsageError(`LANEKIT_STORE_WAIT_SEC must be a number of seconds above 0, not ${JSON.stringify(text)}`);
+  }
+  return Number(text);
+}
+
+// A text on one line, its lines joined as the lines of a refusal are.
+const oneLine = (text) => text.split("\n").map((l) => l.trim()).filter(Boolean).join(" / ");
+
+// "A, B, C and 9 more": the first ids of a list and how many follow, for a line that must
+// stay short however many tasks a bundle has.
+export function someIds(ids, shown = IDS_SHOWN) {
+  const more = ids.length - shown;
+  return `${ids.slice(0, shown).join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+}
+
+// What a bundle does now in one line: the phase and the first of its tasks. A phase that ends
+// with a colon loses it when it has no task.
+const activityOf = (phase, ids, shown) => (ids.length ? `${phase} ${someIds(ids, shown)}` : phase.replace(/:$/, ""));
+
+// The activity of a bundle's record (bundleNow) in at most `max` characters, for a row that
+// has more to say after it: with fewer ids, and when not even one fits, with their number.
+export function shortActivity(now, max) {
+  for (let shown = Math.min(IDS_SHOWN, now.ids.length); shown > 0; shown--) {
+    const text = activityOf(now.phase, now.ids, shown);
+    if ([...text].length <= max) return text;
+  }
+  return now.ids.length ? `${now.phase} ${now.ids.length} task(s)` : now.activity;
 }
 
 // What a running bundle does now, for the worker's heartbeat and lk status:
-// runs/<project>/<lane>.bundle.json, { pid, activity, ids, since }, gone when the bundle ends.
+// runs/<project>/<lane>.bundle.json, { pid, start, boot, phase, ids, activity, since }, gone
+// when the bundle ends. `activity` is the phase and the first ids on one line, `start` and
+// `boot` tell the process that wrote it from a later one with the same pid.
 export const nowFile = (home, project, lane) => path.join(runFiles(home, project, lane).dir, `${lane}.bundle.json`);
 
 function alive(pid) {
@@ -48,29 +81,72 @@ function alive(pid) {
   }
 }
 
-// The record of a bundle that runs in the lane, or null; one left by a dead process is null.
+// The start time `ps` reports on macOS is in whole seconds; a lock allows the same slack.
+const START_SLACK = 2;
+
+// Whether the process that wrote the record still runs, by the rule of a lock (SPEC 4.4): its
+// pid runs, the machine was not booted since, and the pid started when the record says. A
+// record without a start time counts only where no start time can be read.
+function written(json) {
+  if (!alive(json.pid)) return false;
+  const boot = bootId();
+  if (json.boot && boot && json.boot !== boot) return false;
+  const start = startOf(json.pid);
+  if (start === null) return json.start === undefined;
+  return typeof json.start === "number" && Math.abs(start - json.start) <= START_SLACK;
+}
+
+const isText = (x) => typeof x === "string";
+
+// The record of the bundle that runs in the lane, or null: one a process left that is gone,
+// and a file that is not such a record, are null. Its texts are one line each.
 export function bundleNow(home, project, lane) {
   try {
     const json = JSON.parse(fs.readFileSync(nowFile(home, project, lane), "utf8"));
-    return typeof json?.activity === "string" && Number.isInteger(json.pid) && alive(json.pid) ? json : null;
+    if (!Number.isInteger(json?.pid) || ![json.activity, json.phase].every(isText) || !Array.isArray(json.ids) || !json.ids.every(isText)) return null;
+    const now = { ...json, activity: oneLine(json.activity), phase: oneLine(json.phase), ids: json.ids.map(oneLine) };
+    return now.activity.startsWith("bundle ") && written(json) ? now : null;
   } catch {
     return null;
   }
 }
 
-// The lane log and the record of what the bundle does now (SPEC 7.3).
-function tracker(ctx) {
+// The lane log and the record of what the bundle does now (SPEC 7.3). Neither may stop a
+// bundle or change how it ends: a write that fails is left out, and the first one goes to
+// `warn` once. A log entry is one line.
+function tracker(ctx, warn) {
   const files = runFiles(ctx.home, ctx.project.project, ctx.lane.name);
   const file = nowFile(ctx.home, ctx.project.project, ctx.lane.name);
-  fs.mkdirSync(files.dir, { recursive: true });
+  const self = { pid: process.pid, start: startOf(process.pid) ?? undefined, boot: bootId() ?? undefined };
+  let told = false;
+  const quiet = (write) => {
+    try {
+      write();
+    } catch (e) {
+      if (!told) warn(`the bundle's log or record could not be written (${oneLine(e.message)}), so the lane log and lk status miss some or all of this bundle`);
+      told = true;
+    }
+  };
   return {
-    log: (message) => appendLog(files.log, `${new Date().toISOString()} bundle ${message}`),
-    now: (activity, ids) => {
-      const tmp = `${file}.tmp-${process.pid}`;
-      fs.writeFileSync(tmp, `${JSON.stringify({ pid: process.pid, activity, ids, since: new Date().toISOString() })}\n`);
-      fs.renameSync(tmp, file);
-    },
-    end: () => fs.rmSync(file, { force: true }),
+    log: (message) =>
+      quiet(() => {
+        fs.mkdirSync(files.dir, { recursive: true });
+        appendLog(files.log, `${new Date().toISOString()} bundle ${oneLine(message)}`);
+      }),
+    // `phase` is the words before the ids: "bundle merging", "bundle gate 1/4:".
+    now: (phase, ids) =>
+      quiet(() => {
+        const tmp = `${file}.tmp-${process.pid}`;
+        try {
+          fs.mkdirSync(files.dir, { recursive: true });
+          fs.writeFileSync(tmp, `${JSON.stringify({ ...self, phase, ids, activity: activityOf(phase, ids), since: new Date().toISOString() })}\n`);
+          fs.renameSync(tmp, file);
+        } catch (e) {
+          fs.rmSync(tmp, { force: true });
+          throw e;
+        }
+      }),
+    end: () => quiet(() => fs.rmSync(file, { force: true })),
   };
 }
 
@@ -214,9 +290,10 @@ function withIncoming(files, run) {
 
 // Step 6 of a bundle (SPEC 7.3): pushes the gated bundle `commit`, built on the tip `start`
 // of the work branch, and returns once the work branch has a bundle commit:
-//   { from, commit, drop }
-// commit is the bundle commit that was pushed and from the tip it is built on; drop() deletes
-// what this bundle kept under refs/wip, for the caller to run when the tasks are marked.
+//   { from, commit, ref, drop }
+// commit is the bundle commit that was pushed and from the tip it is built on; ref is what
+// this bundle kept under refs/wip, null when it kept nothing, and drop() deletes it, for the
+// caller to run when the tasks are marked.
 // A work branch that gained commits since `start` gets the bundle built again on its new tip
 // with `seal(tip)`, which is gated with `gate(commands)`, at most bundle.maxPushRetries
 // times. The latest gated commit is kept under refs/wip on origin from here until drop(),
@@ -272,7 +349,7 @@ function pushGated(ctx, cwd, out, { start, commit, ids, seal, gate, track }) {
 
   keep();
   for (;;) {
-    track.now(`bundle landing ${ids.join(", ")}`, ids);
+    track.now("bundle landing", ids);
     // A fetch that fails does not stop the push: origin refuses it when the branch moved.
     let tip = tipNow();
     let refused = false;
@@ -315,7 +392,7 @@ function pushGated(ctx, cwd, out, { start, commit, ids, seal, gate, track }) {
     out.moved.push({ refused, commits: m.commits, authors: m.authors, files: m.files.length, tip, commit: head, gate: which });
     keep();
   }
-  return { from: seen, commit: head, drop: () => kept && drop(kept.ref) };
+  return { from: seen, commit: head, ref: kept?.ref ?? null, drop: () => kept && drop(kept.ref) };
 }
 
 // One bundle (SPEC 7.3), in the clean checkout `cwd` of lane `ctx.lane`. Returns
@@ -329,9 +406,11 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
   const work = project.landBranch;
   const base = project.integrationBranch;
   const maxGates = project.bundle?.maxGates ?? DEFAULTS.maxGates;
-  const track = tracker(ctx);
-  const release = takeLandLock(ctx.home, project.project);
+  // Read before anything is done: a value that is refused must not stop a bundle after its push.
+  const waitSec = storeWaitSec();
   const out = { commit: null, landed: [], sentBack: [], left: [], gates: 0, incomingGates: 0, moved: [], warnings: [] };
+  const track = tracker(ctx, (warning) => out.warnings.push(warning));
+  const release = takeLandLock(ctx.home, project.project);
   const names = (recs) => recs.map((r) => r.stem).join(", ");
   // Runs one store write of the bundle under the store lock. `what` is the write, `unless`
   // what follows when the lock stays held past the wait.
@@ -340,7 +419,7 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
     try {
       free = waitLockSync(ctx.home, storeLockName(project.project), {
         info: { actor: ctx.actor, command: `lk bundle: ${what}`, since: new Date().toISOString() },
-        waitSec: storeWaitSec(),
+        waitSec,
         onWait: (holder) => track.log(`${what} waits for the store lock: ${waitingLine(holder)}`),
       });
     } catch (e) {
@@ -362,7 +441,7 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
     out.left.push(...waiting);
     if (!ready.length) return out;
     track.log(`start on ${work} ${short(start)}: ${names(ready)}${waiting.length ? `; ${waiting.length} task(s) wait` : ""}`);
-    track.now(`bundle merging ${names(ready)}`, ready.map((r) => r.stem));
+    track.now("bundle merging", ready.map((r) => r.stem));
     const clashes = new Map(ready.map((r) => [r.stem, serialClash(cwd, project.serialPaths ?? [], start, tips.get(r.stem))]));
 
     git(["checkout", "--quiet", "--detach", start], { cwd });
@@ -377,7 +456,10 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
     const gone = new Set();
     const sendBack = (rec, why) => {
       gone.add(rec.stem);
-      const warn = storeWrite(`send back ${rec.stem}`, `${rec.stem} was not sent back and nothing was pushed; run lk bundle again`, () => reopen(ctx, cwd, rec.stem, why));
+      // Only the store write is made under the store lock, not the fetch and the pushes that
+      // move the review branch after it.
+      const store = { write: (fn) => storeWrite(`send back ${rec.stem}`, `${rec.stem} was not sent back and nothing was pushed; run lk bundle again`, () => ctx.store.write(fn)) };
+      const warn = reopen({ ...ctx, store }, cwd, rec.stem, why);
       if (warn) out.warnings.push(warn);
       out.sentBack.push({ id: rec.stem, why });
       track.log(`sent back ${rec.stem}: ${why}`);
@@ -421,7 +503,7 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
     const gate = (label, ids, commands = project.gate) => {
       const from = Date.now();
       track.log(`${label} start: ${ids.join(", ") || "no task"}`);
-      track.now(`bundle ${label}${ids.length ? `: ${ids.join(", ")}` : ""}`, ids);
+      track.now(`bundle ${label}:`, ids);
       try {
         runCommands(commands, cwd, ctx.lane.name, work, heavyOf(ctx));
         track.log(`${label} green in ${seconds(from)}`);
@@ -482,11 +564,15 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
     };
     const first = seal(start);
     if (first.conflict) throw new Error(`the tasks of the bundle, merged onto ${short(start)}, do not merge into it: ${first.conflict}`);
-    const { from, commit, drop } = pushGated(ctx, cwd, out, { start, commit: first.commit, ids, seal, gate, track });
+    const { from, commit, ref, drop } = pushGated(ctx, cwd, out, { start, commit: first.commit, ids, seal, gate, track });
     track.log(`pushed ${short(commit)} to ${work}: ${ids.join(", ")} after ${out.gates} gate run(s)${out.incomingGates ? ` and ${out.incomingGates} after a move` : ""}`);
     out.commit = commit;
+    // What a bundle that ends here leaves, and what lk reconcile --apply does about it: it
+    // marks the tasks, deletes a review branch only with branches.deleteMerged (7.2), and
+    // knows nothing of refs/wip.
+    const stays = `their review branches stay on origin (lk reconcile --apply deletes them only with branches.deleteMerged, once the base branch holds them)${ref ? `, and so does ${ref}, which nothing deletes: git push origin :${ref} does` : ""}`;
     for (const id of ids) {
-      const unless = `the bundle ${short(commit)} is on ${work} without these tasks marked landed: ${ids.slice(ids.indexOf(id)).join(", ")}; lk reconcile --apply marks them`;
+      const unless = `the bundle ${short(commit)} is on ${work} without these tasks marked landed: ${ids.slice(ids.indexOf(id)).join(", ")}; lk reconcile --apply marks them; ${stays}`;
       storeWrite(`mark ${id} landed`, unless, () =>
         markDone(ctx.store, id, ctx.actor, { landed: true, commits: `${from}..${commit}`, note: `bundle ${short(commit)} of ${ids.length} task(s)`, user: ctx.machine.user }),
       );
@@ -499,18 +585,26 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
     const after = ctx.machine.profile?.bundle?.after ?? [];
     const main = mainCheckout(project);
     if (after.length && main === null) out.warnings.push(`bundle.after: skipped, the project has no main checkout (${project.root} is the workspace folder)`);
-    for (const line of main === null ? [] : after) {
-      try {
-        runCommands([line], main, ctx.lane.name, work, heavyOf(ctx));
-      } catch (e) {
-        if (!(e instanceof Refused)) throw e;
-        out.warnings.push(`bundle.after: ${e.message}`);
-        break;
+    if (after.length && main !== null) {
+      const began = Date.now();
+      track.log(`after start: ${ids.join(", ")}`);
+      track.now("bundle after:", ids);
+      let failure = null;
+      for (const line of after) {
+        try {
+          runCommands([line], main, ctx.lane.name, work, heavyOf(ctx));
+        } catch (e) {
+          if (!(e instanceof Refused)) throw e;
+          failure = e.message;
+          out.warnings.push(`bundle.after: ${failure}`);
+          break;
+        }
       }
+      track.log(failure === null ? `after done in ${seconds(began)}` : `after failed in ${seconds(began)}: ${failure}`);
     }
     return out;
   } catch (e) {
-    track.log(`stopped: ${e.message.split("\n")[0]}`);
+    track.log(`stopped: ${String(e?.message ?? e).split("\n")[0]}`);
     throw e;
   } finally {
     track.end();

@@ -16,18 +16,26 @@ and command behaviour may change between minor versions.
   it ended. The worker's heartbeat for the lane reads `bundle gate <n>/<maxGates>: <ids>`
   and is written again every heartbeat interval, so during a long gate the lane no longer
   looks idle and `lk worker status` reads `worker: working` (`bundle merging <ids>` before
-  the first gate, `bundle landing <ids>` after the last). The text of `lk status` shows
-  `run <lane>: bundle gate <n>/<maxGates>: <ids>` under "Now" and names the gate in the
-  lane's row, which read `working, unclaimed` before; bare `lk` and `--json` show the
-  worker's heartbeat only. A record left by a bundle whose process is gone is not shown
-  (SPEC 7.3, 8.10, 9.4).
-- A bundle and the worker that started it no longer write the store checkout at the same
-  time, which could fail the bundle after its push with tasks left in `review`. Each takes
-  the lock `locks/store-<project>.lock` around a store write: the bundle waits for it, up
-  to `LANEKIT_STORE_WAIT_SEC` seconds (default 300), and the worker puts its heartbeat off
-  to its next look. A bundle that gives up the wait says which tasks are on the work
-  branch without being marked landed, and that `lk reconcile --apply` marks them (SPEC
-  7.3).
+  the first gate, `bundle landing <ids>` after the last, `bundle after: <ids>` while the
+  commands of `bundle.after` run, which the log names too). A heartbeat names the first
+  three tasks and how many follow, `<id>, <id>, <id> and <k> more`; the log names all, and
+  each of its entries is one line. The text of `lk status` shows `run <lane>: bundle gate
+  <n>/<maxGates>: <ids>` under "Now" and names the gate in the lane's row, which read
+  `working, unclaimed` before, with as many of the tasks as leave room for the age and the
+  heartbeat; bare `lk` and `--json` show the worker's heartbeat only. A record is read only
+  of the bundle that wrote it and still runs. A log or a record that cannot be written
+  never stops a bundle: it ends as it would without them, with one warning. Since the
+  worker now writes the lane's heartbeat while its bundle writes the same store checkout,
+  the two take turns: each takes the lock `locks/store-<project>.lock` around a store
+  write. The bundle waits for it, up to `LANEKIT_STORE_WAIT_SEC` seconds (default 300, a
+  number above 0); the worker puts its heartbeat off to its next look, leaves the lock
+  alone for half a second after a write of its own, and tries a write that failed again a
+  heartbeat interval later. A bundle that gives up the wait after its push says which
+  tasks are on the work branch without being marked landed, that `lk reconcile --apply`
+  marks them, and which review branches and ref stay on the origin. A worker that was
+  killed during its bundle leaves the lane's heartbeat at the bundle's phase; the next
+  pass writes `idle` once the bundle is gone, in a lane that holds no claim too (SPEC 7.3,
+  8.10, 9.4).
 
 ### Changed
 

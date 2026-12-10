@@ -5,9 +5,10 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { aheadLine, workAhead } from "../src/branches.mjs";
-import { bundleOrder, movedLine, readyTasks } from "../src/bundle.mjs";
+import { bundleOrder, movedLine, readyTasks, shortActivity, someIds, storeWaitSec } from "../src/bundle.mjs";
+import { bootId, startOf } from "../src/lock.mjs";
 import { workingPhase } from "../src/runner.mjs";
-import { commitIn, git, lkIn, lkOk, lkOkIn, makeLane, projectRepo, setup, storeDir, writeMachine } from "./helpers.mjs";
+import { commitIn, git, lkIn, lkOk, lkOkIn, lkSpawn, makeLane, projectRepo, setup, storeDir, waitFor, writeMachine } from "./helpers.mjs";
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-claude.mjs");
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "lk.mjs");
@@ -248,17 +249,243 @@ test("a bundle logs its merges, each gate's start, end and red step, and each sp
   assert.doesNotMatch(lkOkIn(w.env, w.lane, ["status"]), /bundle gate/);
 });
 
-test("lk status does not read a bundle record whose process is gone", () => {
+test("lk status reads a bundle's record only of the process that wrote it, and prints it on one line", () => {
   const w = world();
-  const file = path.join(w.env.root, "home-a", "runs", "demo", "a.bundle.json");
+  const file = path.join(homeOf(w), "runs", "demo", "a.bundle.json");
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const record = (pid) => fs.writeFileSync(file, `${JSON.stringify({ pid, activity: "bundle gate 1/4: DEMO-0001", ids: ["DEMO-0001"], since: new Date().toISOString() })}\n`);
-  record(process.pid);
-  assert.match(lkOkIn(w.env, w.lane, ["status"]), /run a: bundle gate 1\/4: DEMO-0001/);
+  // A record as a bundle writes it, of this process.
+  const mine = { pid: process.pid, start: startOf(process.pid) ?? undefined, boot: bootId() ?? undefined, phase: "bundle gate 1/4:", ids: ["DEMO-0001"], activity: "bundle gate 1/4: DEMO-0001", since: new Date().toISOString() };
+  const status = (change) => {
+    fs.writeFileSync(file, `${JSON.stringify({ ...mine, ...change })}\n`);
+    return lkOkIn(w.env, w.lane, ["status"]);
+  };
+  assert.match(status({}), /^run a: bundle gate 1\/4: DEMO-0001$/m);
+
+  // A line break in a text does not make a row of its own.
+  const broken = status({ activity: "bundle gate 1/4: DEMO-0001\nrun b: implement DEMO-0009" });
+  assert.match(broken, /^run a: bundle gate 1\/4: DEMO-0001 \/ run b: implement DEMO-0009$/m);
+  assert.doesNotMatch(broken, /^\s*run b:/m);
+
+  // The pid runs, but it is not the process that wrote the record: it started at another
+  // time, or the record does not say when its writer started.
+  if (mine.start !== undefined) {
+    assert.doesNotMatch(status({ start: mine.start - 3600 }), /bundle gate/);
+    assert.doesNotMatch(status({ start: undefined }), /bundle gate/);
+    assert.doesNotMatch(status({ start: String(mine.start) }), /bundle gate/);
+  }
+  if (mine.boot !== undefined) assert.doesNotMatch(status({ boot: "another-boot" }), /bundle gate/);
   const gone = spawnSync(process.execPath, ["-e", ""]);
   assert.equal(gone.status, 0);
-  record(gone.pid);
-  assert.doesNotMatch(lkOkIn(w.env, w.lane, ["status"]), /run a: bundle/);
+  assert.doesNotMatch(status({ pid: gone.pid }), /bundle gate/);
+
+  // A file that is not such a record.
+  for (const change of [{ ids: "DEMO-0001" }, { ids: [1] }, { phase: undefined }, { activity: "gate 1/4: DEMO-0001" }, { pid: String(process.pid) }]) {
+    assert.doesNotMatch(status(change), /gate 1\/4/, JSON.stringify(change));
+  }
+  fs.writeFileSync(file, "not json\n");
+  assert.doesNotMatch(lkOkIn(w.env, w.lane, ["status"]), /run a:/);
+});
+
+test("a bundle's activity names three tasks at most, and fewer where a row has less room", () => {
+  assert.equal(someIds(["A"]), "A");
+  assert.equal(someIds(["A", "B", "C"]), "A, B, C");
+  assert.equal(someIds(["A", "B", "C", "D"]), "A, B, C and 1 more");
+  assert.equal(someIds(["A", "B", "C", "D"], 1), "A and 3 more");
+  const ids = ["DEMO-0001", "DEMO-0002", "DEMO-0003", "DEMO-0004", "DEMO-0005"];
+  const now = { phase: "bundle gate 2/4:", ids, activity: "bundle gate 2/4: DEMO-0001, DEMO-0002, DEMO-0003 and 2 more" };
+  assert.equal(shortActivity(now, 80), now.activity);
+  assert.equal(shortActivity(now, now.activity.length), now.activity);
+  assert.equal(shortActivity(now, now.activity.length - 1), "bundle gate 2/4: DEMO-0001, DEMO-0002 and 3 more");
+  assert.equal(shortActivity(now, 40), "bundle gate 2/4: DEMO-0001 and 4 more");
+  assert.equal(shortActivity(now, 30), "bundle gate 2/4: 5 task(s)");
+  assert.equal(shortActivity(now, 0), "bundle gate 2/4: 5 task(s)");
+  const landing = { phase: "bundle landing", ids: ids.slice(0, 2), activity: "bundle landing DEMO-0001, DEMO-0002" };
+  assert.equal(shortActivity(landing, 35), "bundle landing DEMO-0001, DEMO-0002");
+  assert.equal(shortActivity(landing, 34), "bundle landing 2 task(s)", "one task and 1 more is no shorter than both");
+  assert.equal(shortActivity({ phase: "bundle gate 1/4:", ids: [], activity: "bundle gate 1/4" }, 5), "bundle gate 1/4");
+});
+
+test("a bundle of many tasks: the record and lk status name the first three and how many follow, the log names all, and lk status --json is as without a bundle", () => {
+  const w = world({
+    config: (env) => {
+      const home = path.join(env.root, "home-a");
+      const lk = `"${process.execPath}" "${BIN}"`;
+      return { gate: [`cp ${path.join(home, "runs", "demo", "a.bundle.json")} ${path.join(home, "seen.json")}`, `${lk} status > ${path.join(home, "status.txt")}`, `${lk} status --json > ${path.join(home, "status.json")}`] };
+    },
+  });
+  const ids = Array.from({ length: 5 }, (_, i) => review(w, `f${i}.txt`));
+  const before = JSON.parse(lkOkIn(w.env, w.lane, ["status", "--json"]));
+  assert.match(lkOkIn(w.env, w.lane, ["bundle"]), /5 task\(s\) landed/);
+  const home = homeOf(w);
+  const short = `bundle gate 1/4: ${ids.slice(0, 3).join(", ")} and 2 more`;
+  const seen = JSON.parse(fs.readFileSync(path.join(home, "seen.json"), "utf8"));
+  assert.equal(seen.activity, short);
+  assert.equal(seen.phase, "bundle gate 1/4:");
+  assert.deepEqual(seen.ids, ids);
+  const status = fs.readFileSync(path.join(home, "status.txt"), "utf8");
+  assert.match(status, new RegExp(`^run a: ${short}$`, "m"));
+  // The age follows the tasks in the lane's row, which is not cut before it.
+  assert.match(status, new RegExp(`^ +m:a +${short} \\d+[sm]  `, "m"));
+  assert.ok(bundleLog(w).includes(`gate 1/4 start: ${ids.join(", ")}`));
+  // The bundle is in the text only: --json is the store's state, as it is without a bundle.
+  const during = JSON.parse(fs.readFileSync(path.join(home, "status.json"), "utf8"));
+  assert.deepEqual(during.runs, before.runs);
+  const row = (json) => json.lanesAndHosts.machines[0].actors.find((a) => a.actor === "m:a");
+  assert.deepEqual({ ...row(during), checkout: null }, { ...row(before), checkout: null }, "the lane's row differs only by its tree, which has the bundle's merges");
+  assert.equal(row(during).current, null);
+  assert.doesNotMatch(JSON.stringify(during), /bundle gate/);
+});
+
+test("the bundle's record names the phase and the tasks while it merges, gates, lands and runs bundle.after", () => {
+  const w = world({ config: (env) => ({ gate: [`cat ${path.join(env.root, "home-a", "runs", "demo", "a.bundle.json")} >> ${path.join(env.root, "seen.txt")}`] }) });
+  const record = path.join(homeOf(w), "runs", "demo", "a.bundle.json");
+  const keep = `cat ${record} >> ${path.join(w.env.root, "seen.txt")}`;
+  const ids = [review(w, "one.txt"), review(w, "two.txt")];
+  // Kept at the first task's merge, in the gate, by the origin at the push, and by bundle.after.
+  originHook(w, keep);
+  profile(w, { bundle: { after: [keep, "echo no >&2; exit 1", "touch never.txt"] } });
+  const merge = `"merge --no-ff --no-edit --no-verify -m merge ${ids[0]}: "*) ${keep};;`;
+  const r = lkIn(w.env, w.lane, ["bundle"], "a", { PATH: fakeGit(w, merge) });
+  assert.equal(r.status, 0, r.stderr);
+  const out = r.stdout.trim().split("\n");
+  assert.match(out[0], /2 task\(s\) landed/);
+  assert.match(out[1], /^warning: bundle\.after: command failed: echo no >&2; exit 1/);
+  const seen = fs.readFileSync(path.join(w.env.root, "seen.txt"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const list = ids.join(", ");
+  assert.deepEqual(
+    seen.map((x) => [x.phase, x.activity]),
+    [
+      ["bundle merging", `bundle merging ${list}`],
+      ["bundle gate 1/4:", `bundle gate 1/4: ${list}`],
+      ["bundle landing", `bundle landing ${list}`],
+      ["bundle after:", `bundle after: ${list}`],
+    ],
+  );
+  for (const x of seen) {
+    assert.deepEqual(x.ids, ids);
+    assert.ok(Number.isInteger(x.pid) && x.pid !== process.pid);
+    assert.equal(x.start, startOf(process.pid) === null ? undefined : x.start);
+    assert.match(x.since, /^\d{4}-\d\d-\d\dT[\d:.]+Z$/);
+  }
+  assert.equal(new Set(seen.map((x) => `${x.pid} ${x.start} ${x.boot}`)).size, 1);
+  assert.deepEqual(bundleLog(w).slice(-3).map((l) => l.replace(/: command failed.*/, ": command failed")), [`pushed <sha> to main: ${list} after 1 gate run(s)`, `after start: ${list}`, "after failed in Ns: command failed"]);
+  assert.equal(fs.existsSync(path.join(w.env.proj, "never.txt")), false);
+  assert.equal(fs.existsSync(record), false);
+});
+
+test("a log entry is one line: a gate command of several lines is joined as the lines of a refusal are", () => {
+  const w = world({ config: { gate: ["true\ntest ! -f red.txt"] } });
+  const bad = review(w, "red.txt");
+  assert.match(lkOkIn(w.env, w.lane, ["bundle"]), new RegExp(`^nothing bundled after 1 gate run\\(s\\)\\nsent back ${bad}: `));
+  for (const line of laneLog(w)) assert.match(line, /^\d{4}-\d\d-\d\dT\S+ bundle /);
+  const red = ["gate 1/4 red in Ns: command failed: true / test ! -f red.txt", `sent back ${bad}: the gate failed with ${bad} merged into main; command failed: true / test ! -f red.txt`];
+  assert.deepEqual(bundleLog(w).filter((l) => l.includes("command failed")), red);
+});
+
+test("a lane log or a record that cannot be written does not stop a bundle or change how it ends", (t) => {
+  if (process.getuid?.() === 0) return t.skip("root writes a read-only file");
+  const landed = (w, ids, out) => {
+    assert.match(out[0], new RegExp(`^bundle [0-9a-f]{7} on main: ${ids.length} task\\(s\\) landed \\(${ids.join(", ")}\\) after 1 gate run\\(s\\)$`));
+    for (const id of ids) {
+      assert.equal(state(w, id), "landed");
+      assert.equal(has(w, `refs/heads/review/${id}`), false);
+    }
+    assert.deepEqual(wipRefs(w), []);
+    assert.equal(git(w.lane, "status", "--porcelain", "--branch").trim(), "## lane/a...origin/main");
+    assert.equal(git(w.lane, "rev-parse", "HEAD").trim(), tip(w, "main"));
+    assert.deepEqual(fs.readdirSync(path.join(homeOf(w), "locks")), [], "the landing lock is given back");
+  };
+  const warning = (code) => new RegExp(`^warning: the bundle's log or record could not be written \\(${code}: .*\\), so the lane log and lk status miss some or all of this bundle$`);
+  const runs = (w) => path.join(homeOf(w), "runs", "demo");
+
+  // The log is read-only before the bundle starts: every entry is left out, and it is said once.
+  const closed = world();
+  const two = [review(closed, "one.txt"), review(closed, "two.txt")];
+  fs.mkdirSync(runs(closed), { recursive: true });
+  fs.writeFileSync(path.join(runs(closed), "a.log"), "");
+  fs.chmodSync(path.join(runs(closed), "a.log"), 0o444);
+  const first = lkOkIn(closed.env, closed.lane, ["bundle"]).split("\n");
+  landed(closed, two, first);
+  assert.equal(first.length, 2);
+  assert.match(first[1], warning("EACCES"));
+  assert.equal(fs.readFileSync(path.join(runs(closed), "a.log"), "utf8"), "");
+  assert.deepEqual(fs.readdirSync(runs(closed)), ["a.log"]);
+
+  // The log becomes read-only at the push: the tasks are marked landed all the same.
+  const late = world();
+  const ids = [review(late, "one.txt"), review(late, "two.txt")];
+  originHook(late, `chmod 444 ${path.join(runs(late), "a.log")}`);
+  const second = lkOkIn(late.env, late.lane, ["bundle"]).split("\n");
+  landed(late, ids, second);
+  assert.match(second[1], warning("EACCES"));
+  assert.equal(bundleLog(late).at(-1), "kept <sha> at refs/wip/m/a/bundle-<sha> on origin");
+  assert.deepEqual(fs.readdirSync(runs(late)), ["a.log"]);
+
+  // The record cannot be written or removed: a folder with a file in it is in its place.
+  const blocked = world();
+  const one = [review(blocked, "one.txt")];
+  fs.mkdirSync(path.join(runs(blocked), "a.bundle.json"), { recursive: true });
+  fs.writeFileSync(path.join(runs(blocked), "a.bundle.json", "x"), "");
+  const third = lkOkIn(blocked.env, blocked.lane, ["bundle"]).split("\n");
+  landed(blocked, one, third);
+  assert.equal(third.filter((l) => l.startsWith("warning:")).length, 1);
+  assert.deepEqual(fs.readdirSync(runs(blocked)).sort(), ["a.bundle.json", "a.log"], "no half-written record is left");
+  assert.equal(bundleLog(blocked).at(-1), `pushed <sha> to main: ${one[0]} after 1 gate run(s)`);
+
+  // The folder of the runs cannot be made: a file is in its place.
+  const none = world();
+  const id = [review(none, "one.txt")];
+  fs.writeFileSync(path.join(homeOf(none), "runs"), "");
+  const fourth = lkOkIn(none.env, none.lane, ["bundle"]).split("\n");
+  landed(none, id, fourth);
+  assert.equal(fourth.filter((l) => l.startsWith("warning:")).length, 1);
+
+  // A bundle that stops says why it stopped, not that its log could not be written.
+  const stopped = world();
+  const left = review(stopped, "one.txt");
+  fs.mkdirSync(runs(stopped), { recursive: true });
+  fs.writeFileSync(path.join(runs(stopped), "a.log"), "");
+  fs.chmodSync(path.join(runs(stopped), "a.log"), 0o444);
+  originHook(stopped, "echo 'main is locked' >&2; exit 1");
+  const r = bundle(stopped);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /main is locked/);
+  assert.doesNotMatch(r.stderr, /EACCES/);
+  assert.equal(state(stopped, left), "review");
+  assert.equal(git(stopped.lane, "status", "--porcelain", "--branch").trim(), "## lane/a...origin/main");
+  assert.deepEqual(fs.readdirSync(path.join(homeOf(stopped), "locks")), []);
+});
+
+test("LANEKIT_STORE_WAIT_SEC is a number of seconds above 0: another value stops lk bundle before it does anything", () => {
+  const w = world();
+  const id = review(w, "one.txt");
+  const before = tip(w, "main");
+  for (const value of ["0", "0.0", "-5", "abc", "1e1", "Infinity"]) {
+    const r = lkIn(w.env, w.lane, ["bundle"], "a", { LANEKIT_STORE_WAIT_SEC: value });
+    assert.equal(r.status, 1, value);
+    assert.equal(r.stderr.trim().split("\n")[0], `lk: LANEKIT_STORE_WAIT_SEC must be a number of seconds above 0, not ${JSON.stringify(value)}`);
+    assert.equal(r.stdout, "");
+  }
+  assert.equal(state(w, id), "review");
+  assert.equal(tip(w, "main"), before);
+  assert.deepEqual(wipRefs(w), []);
+  assert.equal(fs.existsSync(path.join(homeOf(w), "runs")), false, "no log, no record");
+  assert.equal(fs.existsSync(path.join(homeOf(w), "locks", "land-demo.lock")), false);
+
+  const kept = process.env.LANEKIT_STORE_WAIT_SEC;
+  try {
+    for (const [value, sec] of [[undefined, 300], ["", 300], ["  ", 300], [" 2 ", 2], ["0.5", 0.5], ["600", 600]]) {
+      if (value === undefined) delete process.env.LANEKIT_STORE_WAIT_SEC;
+      else process.env.LANEKIT_STORE_WAIT_SEC = value;
+      assert.equal(storeWaitSec(), sec, JSON.stringify(value));
+    }
+  } finally {
+    if (kept === undefined) delete process.env.LANEKIT_STORE_WAIT_SEC;
+    else process.env.LANEKIT_STORE_WAIT_SEC = kept;
+  }
+  const ok = lkIn(w.env, w.lane, ["bundle"], "a", { LANEKIT_STORE_WAIT_SEC: " 2 " });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(state(w, id), "landed");
 });
 
 test("at bundle.maxGates the rest stays in review, and a gate that is red without any task sends nothing back", () => {
@@ -385,6 +612,7 @@ test("lk bundle needs a free dev lane and the full gate, and runs bundle.after o
   assert.match(lkOkIn(w.env, w.lane, ["bundle"]), /1 task\(s\) landed/);
   assert.equal(state(w, id), "landed");
   assert.equal(fs.readFileSync(path.join(w.env.root, "after.txt"), "utf8"), "origin/main\n");
+  assert.deepEqual(bundleLog(w).slice(-2), [`after start: ${id}`, "after done in Ns"]);
 });
 
 test("a bundle holds the landing lock of its project: a held one refuses it, the lock of another project and land.lock do not", () => {
@@ -443,8 +671,9 @@ test("a work branch that moved during the gate gets the bundle built again on it
   assert.equal(fs.readFileSync(path.join(w.env.root, "incoming.txt"), "utf8"), "deploy/a.txt\ndocs/café.txt\nnew.txt\nold.txt\n");
   assert.equal(git(w.lane, "rev-parse", "HEAD").trim(), tip(w, "main"));
   assert.equal(git(w.lane, "status", "--porcelain").trim(), "");
-  // The log has each step after the first gate: the move, the commit built again and its gate.
-  assert.deepEqual(bundleLog(w).slice(-9), [
+  // The log has each step after the first gate: the move, the commit built again, its gate
+  // and the commands of bundle.after.
+  assert.deepEqual(bundleLog(w).slice(-11), [
     `gate 1/4 start: ${one}, ${two}`,
     "gate 1/4 green in Ns",
     `kept <sha> at ${KEPT}<sha> on origin`,
@@ -454,6 +683,8 @@ test("a work branch that moved during the gate gets the bundle built again on it
     "incoming gate after move 1/3 green in Ns",
     `kept <sha> at ${KEPT}<sha> on origin`,
     `pushed <sha> to main: ${one}, ${two} after 1 gate run(s) and 1 after a move`,
+    `after start: ${one}, ${two}`,
+    "after done in Ns",
   ]);
 });
 
@@ -884,7 +1115,7 @@ test("a bundle waits for the store lock before a store write, takes over one who
   free();
 
   // Held past the wait after the push: the bundle is on the work branch, and the message
-  // names the tasks and the command that marks them.
+  // names the tasks, the command that marks them, and what stays on origin.
   const late = world();
   const left = [review(late, "one.txt"), review(late, "two.txt")];
   const release = hold(late, "store-demo.lock");
@@ -894,23 +1125,36 @@ test("a bundle waits for the store lock before a store write, takes over one who
   assert.equal(subject(late, "main"), `bundle: ${left.join(", ")}`);
   assert.equal(
     r.stderr.trim(),
-    `lk: the store lock stayed held (lk gave up after 1s waiting for pid ${process.pid} (unknown command) since unknown), so the bundle ${commit.slice(0, 7)} is on main without these tasks marked landed: ${left.join(", ")}; lk reconcile --apply marks them`,
+    `lk: the store lock stayed held (lk gave up after 1s waiting for pid ${process.pid} (unknown command) since unknown), so the bundle ${commit.slice(0, 7)} is on main without these tasks marked landed: ${left.join(", ")}; lk reconcile --apply marks them; their review branches stay on origin (lk reconcile --apply deletes them only with branches.deleteMerged, once the base branch holds them), and so does ${KEPT}${commit.slice(0, 7)}, which nothing deletes: git push origin :${KEPT}${commit.slice(0, 7)} does`,
   );
   for (const x of left) assert.equal(state(late, x), "review");
   release();
+  // What the message says is what happens: the tasks are marked, the branches and the ref stay.
   lkOkIn(late.env, late.env.proj, ["reconcile", "--apply"]);
   for (const x of left) assert.equal(state(late, x), "landed");
+  for (const x of left) assert.equal(has(late, `refs/heads/review/${x}`), true);
+  assert.deepEqual(wipRefs(late), [`${KEPT}${commit.slice(0, 7)}`]);
+  git(late.lane, "push", "-q", "origin", `:${KEPT}${commit.slice(0, 7)}`);
+  assert.deepEqual(wipRefs(late), []);
 });
 
-test("the worker's heartbeat and a bundle that marks many tasks landed after a fast gate do not write the store at once: every task lands", (t) => {
+test("the worker's heartbeat and a bundle that marks its tasks landed meet at a slow store and take turns: every task lands", (t) => {
   const w = workerWorld(["true"], 2);
-  const ids = Array.from({ length: 12 }, (_, i) => review(w, `f${i}.txt`));
+  const ids = Array.from({ length: 8 }, (_, i) => review(w, `f${i}.txt`));
+  // A push to the store takes most of a second, and a write holds the store lock that long.
+  fs.mkdirSync(path.join(w.env.remote, "hooks"), { recursive: true });
+  fs.writeFileSync(path.join(w.env.remote, "hooks", "pre-receive"), "#!/bin/sh\nsleep 0.7\n", { mode: 0o755 });
+  // The origin takes the bundle's push once the worker holds the lock to write `bundle
+  // landing` (it waits up to 10 seconds), so the bundle comes to mark its first task while
+  // that write runs: the two want the store at the same time in every run.
+  const lock = path.join(homeOf(w), "locks", "store-demo.lock");
+  originHook(w, `for i in $(seq 200); do grep -q 'lk run: activity bundle landing' ${lock} 2>/dev/null && break; sleep 0.05; done`);
   const line = lkOkIn(w.env, w.env.proj, ["run", "--once"]);
-  assert.match(line, new RegExp(`^demo:a tick: finished \\(bundle [0-9a-f]{7} on main: 12 task\\(s\\) landed \\(${ids.join(", ")}\\) after 1 gate run\\(s\\)\\)$`));
+  assert.match(line, new RegExp(`^demo:a tick: finished \\(bundle [0-9a-f]{7} on main: 8 task\\(s\\) landed \\(${ids.join(", ")}\\) after 1 gate run\\(s\\)\\)$`));
   const commit = tip(w, "main");
   for (const id of ids) {
     assert.equal(state(w, id), "landed", id);
-    assert.match(item(w, id), new RegExp(`landed commits=[0-9a-f]{40}\\.\\.${commit} — bundle ${commit.slice(0, 7)} of 12 task\\(s\\)`));
+    assert.match(item(w, id), new RegExp(`landed commits=[0-9a-f]{40}\\.\\.${commit} — bundle ${commit.slice(0, 7)} of 8 task\\(s\\)`));
     assert.equal(has(w, `refs/heads/review/${id}`), false);
   }
   // Each write is a commit of its own on the store's remote, and nothing is left behind.
@@ -920,12 +1164,97 @@ test("the worker's heartbeat and a bundle that marks many tasks landed after a f
   const subjects = git(store, "log", "--format=%s", "-40").trim().split("\n");
   for (const id of ids) assert.equal(subjects.filter((x) => x.startsWith(`done(${id}): `)).length, 1, `one commit marks ${id} landed`);
   assert.deepEqual(subjects.filter((x) => x.startsWith("edit: ")), []);
+  // The heartbeat names the first three tasks and how many follow, whatever the phase.
+  const beats = subjects.filter((x) => x.startsWith("activity(m:a): bundle "));
+  assert.ok(beats.includes(`activity(m:a): bundle landing ${ids.slice(0, 3).join(", ")} and 5 more`), beats.join("\n"));
+  for (const x of beats) assert.match(x, / and 5 more$/);
   const log = laneLog(w);
   assert.deepEqual(log.filter((l) => l.includes("activity write failed")), []);
   assert.match(log.join("\n"), /lk bundle -> 0\n/);
   assert.equal(beat(w).activity, "idle");
   assert.deepEqual(fs.readdirSync(path.join(homeOf(w), "locks")).filter((n) => n.startsWith("store-")), []);
-  // How the two met in this run, for whoever reads the test's output.
+  // The two met: the bundle waited for the worker's write, or a write of the worker was put off.
   const count = (text) => log.filter((l) => l.includes(text)).length;
-  t.diagnostic(`heartbeat writes of the worker during the bundle: ${subjects.filter((x) => x.startsWith("activity(m:a): bundle ")).length}; put off for the bundle: ${count("activity write put off")}; store writes of the bundle that waited for the worker: ${count("waits for the store lock")}`);
+  const met = { waited: count("waits for the store lock: waiting for m:a (lk run: activity bundle "), putOff: count("activity write put off: waiting for m:a (lk bundle: mark ") };
+  t.diagnostic(`heartbeat writes of the worker during the bundle: ${beats.length}; store writes of the bundle that waited for the worker: ${met.waited}; writes of the worker put off for the bundle: ${met.putOff}`);
+  assert.ok(met.waited + met.putOff >= 1, `the worker and the bundle did not want the store at the same time:\n${log.join("\n")}`);
+});
+
+test("the worker waits for the store lock to write idle after its bundle", () => {
+  const w = workerWorld([beatNamesGate]);
+  const lock = path.join(homeOf(w), "locks", "store-demo.lock");
+  // After the bundle's last store write another writer holds the store lock for three seconds.
+  // It takes it once the worker has written the phase of bundle.after and let the lock go:
+  // the worker writes nothing more before `idle`, so the file stays this writer's.
+  const afterIsWritten = `for i in $(seq 100); do grep -q '"activity": "bundle after: ' ${BEAT} 2>/dev/null && [ ! -e ${lock} ] && break; sleep 0.1; done`;
+  profile(w, { bundle: { after: [`${afterIsWritten}; sleep 3 > /dev/null 2>&1 & echo $! > ${lock}`] } });
+  const ids = [review(w, "one.txt"), review(w, "two.txt")];
+  assert.match(lkOkIn(w.env, w.env.proj, ["run", "--once"]), /^demo:a tick: finished \(bundle [0-9a-f]{7} on main: 2 task\(s\) landed/);
+  for (const id of ids) assert.equal(state(w, id), "landed");
+  assert.equal(beat(w).activity, "idle", "a single try would leave the record at the bundle's last phase");
+  assert.equal(git(storeDir(w.env), "log", "-1", "--format=%s").trim(), "activity(m:a): idle");
+  const log = laneLog(w);
+  const at = (pattern) => log.findIndex((l) => pattern.test(l));
+  const [putOff, tookOver, ended] = [at(/ activity write put off: waiting for pid \d+ \(unknown command\) since unknown$/), at(/took over the stale lock store-demo\.lock of pid \d+: that pid is not running$/), at(/ lk bundle -> 0$/)];
+  assert.ok(putOff !== -1 && putOff < tookOver && tookOver < ended, log.join("\n"));
+  assert.equal(log.filter((l) => / activity write put off: waiting for pid /.test(l)).length, 1);
+  assert.deepEqual(fs.readdirSync(path.join(homeOf(w), "locks")).filter((n) => n.startsWith("store-")), []);
+});
+
+test("a worker killed during a bundle's gate leaves a record that names the gate, and the next pass replaces it with idle", async () => {
+  const w = world({
+    config: (env) => ({ gate: [`echo $$ > ${path.join(env.root, "gatepid")}; while [ ! -e ${path.join(env.root, "go")} ]; do sleep 0.1; done`], run: { models: { default: "m1" } }, bundle: { min: 2 } }),
+    machine: { runner: { bin: FAKE, minFreeMemMb: 0, minFreeDiskGb: 0 } },
+  });
+  const ids = [review(w, "one.txt"), review(w, "two.txt")];
+  const gate = `bundle gate 1/4: ${ids.join(", ")}`;
+  const running = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const kill = (pid) => {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {}
+  };
+  const service = { LANEKIT_SERVICE_RUNNER: SERVICE, LANEKIT_SERVICE_PLATFORM: "darwin", FAKE_SERVICE_LOG: path.join(homeOf(w), "service.log"), FAKE_SERVICE_RULES: JSON.stringify([{ match: "launchctl print", stdout: "state = running\n\tpid = 99\n" }]) };
+  const workerStatus = () => lkIn(w.env, w.env.proj, ["worker", "status"], "a", service).stdout.split("\n");
+  const pids = [];
+  const worker = lkSpawn(w.env, w.env.proj, ["run"]);
+  try {
+    // The heartbeat that names the gate is on the store's remote and the write is over.
+    await waitFor(() => git(w.env.remote, "log", "-1", "--format=%s", "main").trim() === `activity(m:a): ${gate}` && !fs.existsSync(path.join(homeOf(w), "locks", "store-demo.lock")), "the heartbeat that names the gate", 30000);
+    worker.child.kill("SIGKILL");
+    await worker.done;
+    pids.push(JSON.parse(fs.readFileSync(path.join(homeOf(w), "runs", "demo", "a.bundle.json"), "utf8")).pid, Number(fs.readFileSync(path.join(w.env.root, "gatepid"), "utf8")));
+
+    // The bundle outlives its worker: a pass leaves the record of a bundle that runs.
+    assert.equal(running(pids[0]), true);
+    lkOkIn(w.env, w.env.proj, ["run", "--once"]);
+    assert.equal(beat(w).activity, gate);
+    assert.match(workerStatus()[0], /^worker: working \(pid 99\)/);
+
+    // The bundle and its gate are gone, as after a restart of the machine: the record is replaced.
+    pids.forEach(kill);
+    await waitFor(() => !pids.some(running), "the bundle and its gate are gone", 10000);
+    assert.equal(lkOkIn(w.env, w.env.proj, ["run", "--once"]), "tick: idle");
+    assert.equal(beat(w).activity, "idle");
+    assert.equal(git(storeDir(w.env), "log", "-1", "--format=%s").trim(), "heartbeat(m): 1 lane(s) whose bundle is gone");
+    const said = workerStatus();
+    assert.match(said[0], /^worker: idle \(pid 99\)/);
+    assert.match(said[1], /^a: idle/);
+    assert.doesNotMatch(lkOkIn(w.env, w.lane, ["status"]), /bundle gate/);
+    for (const id of ids) assert.equal(state(w, id), "review");
+    // A pass after that has nothing to write.
+    lkOkIn(w.env, w.env.proj, ["run", "--once"]);
+    assert.equal(git(storeDir(w.env), "log", "-1", "--format=%s").trim(), "heartbeat(m): 1 lane(s) whose bundle is gone");
+  } finally {
+    fs.writeFileSync(path.join(w.env.root, "go"), "");
+    worker.child.kill("SIGKILL");
+    pids.forEach(kill);
+  }
 });
