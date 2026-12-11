@@ -43,9 +43,9 @@ test("lane, gate and services entries must be lists of strings", () => {
 test("the bundle block takes its defaults, is absent without it, and names each wrong value", () => {
   const bundle = (b) => loadProject(projectDir({ ...valid, bundle: b }), "/").bundle;
   assert.equal(loadProject(projectDir(valid), "/").bundle, null);
-  assert.deepEqual(bundle({}), { min: 3, maxGates: 4, maxWaitHours: 24, incomingGate: [], maxPushRetries: 3, maxStack: 2 });
-  assert.deepEqual(bundle({ incomingGate: ["npm run test:changed"], maxPushRetries: 0 }), { min: 3, maxGates: 4, maxWaitHours: 24, incomingGate: ["npm run test:changed"], maxPushRetries: 0, maxStack: 2 });
-  assert.equal(bundle({ maxStack: 0 }).maxStack, 0);
+  assert.deepEqual(bundle({}), { min: 3, maxGates: 4, maxWaitHours: 24, incomingGate: [], maxPushRetries: 3, maxStack: 0 });
+  assert.deepEqual(bundle({ incomingGate: ["npm run test:changed"], maxPushRetries: 0 }), { min: 3, maxGates: 4, maxWaitHours: 24, incomingGate: ["npm run test:changed"], maxPushRetries: 0, maxStack: 0 });
+  assert.equal(bundle({ maxStack: 2 }).maxStack, 2);
   assert.equal(bundle({ maxStack: 5 }).maxStack, 5);
   const wrong = [
     [{ incomingGate: "npm test" }, /"bundle.incomingGate" must be a list of non-empty strings/],

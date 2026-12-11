@@ -8,24 +8,35 @@ and command behaviour may change between minor versions.
 
 ### Added
 
-- A lane of the worker that has nothing eligible no longer waits for the bundle: it takes the
+- A lane of the worker that has nothing eligible can go on without waiting for the bundle,
+  in a project that sets `bundle.maxStack` (new setting, default `0`: off). It takes the
   first task, by priority, that is held only by `paths overlap <id>` where every such task
   is in review and passed the worker's review, cuts the lane from that task's review branch
   (from the first with the second merged in when there are two) and records `stacked_on`,
   as `lk start --stacked` does. Never when anything else holds the task (a dependency that
   has not landed, `waits_on`, its plan, a claimed task, a serial path), never on a review
   that was skipped, is red or whose branch moved since, and on at most `bundle.maxStack`
-  tasks (new setting, default 2, counting the tasks those were built on; `0` turns it off,
-  and a project without a `bundle` block never stacks). A lane with an eligible task takes
-  it exactly as before. Two review branches that do not merge are logged once, `not taking
-  <id> stacked on <ids>: <why>`, and remembered in `runs/<project>/no-stack.json`. The log
-  says `claimed <id> stacked on <ids>` and the tick line `finished <id> (stacked on <ids>)`.
-  The gate phase does not rebase such a lane. When a task under a stacked one leaves review
-  without landing, the worker parks the stacked task and does not build it again on
+  tasks, counting the tasks those were built on. A lane with an eligible task takes it
+  exactly as before, and with `0`, without the key or without a `bundle` block the worker
+  does what it did. Two review branches that do not merge are logged once, `not taking
+  <id> stacked on <ids>: <why>`, and remembered in `runs/<project>/no-stack.json`; a take
+  that is refused for another reason is logged as `cannot take <id>: <why>` and the next
+  one is tried. The log says `claimed <id> stacked on <ids>` and the tick line `finished
+  <id> (stacked on <ids>)`. The gate phase does not rebase such a lane, also when the
+  lane's journal was lost and is made again. When a task under a stacked one leaves review
+  without landing, the worker parks the task it stacked and does not build it again on
   something else: a task its lane holds goes back to `open` by `lk park`, its work under
-  `refs/wip/<machine>/<lane>/<id>`; a task in review goes back to `open` as by `lk reject`,
-  its branch under `refs/wip/rejected/<id>`; both with a note that names the task and the
-  ref. An lk older than this change refuses a project that sets `bundle.maxStack`.
+  `refs/wip/<machine>/<lane>/<id>`; a task in review that the worker built goes back to
+  `open` as by `lk reject`, its branch under `refs/wip/rejected/<id>`; both with a note
+  that names the task and the ref. The worker does this in every tick, at the start of a
+  pass and after its bundle, so the task that left review can be taken again at once. The
+  parked task is built again when it is next taken; the work at the ref is kept and not
+  picked up by itself. A task stacked by hand stays in review, and `lk check` warns as
+  before. An lk older than this change refuses a project that sets `bundle.maxStack`.
+- `lk accept` refuses a task stacked on a task that has not landed, `DEMO-0004 is stacked on
+  DEMO-0002, which is review: ...`: its review branch holds that task's commits, which
+  would land without that task's gate. Land the task under it first, or pass `--force` to
+  land the branch as it is.
 - `lk next` says why a lane has nothing to do: below the eligible tasks it prints `held: <n>`
   and the first five held tasks by priority, each with the reasons that hold it, for example
   `DEMO-0004  p5  paths overlap DEMO-0002; paths overlap DEMO-0003  <title>`. Tasks of the

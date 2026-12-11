@@ -9,7 +9,7 @@ import { markDone, readResultFile } from "./commands/done.mjs";
 import { reopen } from "./commands/reject.mjs";
 import { StackRefused, startLane } from "./commands/start.mjs";
 import { pausedNow, writeControl } from "./control.mjs";
-import { compareTasks, eligibleTasks, lostBases, passedTip, stackOf, stackedTake } from "./eligibility.mjs";
+import { compareTasks, eligibleTasks, lostBases, passedTip, stackOf, stackedTake, workerReview } from "./eligibility.mjs";
 import { Refused } from "./errors.mjs";
 import { Stopped, checkpoint, exec, live } from "./exec.mjs";
 import { git, gitTry } from "./git.mjs";
@@ -23,6 +23,7 @@ import { readActive } from "./machine-state.mjs";
 import { hostView, notWorked, pauseOf, startDecision } from "./portfolio.mjs";
 import { createIdleTask, idleGapCandidates, openIdleTask } from "./idle-work.mjs";
 import { writeStatusPage } from "./status-page.mjs";
+import { createStore } from "./store.mjs";
 import { resolveModel } from "./tiers.mjs";
 import { shortOf } from "./resources.mjs";
 import { expandCommand } from "./shell.mjs";
@@ -89,8 +90,8 @@ function takeable(ctx, state, tasks, log) {
 }
 
 // On how many tasks in review the worker may stack a task in this lane (SPEC 8.3): the
-// project's bundle.maxStack. 0, and so never, without a bundle block, which is what lands a
-// stacked task after the tasks under it, and in the project's own checkout.
+// project's bundle.maxStack. 0, and so never, until the project sets it (a bundle is what
+// lands a stacked task after the tasks under it), and in the project's own checkout.
 const maxStack = (ctx) => (ctx.lane && ownCheckout(ctx.lane) ? 0 : (ctx.project.bundle?.maxStack ?? 0));
 
 // The stacked takes this machine gave up for a project (SPEC 8.3), kept in
@@ -110,10 +111,19 @@ function givenUp(ctx) {
 }
 
 // Adds one, in place of an older one of the same task; those of tasks no longer open go.
-function giveUp(ctx, state, mark) {
+// A file that cannot be written is one warning in the lane log: the take is then tried, and
+// logged, again at the next tick.
+function giveUp(t, state, mark) {
+  const { ctx } = t;
+  const file = givenFile(ctx);
   const of = (m) => m.split(" ")[0];
   const kept = [...givenUp(ctx)].filter((m) => of(m) !== of(mark) && state.byId.get(of(m))?.fm.state === "open");
-  writeJournal(givenFile(ctx), { given: [...kept, mark] });
+  try {
+    writeJournal(file, { given: [...kept, mark] });
+  } catch (e) {
+    fs.rmSync(`${file}.tmp-${process.pid}`, { force: true });
+    t.log(`warning: could not write ${file}, so this take is tried again at the next tick: ${e.message.split("\n")[0]}`);
+  }
 }
 
 // The tasks the worker may take stacked in a lane of `kind`, each with the tasks it is
@@ -869,7 +879,7 @@ async function locked(t) {
   }
   const kind = laneKind(lane);
   let state = store.load();
-  if (maxStack(ctx)) state = parkLostReviews(t, state);
+  if (maxStack(ctx) && reopenStacked(ctx, lane.path, t.log, state)) state = store.load();
   // What the tick line says of a task this tick took stacked.
   let stackedNow = null;
   let journal = readJournal(files.journal);
@@ -901,6 +911,13 @@ async function locked(t) {
     if (busy) return { status: "busy", note: busy };
     if (mine.length) {
       journal = newJournal(t, mine[0]);
+      // The journal of a stacked take was lost: the lane is still the stack, and stays it.
+      const on = maxStack(ctx) ? asList(mine[0].fm.stacked_on) : [];
+      if (on.length) {
+        journal.base = cutOf(t, mine[0].stem, on) ?? journal.base;
+        journal.stack = { on, at: journal.base };
+        t.log(`took up ${mine[0].stem} without a journal: the lane stays cut from the review ${on.length === 1 ? "branch" : "branches"} of ${on.join(", ")}`);
+      }
     } else {
       let next = takeable(ctx, state, eligibleTasks(state, kind), t.log)[0];
       // Nothing eligible: what the lane may take stacked on reviewed work, before any fallback.
@@ -971,8 +988,9 @@ async function locked(t) {
   const noted = (note) => [stackedNow, note].filter(Boolean).join("; ");
   for (let first = true; ; first = false) {
     checkpoint();
-    // A stacked task whose base left review without landing is parked before its next phase.
-    if (maxStack(ctx) && asList(rec.fm.stacked_on).length) {
+    // A task the worker took stacked, whose base left review without landing, is parked before
+    // its next phase. The journal's `stack` says the take was the worker's.
+    if (journal.stack && asList(rec.fm.stacked_on).length) {
       const now = first ? state : store.load();
       const mine = now.byId.get(journal.id);
       const lost = mine?.fm.state === "claimed" && mine.fm.claimed_by === actor ? lostBases(now, mine) : [];
@@ -1018,10 +1036,13 @@ function takeStacked(t, state, kind, stacks) {
     } catch (e) {
       if (!(e instanceof Refused)) throw e;
       if (!(e instanceof StackRefused)) {
+        // Another lane was first, or the store moved: the next one is tried in the store as it is now.
+        note = e.message;
         t.log(`cannot take ${rec.stem}: ${e.message}`);
-        return { status: "idle", note: e.message };
+        state = ctx.store.load();
+        continue;
       }
-      giveUp(ctx, state, stackMark(state, rec, bases));
+      giveUp(t, state, stackMark(state, rec, bases));
       note = `not taking ${rec.stem} stacked on ${bases.join(", ")}: ${e.message}`;
       t.log(note);
     }
@@ -1043,25 +1064,60 @@ function parkStacked(t, j, state, lost) {
   return { status: "parked", id: j.id, note: `stacked on ${why}` };
 }
 
-// The same for a stacked task in review, whoever built it (SPEC 8.5): it goes back to open
-// with a note, as lk reject does, and its branch is kept under refs/wip/rejected. One parked
-// task may leave another without its base, so the store is read again after each.
-function parkLostReviews(t, state) {
-  const { ctx } = t;
+// The tasks in review that the worker stacked, on a task that left review without landing.
+export const stackedLost = (state) => state.records.filter((r) => workerReview(r) && lostBases(state, r).length);
+
+// The same for a task in review that the worker stacked (SPEC 8.5): it goes back to open with
+// a note, as lk reject does, and its review branch is kept under refs/wip/rejected. Only a
+// task whose last review record is the worker's: one stacked by hand stays in review, where
+// lk check warns about it. One reopened task may leave another without its base, so the
+// store is read again after each. `cwd` is a clone of the project that reaches its remote.
+// Says whether a task was reopened.
+export function reopenStacked(ctx, cwd, log, state = ctx.store.load({ strict: false })) {
+  if (!(ctx.project.bundle?.maxStack > 0)) return false;
   const tried = new Set();
+  let any = false;
   for (;;) {
-    const rec = state.records.find((r) => r.fm.kind === "task" && r.fm.state === "review" && !tried.has(r.stem) && lostBases(state, r).length);
-    if (!rec) return state;
+    const rec = stackedLost(state).find((r) => !tried.has(r.stem));
+    if (!rec) return any;
     tried.add(rec.stem);
     const why = lostText(state, lostBases(state, rec));
     try {
-      const warn = reopen(ctx, ctx.lane.path, rec.stem, `Parked by the worker: ${rec.stem} is stacked on ${why}, so its branch cannot land as it is. The work is kept at refs/wip/rejected/${rec.stem}.`);
-      t.log(`parked ${rec.stem}, which was in review: stacked on ${why}${warn ? ` (${warn})` : ""}`);
+      const kept = keepReview(cwd, rec.stem);
+      const warn = reopen(ctx, cwd, rec.stem, `Parked by the worker: ${rec.stem} is stacked on ${why}, so its branch cannot land as it is.${kept ? ` The work is kept at ${kept}.` : ""}`);
+      any = true;
+      log(`parked ${rec.stem}, which was in review: stacked on ${why}${warn ? ` (${warn})` : ""}`);
     } catch (e) {
-      t.log(`could not park ${rec.stem}: ${e.message.split("\n")[0]}`);
+      log(`could not park ${rec.stem}: ${e.message.split("\n")[0]}`);
     }
-    state = ctx.store.load();
+    state = ctx.store.load({ strict: false });
   }
+}
+
+// Copies the review branch of a task to refs/wip/rejected/<id> before the task is reopened,
+// so that the note names a ref that holds the work: the ref, or null for a task without a
+// review branch. A copy that fails leaves the task in review for the next try.
+function keepReview(cwd, id) {
+  const fetched = gitTry(["fetch", "--quiet", "--prune", "origin"], { cwd });
+  if (fetched.code !== 0) throw new Refused(`the fetch failed: ${fetched.stderr.trim().split("\n")[0]}`);
+  const sha = gitTry(["rev-parse", "--verify", "-q", `refs/remotes/origin/review/${id}`], { cwd });
+  if (sha.code !== 0) return null;
+  const ref = `refs/wip/rejected/${id}`;
+  const kept = gitTry(["push", "--force", "origin", `${sha.stdout.trim()}:${ref}`], { cwd });
+  if (kept.code !== 0) throw new Refused(`could not push ${ref}: ${kept.stderr.trim().split("\n")[0]}`);
+  return ref;
+}
+
+// The commit a lane was cut from for a stacked take of `id` on `on` (SPEC 8.3), read from the
+// lane when the journal that named it is gone: with one base, where the lane left that
+// review branch; with several, the merge of the last one. Null when neither is found.
+function cutOf(t, id, on) {
+  if (on.length === 1) {
+    const mb = lanTry(t, ["merge-base", "HEAD", `origin/review/${on[0]}`]);
+    return mb.code === 0 && mb.stdout.trim() ? mb.stdout.trim() : null;
+  }
+  const merge = lanTry(t, ["log", "--first-parent", "--merges", "--fixed-strings", `--grep=merge review/${on.at(-1)}: a base of ${id}`, "--format=%H", "-1", "HEAD"]);
+  return merge.code === 0 && merge.stdout.trim() ? merge.stdout.trim() : null;
 }
 
 const bundled = new Map();
@@ -1204,6 +1260,12 @@ export async function bundleTick(ctx) {
     if (shown) await retried(() => record("idle", { last: true }), IDLE_WAIT_MS, IDLE_POLL_MS);
     shown = false;
     appendLog(files.log, `${new Date().toISOString()} lk bundle -> ${r.code}\n${r.stdout}${r.stderr}`);
+    // A task the bundle sent back may be the base of a stacked one it left in review (SPEC 8.5).
+    try {
+      reopenStacked({ ...ctx, store: createStore(project, home) }, lane.path, log);
+    } catch (e) {
+      log(`stacked tasks not looked at: ${e.message.split("\n")[0]}`);
+    }
     if (r.code !== 0) return { status: "error", note: `lk bundle: ${ownWords(r.stderr) || `exit ${r.code}`}` };
     const landed = /^bundle [0-9a-f]{7} on .*$/m.exec(r.stdout);
     return landed ? { status: "finished", note: landed[0] } : { status: "idle", note: /^nothing bundled.*$/m.exec(r.stdout)?.[0] };

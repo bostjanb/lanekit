@@ -175,7 +175,7 @@ A top-level key of the settings other than those below is an error naming the ke
 | `precheck` | optional list of commands run by `lk precheck` and by the runner before it publishes for review (13.6) |
 | `sets` | optional named check sets that a machine profile picks with `set` (1.4) |
 | `serialPaths` | optional list of paths inside the project where two branches cannot both add a file, such as a migration chain (3) |
-| `bundle` | optional `{ min, maxGates, maxWaitHours, incomingGate, maxPushRetries, maxStack }`: `min`, `maxGates` and `maxWaitHours` are positive integers with defaults 3, 4 and 24, `incomingGate` is a list of commands (default none), `maxPushRetries` an integer of 0 or more (default 3), `maxStack` an integer of 0 or more (default 2); with it the worker bundles by itself (7.3) and an idle lane takes tasks stacked on reviewed work (8.3) |
+| `bundle` | optional `{ min, maxGates, maxWaitHours, incomingGate, maxPushRetries, maxStack }`: `min`, `maxGates` and `maxWaitHours` are positive integers with defaults 3, 4 and 24, `incomingGate` is a list of commands (default none), `maxPushRetries` an integer of 0 or more (default 3), `maxStack` an integer of 0 or more (default 0, which is never); with the block the worker bundles by itself (7.3), and with `maxStack` above 0 an idle lane takes tasks stacked on reviewed work (8.3) |
 | `migrations` | optional; the migration chains of the project and what lanekit does with them (7.4). Absent means off |
 | `services.up`, `services.down` | optional lists of commands |
 | `run` | optional runner settings (see 8.1) |
@@ -486,10 +486,12 @@ eligible, and under a narrower rule (8.3). A task is taken stacked when all of t
   accepts), `waits_on`, its plan, the lane kind, a serial path;
 - every such `<id>` is a task in `review` that passed its review. A reason that names a
   `claimed` task rules the task out;
-- the tasks it would stand on are at most `bundle.maxStack` (default 2): the tasks named by
-  the reasons and, through their `stacked_on`, every task under them that has not landed.
-  Each of those passed its review too. `maxStack: 0`, or a project without a `bundle` block,
-  turns the worker's stacked take off; a stacked claim by hand does not read the setting.
+- the tasks it would stand on are at most `bundle.maxStack`: the tasks named by the reasons
+  and, through their `stacked_on`, every task under them that has not landed. Each of those
+  passed its review too. `maxStack` is 0 unless the project sets it, and with 0, or without
+  a `bundle` block, the worker never stacks and does nothing of what this section and
+  "A stacked task whose base is gone" (8.5) describe. A stacked claim by hand does not read
+  the setting.
 
 A task passed its review when its last `review` record under `## Runs` is the worker's,
 carries `verdict=pass` and names the commit by its full name in `commits=`, and the task
@@ -503,7 +505,11 @@ store, as a stacked claim does.
 A fix round on a base after a task was stacked on it changes nothing for that task, for a
 stacked claim by hand and for the worker's alike: it stays as it is, with its `stacked_on`
 and its own branch, which holds the base's commits as they were. The bundle merges the
-base's new tip and then the task's branch (7.3) and sends back the one that does not merge.
+base's new tip and then the task's branch (7.3). Commits added on top of the base merge with
+the stacked branch as they are. A base whose branch was rewritten (rebased, amended) still
+lands its old commits through the stacked branch where the two merge, and where they do not
+the bundle sends back the task that does not merge. Nothing checks that the stacked branch
+holds the base's branch as it is now.
 
 **Taking.** `lk next --take --max-tier <t> [--as <actor>] [--lane dev|server] [--skip <ids>]
 [--allow-held]` claims one task
@@ -895,7 +901,7 @@ It prints the landed range and the target branch, then the same gap reminders as
 `lk done --landed` (step 6 reads the gap files of the lane's working tree, after the
 rebase; a gap closed by the landed commits gets no reminder).
 
-`lk accept <id>` lands runner work the same way (see 8.6). Both refuse an item with `result_red` before pushing, unless `--force` (13.1).
+`lk accept <id>` lands runner work the same way (see 8.6). Both refuse an item with `result_red` before pushing, unless `--force` (13.1); `lk accept` also refuses a task stacked on one that has not landed (8.6).
 
 ### 7.1 Merge evidence
 
@@ -1383,7 +1389,8 @@ sh -c <command>`, with `{lane}` and `{base}` expanded first.
   earlier gate run never reaches a gate result.
   `gate` is the gate result of the run record (8.4). `stack` is present only for a task the
   worker took stacked (8.3): `{ on: [ids], at: <commit> }`, the tasks of `stacked_on` and the
-  commit the lane was cut at, which is the journal's `base` too.
+  commit the lane was cut at, which is the journal's `base` too. A journal that is made
+  again for such a claim in a `server` lane gets it again (8.3).
 - Outcome `$LANEKIT_HOME/runs/<project>/<lane>.outcome.json`, written by the agent.
   Implement: `{ "status": "done" | "blocked", "summary": "...", "question": "..." }`. Review:
   `{ "verdict": "pass" | "fix" | "block", "findings": ["..."] }`. The runner deletes it
@@ -1392,7 +1399,8 @@ sh -c <command>`, with `{lane}` and `{base}` expanded first.
 - Lane state `$LANEKIT_HOME/runs/<project>/<lane>.lane.json`: `{ "failures": n }` (8.11).
 - `$LANEKIT_HOME/runs/<project>/no-stack.json`: `{ "given": [...] }`, the stacked takes the
   worker gave up (8.3), each `<task> <id>@<commit> ...`. Replaced atomically; an entry of a
-  task that is no longer open is dropped at the next write.
+  task that is no longer open is dropped at the next write. A write that fails is a warning
+  in the lane log and the tick goes on (8.3).
 
 ### 8.3 One tick
 
@@ -1457,13 +1465,31 @@ which the lane is back on `origin/<landBranch>`) is logged once as `not taking <
 stacked on <ids>: <why>`, and the tick goes on to the next such task; with none left it
 reports `idle` with the last such line as its note. The worker remembers it in
 `no-stack.json` (8.2) and does not try or log it again until one of those tasks has a new
-review record. The lane log says `claimed <task> stacked on <id>, <id>`, and the line of the
+review record. When that file cannot be written, the lane log says `warning: could not write
+<file>, so this take is tried again at the next tick: <error>`, the tick goes on, and the
+take is tried and logged at every tick until the file can be written.
+
+A take that is refused for any other reason (the claim of step 3, a task another lane took
+first) is logged as `cannot take <task>: <why>` and not remembered. The tick goes on to the
+next such task, which it checks against the store as it is then; with none left it reports
+`idle` with the last line as its note.
+
+The lane log says `claimed <task> stacked on <id>, <id>`, and the line of the
 tick that took the task carries the note `stacked on <id>, <id>`, before any other note and
 joined to it with `; `: `tick: finished DEMO-0007 (stacked on DEMO-0003, DEMO-0004)`.
 
 The journal of such a task holds `stack` (8.2) and its `base` is the commit the lane was cut
 at, so the task's own commits are the ones after it. The agent's prompt is prefixed with one
 line that says so and tells it not to rebase. The gate phase does not rebase the lane (8.4).
+
+When a `server` lane holds a claim with `stacked_on` and has no journal (step 4), in a
+project where the worker stacks, the new journal gets `stack` again, so the lane is not
+rebased either: `on` is `stacked_on`, and `at`, with the journal's `base`, is read from the
+lane. With one base it is the commit where the lane left `origin/review/<base>`; with
+several, the commit `merge review/<last>: a base of <task>`; when neither is found, the
+commit where the lane left `origin/<landBranch>`. The lane log says `took up <task> without
+a journal: the lane stays cut from the review branch of <id>`. A claim made there by `lk
+start --stacked` by hand is taken up the same way, and counts as the worker's from then on.
 
 **The worker.** `lk run [--once] [--until-empty] [--lane <name>] [--project <name>]... [--plan <id>]... [--tasks <n>] [--for <duration>] [--until <time>]`, started outside a lane and
 without `--lane`, serves every workspace of the host (10.1), by `priority` then
@@ -1473,7 +1499,10 @@ and a paused one; in each lane that is not `own` (or is `own` with `worker`), st
 lane has a journal (or, for a `server` lane, a claim); else start one when the lane is free,
 the project has a task the worker may take, and the tasks claimed by this machine over all
 those projects are fewer than `maxActiveLanes`. A tick runs up to its claim before the next
-lane is looked at, so two lanes never count the same slot or take the same task. Ticks of
+lane is looked at, so two lanes never count the same slot or take the same task. Before the
+lanes of a project are looked at, the pass reopens the tasks in review that the worker
+stacked on a task that has left review without landing (8.5), so the same pass can take
+that task again. Ticks of
 different lanes run side by side in the one process; each project's profile environment
 (1.4) reaches only its own agent and gate commands. In this mode the yield of 10.4 is not
 used: the pass already serves projects in order.
@@ -1631,25 +1660,42 @@ commit is ever lost.
 nor `landed` (rejected, sent back by a bundle, released and taken again, dropped, or no
 longer in the store) left review without landing, and the branch of the task stacked on it
 holds commits that will not land as they are. In a project where the worker stacks
-(`bundle.maxStack` above 0), the worker parks such a task; it does not build it again on
-something else. The task goes to `open` with a note, by the commands that exist for that:
+(`bundle.maxStack` above 0), the worker parks such a task when the stacked take was its own;
+it does not build it again on something else. The task goes to `open` with a note, by the
+commands that exist for that:
 
-- a task the lane holds (at the start of a tick and before every phase): the work is parked
-  as above, then `lk park` of the task with the note `Parked by the worker: <id> is stacked
-  on <base>, which is <state>, so its branch cannot land as it is. The work is kept at
-  refs/wip/<machine>/<lane>/<id>.` (the last sentence only when the lane held work; `<state>`
-  is the state of the base, or `missing`). The tick reports `parked <id> (stacked on <base>,
-  which is <state>)`. It does not count for `stopAfterFailures` (8.11);
-- a task in `review`, whoever built it and however it was stacked (in every tick, after the
-  fetch and before the lane takes anything): `lk reject` of the task with the same note,
-  which names `refs/wip/rejected/<id>`, where reject keeps the branch (8.6). The lane log
-  says `parked <id>, which was in review: stacked on <base>, which is <state>`. A task
-  stacked on the parked one is parked next, in the same tick.
+- a task the lane holds, whose journal holds `stack` (at the start of a tick and before
+  every phase, in the store as it is then): the work is parked as above, then `lk park` of
+  the task with the note `Parked by the worker: <id> is stacked on <base>, which is <state>,
+  so its branch cannot land as it is. The work is kept at refs/wip/<machine>/<lane>/<id>.`
+  (the last sentence only when the lane held work; `<state>` is the state of the base, or
+  `missing`). The tick reports `parked <id> (stacked on <base>, which is <state>)`. It does
+  not count for `stopAfterFailures` (8.11);
+- a task in `review` whose last `review` record under `## Runs` is the worker's (the record
+  of section 3, whatever its verdict): `origin/review/<id>` is copied to
+  `refs/wip/rejected/<id>`, then the task is rejected as by `lk reject` (8.6) with the same
+  note. Its last sentence names `refs/wip/rejected/<id>`, and is left out for a task that
+  had no review branch. When the copy fails, the task stays in review and the lane log says
+  `could not park <id>: <why>`. The lane log says `parked <id>, which was in review: stacked
+  on <base>, which is <state>`. A task stacked on the parked one is parked next, in the same
+  go.
+
+A task in review is looked at in three places: in every tick, after the fetch and before the
+lane takes anything; in a pass of the worker (8.3), before the lanes of the project are
+looked at; and after each `lk bundle` the worker ran (7.3), in the lane of the bundle. The
+pass does it because the stacked task holds its base by its paths: when nothing else is
+open no lane has work, so no tick would start. It works from the first lane that is not the
+project's own checkout and has no tick running, writes to that lane's log, and writes the
+store under the store lock; without such a lane, or while a bundle holds the lock, it is
+left to the next pass.
+
+A task that was stacked by hand and finished with `lk done` is not the worker's: it stays in
+`review`, where `lk check` (2.5) and `lk bundle` name it.
 
 A parked task is open like any other: its note is in the text the next agent reads, and it
-is taken again when it is eligible, or stacked when the rule of 3 allows. A lane ticks only
-when it holds a task or the project has one to take, so a task in review may wait for the
-next such tick. Until then `lk check` (2.5) and `lk bundle` name it.
+is taken again when it is eligible, or stacked when the rule of 3 allows. It is then built
+again from the commit its lane is cut at. The earlier work stays at the ref the note names
+and is not picked up by itself; whoever wants it fetches that ref.
 
 ### 8.6 Accept and reject
 
@@ -1662,6 +1708,13 @@ anything out. A lane branch with unintegrated commits is refused. It fetches, ru
 step 3 (rebase, gate, push, mark `<id>` landed from state `review`), then deletes
 `origin/review/<id>`. On a rebase conflict or a gate failure nothing is pushed, the item
 stays `review` and the lane is reset to `origin/<landBranch>`.
+
+A task whose `stacked_on` names a task that has not landed is refused before the lane is
+touched, with exit 2: `DEMO-0004 is stacked on DEMO-0002, which is review: its review branch
+holds that work too; land DEMO-0002 first, or use --force to land it all with DEMO-0004`.
+Its review branch holds the commits of that task, which would land with it without that
+task's own gate, and that task would stay in `review`. With `--force` the branch lands as
+it is; only the named task is marked `landed`.
 
 `lk reject <id> --note <text>` moves an item from `review` to `open`, appends the note to
 the body, clears `claimed_by`, `claimed_at` and `stacked_on`, copies `origin/review/<id>` to

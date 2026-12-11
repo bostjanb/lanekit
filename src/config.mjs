@@ -351,7 +351,8 @@ function parseSerialPaths(file, v) {
 // When the worker bundles by itself; null when the project does not say, and then it never does.
 // incomingGate is what a bundle runs after it was built again on a work branch that moved under its gate
 // (empty: the full gate), maxPushRetries how often one bundle does that; 0 is never. maxStack
-// is on how many tasks in review an idle lane of the worker may stack a task (SPEC 8.3); 0 is never.
+// is on how many tasks in review an idle lane of the worker may stack a task (SPEC 8.3); 0,
+// the default, is never: an lk older than the key refuses a project that sets it.
 function parseBundle(file, v) {
   if (v === undefined) return null;
   const b = plainObject(file, "bundle", v);
@@ -362,7 +363,7 @@ function parseBundle(file, v) {
     maxWaitHours: int(file, "bundle.maxWaitHours", b.maxWaitHours, 24, 1),
     incomingGate: stringList(file, "bundle.incomingGate", b.incomingGate),
     maxPushRetries: int(file, "bundle.maxPushRetries", b.maxPushRetries, 3, 0),
-    maxStack: int(file, "bundle.maxStack", b.maxStack, 2, 0),
+    maxStack: int(file, "bundle.maxStack", b.maxStack, 0, 0),
   };
 }
 

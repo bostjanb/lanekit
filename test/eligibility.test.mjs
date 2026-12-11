@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { eligibleTasks, heldTasks, ineligibility, lostBases, passedTip, stackOf, stackedTake } from "../src/eligibility.mjs";
+import { eligibleTasks, heldTasks, ineligibility, lostBases, passedTip, stackOf, stackedTake, workerReview } from "../src/eligibility.mjs";
 import { buildState, overlaps } from "../src/items.mjs";
 
 const rec = (id, extra = {}, kind = "task") => {
@@ -191,6 +191,25 @@ test("stackedTake: only a task held by nothing but path overlap with tasks in re
   assert.deepEqual(take([base, second, third, wide], "DEMO-0009", { max: 3 }), ["DEMO-0001", "DEMO-0002", "DEMO-0003"]);
   assert.equal(take([base, second, task()], "DEMO-0009", { max: 1 }), null);
   assert.equal(take([base, task()], "DEMO-0009", { max: 0 }), null);
+  assert.equal(take([base, task()], "DEMO-0009", { max: null }), null);
+  assert.equal(stackedTake(mk([base, task()]), task(), "server", undefined), null);
+});
+
+test("workerReview: a task in review whose last review record is the worker's, whatever its verdict", () => {
+  const byHand = "- 2026-01-03T00:00:00.000Z m:b review";
+  for (const verdict of ["pass", "skipped", "none"]) assert.equal(workerReview(reviewed("DEMO-0001", {}, [runLine(TIP, verdict)])), true, verdict);
+  assert.equal(workerReview(reviewed("DEMO-0001", { stacked_on: ["DEMO-0002"], result_red: "true" })), true);
+  // the last record counts: a task the worker built and somebody finished by hand is theirs, and the other way round
+  assert.equal(workerReview(reviewed("DEMO-0001", {}, [runLine(), byHand])), false);
+  assert.equal(workerReview(reviewed("DEMO-0001", {}, [byHand, runLine()])), true);
+  assert.equal(workerReview(reviewed("DEMO-0001", {}, [byHand])), false);
+  assert.equal(workerReview(reviewed("DEMO-0001", {}, [`${byHand} \u2014 result=lane=s model=m1 sessions=s1 turns=3 cost=$0.0100 verdict=pass gate=pass`])), false);
+  assert.equal(workerReview(rec("DEMO-0001", { state: "review" })), false);
+  // only while the task is in review, and only a task
+  assert.equal(workerReview(reviewed("DEMO-0001", { state: "open" })), false);
+  assert.equal(workerReview(reviewed("DEMO-0001", { state: "claimed" })), false);
+  assert.equal(workerReview({ ...reviewed("DEMO-0001"), fm: { ...reviewed("DEMO-0001").fm, kind: "question" } }), false);
+  assert.equal(workerReview(undefined), false);
 });
 
 test("stackedTake counts the tasks under a base: what its branch was cut from has not landed either", () => {

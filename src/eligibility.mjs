@@ -74,18 +74,32 @@ export function ineligibility(state, task, lane, { stacked = false } = {}) {
   return reasons;
 }
 
+// The last `review` record of a task under ## Runs, without its note; "" when it has none.
+function lastReview(rec) {
+  const m = /^## Runs[ \t]*$/m.exec(rec?.body ?? "");
+  if (!m) return "";
+  const rest = rec.body.slice(m.index + m[0].length);
+  const next = /^## /m.exec(rest);
+  const last = (next ? rest.slice(0, next.index) : rest).split("\n").filter((l) => /^- \S+ \S+ review(?: |$)/.test(l)).at(-1);
+  return last?.split(" \u2014 ")[0] ?? "";
+}
+
+// What the worker writes into a `review` record, and a hand `lk done` does not (SPEC 8.4).
+const WORKER_REVIEW = / result=lane=\S+ model=\S* sessions=\S* turns=\S+ cost=\S+ verdict=(\S+) gate=\S/;
+
+// Whether the worker put the task in review: its last `review` record under ## Runs is the
+// worker's, whatever the verdict (SPEC 8.5).
+export function workerReview(rec) {
+  return rec?.fm.kind === "task" && rec.fm.state === "review" && WORKER_REVIEW.test(lastReview(rec));
+}
+
 // The commit a task in review passed its review at, or null (SPEC 3): its last `review` record
 // under ## Runs carries `verdict=pass`, the verdict of the worker's reviewer, and names the
 // commit by its full name. A task with a red result has not passed.
 export function passedTip(rec) {
   if (rec?.fm.kind !== "task" || rec.fm.state !== "review" || rec.fm.result_red !== undefined) return null;
-  const m = /^## Runs[ \t]*$/m.exec(rec.body ?? "");
-  if (!m) return null;
-  const rest = rec.body.slice(m.index + m[0].length);
-  const next = /^## /m.exec(rest);
-  const last = (next ? rest.slice(0, next.index) : rest).split("\n").filter((l) => /^- \S+ \S+ review(?: |$)/.test(l)).at(-1);
-  const record = last?.split(" \u2014 ")[0] ?? "";
-  if (!/ result=lane=\S+ model=\S* sessions=\S* turns=\S+ cost=\S+ verdict=pass gate=\S/.test(record)) return null;
+  const record = lastReview(rec);
+  if (WORKER_REVIEW.exec(record)?.[1] !== "pass") return null;
   const tip = / commits=(\S+)/.exec(record)?.[1].split(/\.{2,3}/).at(-1);
   return tip !== undefined && /^[0-9a-f]{40}$/.test(tip) ? tip : null;
 }

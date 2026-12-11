@@ -10,11 +10,12 @@ import { Stopped, installSignals, live, sleep } from "../exec.mjs";
 import { GitTimeout, gitTry } from "../git.mjs";
 import { activityWrites, readActivity, readActivities } from "../activity.mjs";
 import { hostBeats, hostSilentWrites, silentHosts, syncPortfolioAsync, writeLocalHeartbeat } from "../hosts.mjs";
-import { runFiles } from "../journal.mjs";
+import { appendLog, runFiles } from "../journal.mjs";
 import { claimedTasks, laneBusy, machineClaims, ownCheckout, requireKey, workerLane } from "../lanes.mjs";
 import { readProfile, useProfile } from "../profile.mjs";
-import { bundleNow } from "../bundle.mjs";
-import { bundleLane, bundleTick, laneKind, runnerIn, tick, workerTasks, workingPhase } from "../runner.mjs";
+import { bundleNow, storeLockName } from "../bundle.mjs";
+import { tryLock } from "../lock.mjs";
+import { bundleLane, bundleTick, laneKind, reopenStacked, runnerIn, stackedLost, tick, workerTasks, workingPhase } from "../runner.mjs";
 import { checkPlans, checkProjects, lacksOf, makeScope, plansOf } from "../run-scope.mjs";
 import { createStore } from "../store.mjs";
 
@@ -413,6 +414,28 @@ function keepHeartbeats(c, view, worked) {
   createStore(project, home).write(() => ({ writes, message, result: null }));
 }
 
+// A task the worker stacked stays in review when its base is sent back, and holds that base
+// by its paths: no lane has work then, so no tick starts that would reopen it (SPEC 8.5). The
+// pass does it, from a worker lane without a tick, into that lane's log. The write is made
+// under the store lock, which a bundle of the project holds for its own: a held lock puts it
+// off to the next pass.
+function reopenLost(pctx, lanes, running) {
+  const { project, home, machine } = pctx;
+  if (!(project.bundle?.maxStack > 0) || !stackedLost(pctx.store.load({ strict: false })).length) return;
+  const lane = lanes.find((l) => !ownCheckout(l) && !running.has(`${project.project}:${l.name}`) && fs.existsSync(l.path));
+  if (!lane) return;
+  const actor = laneActor(machine, lane);
+  const lock = tryLock(home, storeLockName(project.project), { actor, command: "lk run: stacked tasks", since: new Date().toISOString() });
+  if (!lock.release) return;
+  try {
+    const files = runFiles(home, project.project, lane.name);
+    fs.mkdirSync(files.dir, { recursive: true });
+    reopenStacked({ ...pctx, store: createStore(project, home), lane, actor }, lane.path, (message) => appendLog(files.log, `${new Date().toISOString()} ${message}`));
+  } finally {
+    lock.release();
+  }
+}
+
 // What a pass does beside its ticks: a failure is one line, and the pass goes on.
 async function beside(c, what, fn) {
   try {
@@ -567,6 +590,13 @@ async function pass(ctx, running, rested, start, guarded) {
     if (scope.closed()) continue;
     worked.add(project.project);
     const lanes = machine.lanes.filter((l) => l.project === project.project && workerLane(l)).map((l) => ({ ...l, path: expandHome(l.path) }));
+    // Before the lanes are looked at, so that this pass can take a base that was held. Without
+    // a wait, as the rest of the pass; a failure is one line.
+    try {
+      reopenLost(pctx, lanes, running);
+    } catch (e) {
+      console.error(`lk run: ${project.project}: stacked tasks failed: ${e.message.split("\n")[0]}`);
+    }
     let looked = false;
     // Started after this pass's claims, so its store sync does not meet theirs.
     let due = null;

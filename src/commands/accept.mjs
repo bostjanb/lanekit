@@ -1,6 +1,6 @@
 import { Refused } from "../errors.mjs";
 import { git, gitTry } from "../git.mjs";
-import { getRecord, oneId } from "../items.mjs";
+import { asList, getRecord, oneId } from "../items.mjs";
 import { claimedTasks, enterLane, ownCheckout, refuseIfDirty, requireFreeLane, requireKey, requireLane } from "../lanes.mjs";
 import { takeLandLock } from "../lock.mjs";
 import { refuseRed } from "../result.mjs";
@@ -24,6 +24,13 @@ export function run(ctx) {
   const rec = getRecord(ctx.state, id, "task");
   if (rec.fm.state !== "review") throw new Refused(`${id} is ${rec.fm.state}, not review`);
   refuseRed(rec, ctx.values.force);
+  // The review branch of a stacked task holds the commits of the tasks under it: landing it
+  // would land theirs with it, past their own review and gate.
+  const under = asList(rec.fm.stacked_on).filter((on) => ctx.state.byId.get(on)?.fm.state !== "landed");
+  if (under.length && !ctx.values.force) {
+    const names = under.map((on) => `${on}, which is ${ctx.state.byId.get(on)?.fm.state ?? "missing"}`).join(" and ");
+    throw new Refused(`${id} is stacked on ${names}: its review branch holds that work too; land ${under.join(", ")} first, or use --force to land it all with ${id}`);
+  }
   const mine = claimedTasks(ctx.state, (by) => by === ctx.actor)[0];
   if (mine) throw new Refused(`lane ${lane.name} already has ${mine.stem} claimed`);
   const cwd = lane.path;

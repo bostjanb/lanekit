@@ -106,6 +106,48 @@ test("lk start --stacked cuts the lane from the base's review branch and refuses
   assert.equal(lkIn(env, laneB, ["start", "--stacked"]).status, 2);
 });
 
+test("lk accept refuses a task stacked on one that has not landed, before it touches the lane; --force lands it all", () => {
+  const env = setup();
+  const origin = projectRepo(env);
+  const [laneA, laneB] = [makeLane(env, "a"), makeLane(env, "b")];
+  // Two stacks by hand: `top` on `base`, each with its review branch.
+  const stack = (n) => {
+    const base = lkOk(env, ["new", "task", "--title", `base ${n}`, "--paths", `src${n}/`]);
+    const top = lkOk(env, ["new", "task", "--title", `on top ${n}`, "--paths", `src${n}/`]);
+    lkOkIn(env, laneA, ["start", base]);
+    commitIn(laneA, `base${n}.txt`);
+    lkOkIn(env, laneA, ["done", base]);
+    git(laneA, "push", "-q", "origin", `HEAD:refs/heads/review/${base}`);
+    lkOkIn(env, laneB, ["start", top, "--stacked"]);
+    commitIn(laneB, `top${n}.txt`);
+    lkOkIn(env, laneB, ["done", top]);
+    git(laneB, "push", "-q", "origin", `HEAD:refs/heads/review/${top}`);
+    for (const lane of [laneA, laneB]) git(lane, "checkout", "-q", "-B", `lane/${path.basename(lane).slice(-1)}`, "origin/main");
+    return [base, top];
+  };
+  const [base, top] = stack(1);
+  const main = git(origin, "rev-parse", "main").trim();
+  const refused = lkIn(env, laneA, ["accept", top]);
+  assert.equal(refused.status, 2);
+  assert.equal(refused.stderr.trim(), `lk: ${top} is stacked on ${base}, which is review: its review branch holds that work too; land ${base} first, or use --force to land it all with ${top}`);
+  assert.equal(git(origin, "rev-parse", "main").trim(), main);
+  assert.equal(git(laneA, "rev-parse", "HEAD").trim(), main);
+  for (const id of [base, top]) assert.match(read(env, id), /^state: review$/m);
+  // Once the base has landed, the task on top lands as any other.
+  assert.match(lkOkIn(env, laneA, ["accept", base]), /^landed /);
+  assert.match(lkOkIn(env, laneA, ["accept", top]), /^landed /);
+  assert.equal(git(origin, "show", "main:top1.txt"), "x\n");
+  // A base that was sent back is named with its state; --force lands the branch as it is.
+  const [base2, top2] = stack(2);
+  lkOk(env, ["set", base2, "state=open"]);
+  assert.match(lkIn(env, laneA, ["accept", top2]).stderr, new RegExp(`${top2} is stacked on ${base2}, which is open: `));
+  assert.match(lkOkIn(env, laneA, ["accept", top2, "--force"]), /^landed /);
+  assert.equal(git(origin, "show", "main:base2.txt"), "x\n");
+  assert.equal(git(origin, "show", "main:top2.txt"), "x\n");
+  assert.match(read(env, top2), /^state: landed$/m);
+  assert.match(read(env, base2), /^state: open$/m);
+});
+
 test("a stacked claim may overlap items in review, records them, and still refuses a claimed collision", () => {
   const state = world([
     t(1, { state: "review", claimed_by: "m:a", paths: ["src/a/"] }),

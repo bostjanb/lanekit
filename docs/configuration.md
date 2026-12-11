@@ -43,7 +43,7 @@ Keep the gate itself in a script of the repository (`"gate": ["scripts/gate.sh"]
 | `precheck` | none | cheap commands for `lk precheck`; the worker runs them before it publishes |
 | `sets` | none | named lighter check sets, `{ "<name>": { "gate": [...], "precheck": [...] } }`; a machine profile picks one with `set` |
 | `serialPaths` | none | paths where two branches cannot both add a file; see [The daily loop](daily-loop.md#serial-paths) |
-| `bundle` | none | `{ "min": 3, "maxGates": 4, "maxWaitHours": 24, "incomingGate": [], "maxPushRetries": 3, "maxStack": 2 }`. With this block the worker bundles review work by itself. `maxGates` is the most gate runs one bundle spends on finding a red task; `maxWaitHours` is how long the oldest ready task waits before a bundle is due with fewer than `min` ready. `incomingGate` and `maxPushRetries` are for a work branch that moves while the gate runs; see [When the work branch moves under a bundle](#when-the-work-branch-moves-under-a-bundle). `maxStack` is on how many tasks in review an idle lane of the worker may build a task; see [Work on top of reviewed tasks](#work-on-top-of-reviewed-tasks) |
+| `bundle` | none | `{ "min": 3, "maxGates": 4, "maxWaitHours": 24, "incomingGate": [], "maxPushRetries": 3, "maxStack": 0 }`. With this block the worker bundles review work by itself. `maxGates` is the most gate runs one bundle spends on finding a red task; `maxWaitHours` is how long the oldest ready task waits before a bundle is due with fewer than `min` ready. `incomingGate` and `maxPushRetries` are for a work branch that moves while the gate runs; see [When the work branch moves under a bundle](#when-the-work-branch-moves-under-a-bundle). `maxStack` is on how many tasks in review an idle lane of the worker may build a task, `0` for never; see [Work on top of reviewed tasks](#work-on-top-of-reviewed-tasks) |
 | `migrations` | none | the migration chains; see [The migrations block](#the-migrations-block) |
 | `lane.setup` | none | commands that `lk lane create` runs in the new clone |
 | `lane.copy` | none | files that `lk lane create` copies from the main checkout (from a lane when there is none), if they exist |
@@ -60,13 +60,15 @@ Every command string runs through `sh -c` in the lane's folder. `{lane}` is repl
 
 ### Work on top of reviewed tasks
 
-A task whose paths overlap a task in review is held until that task lands, and with a long bundle gate that can be hours in which lanes stand idle. With a `bundle` block, a lane of the worker that has nothing else to take builds such a task on top of the reviewed work; [The worker](worker.md#on-top-of-reviewed-work) says when and how.
+A task whose paths overlap a task in review is held until that task lands, and with a long bundle gate that can be hours in which lanes stand idle. When `bundle.maxStack` is set above 0, a lane of the worker that has nothing else to take builds such a task on top of the reviewed work; [The worker](worker.md#on-top-of-reviewed-work) says when and how.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `maxStack` | 2 | on how many tasks in review, that have not landed, one task may be built: the tasks its paths overlap and the ones those were built on. `0` is never: the worker then takes only eligible tasks. `lk start --stacked` by hand does not read it |
+| `maxStack` | 0 | on how many tasks in review, that have not landed, one task may be built: the tasks its paths overlap and the ones those were built on. `0` is never: the worker then takes only eligible tasks, as it did before this key. `2` is a good first value. `lk start --stacked` by hand does not read it |
 
-An lk older than this key refuses a project that sets it, as it refuses any key it does not know. Set it only when every machine that reads the project runs an lk that has it.
+An lk older than this key refuses a project that sets it, as it refuses any key it does not know. Set it only when every machine that reads the project runs an lk that has it; that is why it is off until you set it.
+
+In a project without a `bundle` block, `lk config set bundle.maxStack 2` creates the block, as setting any of its keys does, and says only `set bundle.maxStack`. From then on the worker also bundles by itself, and `run.gate` is off unless you set it. Stacked tasks land through a bundle, so the two belong together; look at the other `bundle` keys before you set this one in such a project.
 
 ### When the work branch moves under a bundle
 

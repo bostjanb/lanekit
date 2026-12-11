@@ -29,7 +29,7 @@ ok, 1 usage or validation error, 2 operation refused, for example a lost claim r
 
 | Command | What it does |
 | --- | --- |
-| `lk next [--lane dev\|server] [-n N]`<br>`lk next --take --max-tier <t> [--as <actor>] [--lane dev\|server] [--skip <ids>] [--allow-held]` | The first N eligible tasks, or claim the first one with --take |
+| `lk next [--lane dev\|server] [-n N]`<br>`lk next --take --max-tier <t> [--as <actor>] [--lane dev\|server] [--skip <ids>] [--allow-held]` | The first N eligible tasks, then the first five held ones with what holds them; or claim the first eligible one with --take |
 | `lk start [<id>] [--stacked] [--tier <t>]` | Claim a task and reset the lane branch; at the workspace root, in the first free lane |
 | `lk brief <id> [--budget <chars>] [--format md\|json]` | One document with everything needed to do one task, or to review it |
 | `lk claim <id> [--as <actor>] [--stacked] [--tier <t>]` | Claim an eligible task |

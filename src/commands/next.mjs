@@ -6,7 +6,7 @@ import { claimTask } from "./claim.mjs";
 
 export const meta = {
   usage: "lk next [--lane dev|server] [-n N]\n  lk next --take --max-tier <t> [--as <actor>] [--lane dev|server] [--skip <ids>] [--allow-held]",
-  summary: "The first N eligible tasks, or claim the first one with --take",
+  summary: "The first N eligible tasks, then the first five held ones with what holds them; or claim the first eligible one with --take",
   mode: "read",
   options: { lane: { type: "string" }, n: { type: "string", short: "n" }, take: { type: "boolean" }, as: { type: "string" }, "max-tier": { type: "string" }, skip: { type: "string" }, "allow-held": { type: "boolean" } },
 };

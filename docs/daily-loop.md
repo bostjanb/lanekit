@@ -86,7 +86,7 @@ Work in review lands in one of three ways:
 
 | Command | When |
 | --- | --- |
-| `lk accept <id>` | one task: check out its review branch in a free dev lane, rebase, gate, push, mark landed. `lk reject <id> --note "<why>"` sends it back to `open`; the work is kept under `refs/wip/rejected/<id>` |
+| `lk accept <id>` | one task: check out its review branch in a free dev lane, rebase, gate, push, mark landed. A task stacked on one that has not landed is refused, because its branch holds that task's work too: accept that one first. `lk reject <id> --note "<why>"` sends it back to `open`; the work is kept under `refs/wip/rejected/<id>` |
 | `lk bundle` | every ready task at once, with one gate run |
 | `lk reconcile --apply` | the work was merged outside lanekit, for example by a merge request on the git host: mark those tasks landed |
 
