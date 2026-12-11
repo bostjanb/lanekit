@@ -82,9 +82,8 @@ and command behaviour may change between minor versions.
 - A line that says whom lk waits for names the project of the holder, `waiting for laptop:a
   of demo (pnpm test) since ...`, as lanes of two projects can have one name. `lk land`, `lk
   accept`, `lk bundle`, `lk precheck` and the shim of an agent write it at once and again
-  every minute. A landing
-  that is refused names the holder too, `another landing is running (pid N): laptop:a of
-  demo (lk land) since ...`.
+  every minute. A landing that is refused names the holder too, `another landing is running
+  (pid N): laptop:a of demo (lk land) since ...`.
 - A gated bundle is no longer lost when the work branch moved while its gate ran. `lk bundle`
   fetches before it pushes; when the work branch has new commits, at that fetch or after a
   refused push, it merges the gated tasks into the new tip as the `bundle: <ids>` commit,
@@ -129,8 +128,11 @@ and command behaviour may change between minor versions.
   gate running with nobody to read its result, its landing lock and heavy slot with a dead
   process and its lane detached: the gate's processes are ended, the locks are freed and
   the lane goes back to its branch, with one line that says so there and in the lane's run
-  log. A bundle that is landing ends that first. `lk bundle` runs the bundle in a process
-  of its own for this and watches it.
+  log, also while the gate waits for a heavy slot. A bundle that is landing, or that pushed
+  and puts its lane back, ends that first. One stopped while the commands of `bundle.after`
+  run says that it landed, with its tasks, and exits 0. `lk bundle` runs the bundle in a
+  process of its own for this and watches it, and exits as soon as it has said how the
+  bundle ended, not a second later.
 - A worker that is stopped at once exits although a process that one of its children started
   still holds the child's output open.
 - A git command that finds `index.lock`, `HEAD.lock` or another lock file of its repository

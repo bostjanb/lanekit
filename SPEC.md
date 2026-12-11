@@ -1215,7 +1215,8 @@ by it.
 `lk bundle` that was started watches it, since a process that waits for a gate runs no signal
 handler. On SIGINT, SIGTERM or SIGHUP:
 
-- A bundle in `bundle landing`, or one that writes the store, ends that first: `lk bundle:
+- A bundle in `bundle landing`, one that writes the store, and one that has pushed and puts
+  its lane back (its record is gone, its run log has `pushed`), ends that first: `lk bundle:
   <signal>: the bundle is landing or writes the store, which ends first; a second signal stops
   it now`. Then it ends as it would have, or goes on to the next point when it has more to do.
 - Otherwise, and at a second signal, it is stopped: its process is killed, and every process
@@ -1223,19 +1224,28 @@ handler. On SIGINT, SIGTERM or SIGHUP:
   five seconds. When its landing lock shows that it had begun, its record is deleted, the
   git lock files it left in the lane are removed, and the lane goes back to `lane/<name>` at
   the tip of the work branch. The locks of its processes (the landing lock, the heavy slot,
-  the store lock) are freed. Nothing is pushed and no task is sent back for it.
+  the store lock) are freed once lk has seen the bundle's own process end, also when it was
+  waiting for a heavy slot. No task is sent back for it. Before its push nothing is pushed.
 
 It then says so on standard error and in the lane's run log, `lk bundle was stopped by
 <signal> during <activity>: its processes are ended; freed <locks>; lane <name> is on
 lane/<name> again; run lk bundle again`, and exits 129, 130 or 143 for SIGHUP, SIGINT or SIGTERM
-(JSON `{ stopped, during }`). When the bundle's own process is killed by something
+(JSON `{ stopped, during }`). A bundle that had pushed, as its run log says, ends the line
+otherwise: when every task was marked landed (it was in `bundle after:`, or ended with no
+line that it stopped), `the bundle had landed, <sha> on <work> with <n> task(s)`, with `,
+and the commands of bundle.after were ended` when they ran; `lk bundle` then prints
+`bundle <sha> on <work>: <n> task(s) landed (<ids>)` and, when they ran, `warning:
+bundle.after: ended by <signal>`, and exits 0 (JSON adds `commit` and `landed`). A bundle
+stopped in `bundle landing` after its push ends it with `the bundle <sha> is on <work>; lk
+reconcile --apply marks its tasks that are still in review`, with the exit of a signal. When the bundle's own process is killed by something
 else, its processes are ended and its locks freed too, with exit 1 and `the bundle was
 ended by <signal>: ...; lane <name> is left as it was`.
 
 `lk bundle --stop`, in the lane, ends the bundle that runs there, whoever started it, the
 worker included: it sends the watching process a SIGINT, waits up to 15 seconds for it to end
-and prints `stopped the bundle in lane <name> (<activity>); ...`, or that it was told to stop
-and still runs, as one that is landing. Without a watching process it ends the bundle itself.
+and prints `stopped the bundle in lane <name> (<activity>); no task of it was sent back for
+that`, or after a push `stopped the bundle in lane <name> (<activity>): the bundle had landed,
+...` as above, or that it was told to stop and still runs, as one that is landing. Without a watching process it ends the bundle itself.
 With no bundle there it exits 2, `no bundle runs in lane <name>`. The worker does not bundle
 the same branches and tasks again by itself until one of them changes or it is started
 again. JSON: `{ stopped, during }`. After a SIGKILL of the watching process the bundle goes on to its end.

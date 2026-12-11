@@ -81,6 +81,7 @@ async function watch(ctx, lane, work) {
     stop();
   };
   for (const name of Object.keys(SIGNALS)) process.on(name, onSignal);
+  const from = new Date().toISOString();
   try {
     const child = spawn(process.execPath, [process.argv[1], ...args], { stdio: ["inherit", "inherit", "inherit", "ipc"], detached: true, env: { ...process.env, [WATCH_ENV]: String(process.pid) } });
     let said = null;
@@ -90,7 +91,9 @@ async function watch(ctx, lane, work) {
     const ended = new Promise((resolve, reject) => {
       child.on("error", reject);
       child.on("exit", async (code, by) => {
-        await Promise.race([read, nap(1000)]);
+        let timer;
+        await Promise.race([read, new Promise((resolve) => (timer = setTimeout(resolve, 1000)))]);
+        clearTimeout(timer);
         over = true;
         resolve({ code, by });
       });
@@ -108,13 +111,14 @@ async function watch(ctx, lane, work) {
       return now?.pid === child.pid ? now : null;
     };
     // Whether the bundle is doing what it must end. Without a record it starts or is about to
-    // be over: a moment for that, and as long as it takes once it was seen to land.
+    // be over: a moment for that, as long as it takes once it was seen to land, and once it
+    // has pushed, as it puts the lane back.
     let told = false;
     const soon = Date.now() + END_MS;
     const ending = () => {
       const now = record();
       if (locksOf(ctx.home, new Set([child.pid])).includes(storeLockName(ctx.project.project))) return "busy";
-      if (now === null) return told || Date.now() < soon ? "unknown" : null;
+      if (now === null) return told || Date.now() < soon ? "unknown" : pushedSince(ctx, lane, from) ? "busy" : null;
       return now.phase === "bundle landing" ? "busy" : null;
     };
     for (let is; signal !== null && !over && !forced && (is = ending()); await nap(LOOK_MS)) {
@@ -129,16 +133,27 @@ async function watch(ctx, lane, work) {
       const { pids, left } = await endTree(child.pid);
       throw new Error(`the bundle was ended by ${r.by}: ${ends({ left }, freeLocks(ctx.home, pids))}; lane ${lane.name} is left as it was`);
     }
-    const doing = record()?.activity ?? null;
+    const now = record();
+    const doing = now?.activity ?? null;
     const tree = await endTree(child.pid);
+    // Until node took note of its end, its pid counts as running, and what it said may be unread.
+    if (!tree.left) await ended;
     // It ended by itself meanwhile.
     if (said) return outcome(await ended);
-    const line = `stopped by ${signal}${doing ? ` during ${doing}` : ""}${cleanUp(ctx, lane, work, child.pid, tree)}`;
+    const done = cleanUp(ctx, lane, work, child.pid, tree, { phase: now?.phase ?? null, from });
+    const line = `stopped by ${signal}${doing ? ` during ${doing}` : ""}${done.text}`;
     try {
       appendLog(runFiles(ctx.home, ctx.project.project, lane.name).log, `${new Date().toISOString()} bundle ${line}`);
     } catch {}
     process.stderr.write(`lk: lk bundle was ${line}\n`);
-    return { text: null, json: { stopped: signal, during: doing }, exit: SIGNALS[signal] };
+    const json = { stopped: signal, during: doing };
+    // It had landed: what was ended came after that, the commands of bundle.after.
+    if (done.landed) {
+      const { commit, ids, after } = done.landed;
+      const text = [`bundle ${commit} on ${work}: ${ids.length} task(s) landed (${ids.join(", ")})`, ...(after ? [`warning: bundle.after: ended by ${signal}`] : [])].join("\n");
+      return { text, json: { ...json, commit, landed: ids }, exit: 0 };
+    }
+    return { text: null, json, exit: SIGNALS[signal] };
   } finally {
     for (const name of Object.keys(SIGNALS)) process.off(name, onSignal);
   }
@@ -156,28 +171,62 @@ async function stopBundle(ctx, lane) {
   // The parent of a process whose own has ended may be any process of the system.
   if (!(watcher > 1) || !/ bundle( |$)/.test(ps(watcher, "args"))) {
     const tree = await endTree(now.pid);
-    return { text: `stopped the bundle${cleanUp(ctx, lane, requireKey(ctx.project.landBranch, "landBranch"), now.pid, tree)}`, json: { stopped: true, during: now.activity } };
+    return { text: `stopped the bundle${cleanUp(ctx, lane, requireKey(ctx.project.landBranch, "landBranch"), now.pid, tree, { phase: now.phase }).text}`, json: { stopped: true, during: now.activity } };
   }
   process.kill(watcher, "SIGINT");
   const runs = () => /^[^Z]/.test(ps(watcher, "stat"));
   for (const end = Date.now() + STOP_WAIT_MS; runs() && Date.now() < end; ) await nap(LOOK_MS);
-  const text = runs() ? `the bundle in lane ${lane.name} (${now.activity}) was told to stop and still runs: one that is landing ends that first; --stop again stops it now` : `stopped the bundle in lane ${lane.name} (${now.activity}); no task of it was sent back for that`;
+  const pushed = pushedSince(ctx, lane);
+  const text = runs()
+    ? `the bundle in lane ${lane.name} (${now.activity}) was told to stop and still runs: one that is landing ends that first; --stop again stops it now`
+    : `stopped the bundle in lane ${lane.name} (${now.activity})${pushed ? `: ${fate(requireKey(ctx.project.landBranch, "landBranch"), pushed)}` : "; no task of it was sent back for that"}`;
   return { text, json: { stopped: !runs(), during: now.activity } };
 }
 
 // Puts right what a bundle leaves that was stopped, its process `pid` and the others of
 // endTree: its locks, its record and the lane. The lane is touched only while the landing
 // lock names the bundle: it takes the lock after it found the lane clean and gives it back
-// last. Returns what was done, for the end of a line.
-function cleanUp(ctx, lane, work, pid, { pids, left }) {
+// last. `phase` is that of its record when it was stopped, null without one, and `from` when
+// it started (pushedSince). Returns { text, landed }: what was done, for the end of a line,
+// and pushedSince's record when the bundle had landed its tasks before.
+function cleanUp(ctx, lane, work, pid, { pids, left }, { phase, from = "" }) {
   const { home, project } = ctx;
+  const pushed = pushedSince(ctx, lane, from);
   const began = locksOf(home, new Set([pid])).includes(landLockName(project.project));
   let lanes = "";
   if (began) {
     fs.rmSync(nowFile(home, project.project, lane.name), { force: true });
     lanes = `; ${restore(lane, work)}`;
   }
-  return `: ${ends({ left }, freeLocks(home, pids))}${lanes}; run lk bundle again`;
+  // A bundle stopped while it marks its tasks may have marked some of them.
+  if (pushed && phase === "bundle landing") pushed.marked = false;
+  const landed = pushed?.marked ? pushed : null;
+  return { text: `: ${ends({ left }, freeLocks(home, pids))}${lanes}; ${pushed ? fate(work, pushed) : "run lk bundle again"}`, landed };
+}
+
+// What a bundle that pushed has done, for the end of a line.
+const fate = (work, p) =>
+  p.marked
+    ? `the bundle had landed, ${p.commit} on ${work} with ${p.ids.length} task(s)${p.after ? ", and the commands of bundle.after were ended" : ""}`
+    : `the bundle ${p.commit} is on ${work}; lk reconcile --apply marks its tasks that are still in review`;
+
+// What the lane's run log says of the last bundle that started there, at `from` (an ISO time)
+// or later, once it pushed (SPEC 7.3), or null: { commit, ids, marked, after }. marked: it
+// went on to bundle.after, or it ended without a line that it stopped, so every task is
+// marked landed; after: the commands of bundle.after had begun and not ended.
+function pushedSince(ctx, lane, from = "") {
+  let lines = [];
+  try {
+    lines = fs.readFileSync(runFiles(ctx.home, ctx.project.project, lane.name).log, "utf8").split("\n");
+  } catch {}
+  const says = (line, words) => new RegExp(`^\\S+ bundle ${words}`).test(line);
+  const start = lines.findLastIndex((l) => says(l, "start on ") && l.slice(0, from.length) >= from);
+  if (start < 0) return null;
+  const rest = lines.slice(start);
+  const has = (words) => rest.some((l) => says(l, words));
+  const m = rest.map((l) => /^\S+ bundle pushed ([0-9a-f]+) to \S+: (.+?) after \d+ gate run/.exec(l)).find(Boolean);
+  if (!m) return null;
+  return { commit: m[1], ids: m[2].split(", "), marked: has("after start: ") || !has("stopped"), after: has("after start: ") && !has("after (done|failed) ") };
 }
 
 const ends = ({ left }, freed) => [left ? `${left} process(es) of it still run` : "its processes are ended", ...(freed.length ? [`freed ${freed.join(", ")}`] : [])].join("; ");

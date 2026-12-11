@@ -403,6 +403,99 @@ test("a bundle that is landing ends that before it obeys a signal", { timeout: 1
   }
 });
 
+test("a bundle stopped while its gate waits for a heavy slot frees its landing lock", { timeout: 120000 }, async () => {
+  const w = gated();
+  const main = git(w.origin, "rev-parse", "main").trim();
+  // The slot is held by a process that runs, this one.
+  fs.mkdirSync(path.join(w.home, "locks"), { recursive: true });
+  fs.writeFileSync(path.join(w.home, "locks", "heavy"), `${process.pid}\n${JSON.stringify({ actor: "laptop:b", project: "demo", command: "sh other", since: new Date().toISOString() })}\n`);
+  const bundle = lkSpawn(w.env, w.lane, ["bundle"]);
+  try {
+    await waitFor(() => /waiting for laptop:b of demo \(sh other\)/.test(bundle.stderr()), "the wait for the slot", 60000);
+    bundle.child.kill("SIGINT");
+    const r = await bundle.done;
+    assert.equal(r.status, 130, r.stderr);
+    assert.match(r.stderr, new RegExp(`stopped by SIGINT during bundle gate 1/4: ${w.ids.join(", ")}: its processes are ended; freed land-demo\\.lock; lane a is on lane/a again; run lk bundle again$`, "m"));
+    assert.deepEqual(w.locks().filter((n) => /^(heavy|land-)/.test(n)), ["heavy"]);
+    assert.equal(fs.existsSync(w.at("gate")), false, "the gate never started");
+    assert.equal(git(w.lane, "rev-parse", "--abbrev-ref", "HEAD").trim(), "lane/a");
+    assert.equal(git(w.origin, "rev-parse", "main").trim(), main);
+    assert.equal(fs.existsSync(path.join(w.home, "runs", "demo", "a.bundle.json")), false);
+    for (const id of w.ids) assert.match(lkOk(w.env, ["show", id]), /^state: review$/m);
+  } finally {
+    kill(bundle.child.pid);
+    w.end();
+  }
+});
+
+test("a bundle stopped while bundle.after runs says that it landed, and exits 0", { timeout: 120000 }, async () => {
+  const w = gated();
+  fs.writeFileSync(w.at("go"), "");
+  const store = storeDir(w.env);
+  fs.mkdirSync(path.join(store, "config", "machines"), { recursive: true });
+  fs.writeFileSync(path.join(store, "config", "machines", "m.json"), JSON.stringify({ bundle: { after: [`touch ${w.at("after")}; sleep 60`] } }));
+  git(store, "add", "-A");
+  git(store, "commit", "-q", "-m", "profile");
+  git(store, "push", "-q", "origin", "HEAD");
+  const bundle = lkSpawn(w.env, w.lane, ["bundle"]);
+  try {
+    await waitFor(() => fs.existsSync(w.at("after")), "bundle.after", 60000);
+    bundle.child.kill("SIGINT");
+    const r = await bundle.done;
+    assert.equal(r.status, 0, r.stderr);
+    const commit = git(w.origin, "rev-parse", "--short=7", "main").trim();
+    assert.equal(r.stdout, `bundle ${commit} on main: 2 task(s) landed (${w.ids.join(", ")})\nwarning: bundle.after: ended by SIGINT\n`);
+    const said = new RegExp(`stopped by SIGINT during bundle after: ${w.ids.join(", ")}: its processes are ended; freed land-demo\\.lock; lane a is on lane/a again; the bundle had landed, ${commit} on main with 2 task\\(s\\), and the commands of bundle.after were ended$`, "m");
+    assert.match(r.stderr, said);
+    assert.match(w.log(), said);
+    assert.doesNotMatch(r.stderr, /run lk bundle again/);
+    for (const id of w.ids) assert.match(lkOk(w.env, ["show", id]), /^state: landed$/m);
+    assert.deepEqual(w.locks().filter((n) => /^(heavy|land-)/.test(n)), []);
+    assert.equal(git(w.lane, "rev-parse", "--abbrev-ref", "HEAD").trim(), "lane/a");
+  } finally {
+    kill(bundle.child.pid);
+    w.end();
+  }
+});
+
+test("a bundle that pushed and puts the lane back ends that before it obeys a signal", { timeout: 120000 }, async () => {
+  const w = gated();
+  fs.writeFileSync(w.at("go"), "");
+  // The checkout back onto the lane's branch, the last step, takes longer than lk waits for a bundle without a record.
+  fs.writeFileSync(path.join(w.lane, ".git", "hooks", "post-checkout"), `#!/bin/sh\n[ "$(git symbolic-ref -q HEAD)" = refs/heads/lane/a ] && [ ! -e ${w.at("ending")} ] || exit 0\ntouch ${w.at("ending")}; sleep 6\n`, { mode: 0o755 });
+  const bundle = lkSpawn(w.env, w.lane, ["bundle"]);
+  try {
+    await waitFor(() => fs.existsSync(w.at("ending")), "the last checkout", 60000);
+    assert.equal(fs.existsSync(path.join(w.home, "runs", "demo", "a.bundle.json")), false);
+    bundle.child.kill("SIGINT");
+    const r = await bundle.done;
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /lk bundle: SIGINT: the bundle is landing or writes the store, which ends first/);
+    assert.match(r.stdout, new RegExp(`^bundle [0-9a-f]{7} on main: 2 task\\(s\\) landed \\(${w.ids.join(", ")}\\) after 1 gate run\\(s\\)$`, "m"));
+    assert.deepEqual(w.locks().filter((n) => /^(heavy|land-)/.test(n)), []);
+  } finally {
+    kill(bundle.child.pid);
+    w.end();
+  }
+});
+
+test("lk bundle exits as soon as it said what the bundle did", { timeout: 120000 }, async () => {
+  const w = gated();
+  fs.writeFileSync(w.at("go"), "");
+  const bundle = lkSpawn(w.env, w.lane, ["bundle"]);
+  let said = null;
+  bundle.child.stdout.on("data", () => (said ??= Date.now()));
+  const exited = new Promise((resolve) => bundle.child.on("exit", () => resolve(Date.now())));
+  try {
+    const at = await exited;
+    assert.match((await bundle.done).stdout, /2 task\(s\) landed/);
+    assert.ok(at - said < 500, `${at - said} ms from its result to its exit`);
+  } finally {
+    kill(bundle.child.pid);
+    w.end();
+  }
+});
+
 test("the worker: one SIGINT leaves its bundle running, a second ends it and the worker exits although a process outside the tree holds its output", { timeout: 120000 }, async () => {
   const w = gated({ escape: true });
   const main = git(w.origin, "rev-parse", "main").trim();
