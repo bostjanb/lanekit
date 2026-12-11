@@ -402,6 +402,37 @@ test("a gate script that reads LANEKIT_TEST_FILES runs the test file it named; o
   assert.match(bundleLog(old).join("\n"), /gate 1\/4: cannot run int\/a\.test\.ts alone, so the failure counts as the tasks'\n/);
 });
 
+test("a gate script that reads LANEKIT_TEST_FILES is red for the files of its own list, and without a list for the tasks, whatever node --test names", () => {
+  const node = 'env -u NODE_TEST_CONTEXT node --test';
+  const alone = `if [ -n "$LANEKIT_TEST_FILES" ]; then for f in $(cat "$LANEKIT_TEST_FILES"); do case $f in *.ts) test ! -f bad.txt ;; *) ${node} $f ;; esac || exit 1; done; exit 0; fi\n`;
+  const scripts = {
+    // The flake of node's output and a file only the script's list has.
+    list: `red=\n${node} test/*.test.mjs || red=test/a.test.mjs\nif [ -f bad.txt ]; then red="$red int/b.test.ts"; fi\nif [ -n "$red" ]; then echo 'Failed tests:'; printf '  %s\\n' $red; exit 1; fi\n`,
+    // A step without tests is red, and only the flake beside it has a name.
+    none: `red=0\nif [ -f bad.txt ]; then echo 'lint: bad.txt'; red=1; fi\n${node} test/*.test.mjs || red=1\nexit $red\n`,
+  };
+  for (const [kind, script] of Object.entries(scripts)) {
+    const w = world({ config: { gate: ["sh gate.sh"] } });
+    pushTo(w, "main", "test/a.test.mjs", flaky(path.join(w.env.root, "flake.txt")));
+    pushTo(w, "main", "int/b.test.ts", "x\n");
+    pushTo(w, "main", "gate.sh", `${alone}${script}`);
+    const bad = review(w, "bad.txt");
+    const good = review(w, "good.txt");
+    const r = bundle(w);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual([bad, good].map((id) => state(w, id)), ["open", "landed"], kind);
+    assert.ok(!files(w, "main").includes("bad.txt"), kind);
+    const log = bundleLog(w);
+    if (kind === "list") {
+      assert.ok(log.includes("gate 1/4: test/a.test.mjs is green alone, so it is not the tasks'"));
+      assert.match(r.stdout, new RegExp(`^sent back ${bad}: .*; command failed: sh gate\\.sh \\(int/b\\.test\\.ts\\)$`, "m"));
+    } else {
+      assert.ok(log.includes("gate 1/4: the script lists no failed test file, so the failure counts as the tasks'"));
+      assert.doesNotMatch(log.join("\n"), /again alone/);
+    }
+  }
+});
+
 test("a gate that says the same for tasks that share nothing is red for its environment: nothing is sent back, the split stops and one question is raised", () => {
   const open = (w) => lkOkIn(w.env, w.lane, ["inbox"]);
   const gate = (say) => [`for f in a b c d; do if [ -f $f.txt ]; then ${say}; echo "took $(date +%s)s"; exit 1; fi; done`];
@@ -485,6 +516,10 @@ test("the failing tests of an output: node's spec and TAP reporters and a list o
   }
   assert.deepEqual(failingTests("\x1b[31mFailed integration tests (2):\x1b[0m\n\n  - test/a.test.mjs\n  test/none.mjs test/b.test.mjs\nfailed to load file test/c\n", dir).map((f) => f.file), ["test/a.test.mjs", "test/b.test.mjs"]);
   assert.deepEqual(failingTests("Failed to read file test/a.test.mjs\n", dir), []);
+  // A list adds the files that no named test is in.
+  const both = failingTests("test at test/a.test.mjs:2:1\n✖ old red (1.5ms)\n  Error: no\n\nFailed tests:\n  test/a.test.mjs\n  test/b.test.mjs\n", dir);
+  assert.deepEqual(both.map((f) => [f.file, f.name]), [["test/a.test.mjs", "old red"], ["test/b.test.mjs", null]]);
+  assert.deepEqual(newFailures(both, [{ file: "test/a.test.mjs", name: "old red" }]).map((f) => f.file), ["test/b.test.mjs"]);
 
   const f = (file, name) => ({ file, name });
   assert.deepEqual(newFailures([f("a", "old"), f("a", "new"), f("a", "old")], [f("a", "old")]), [f("a", "new"), f("a", "old")]);
@@ -495,7 +530,7 @@ test("the failing tests of an output: node's spec and TAP reporters and a list o
   const one = (line) => oneFile(line, "test/a.test.mjs", dir)?.line ?? null;
   assert.equal(one("env -u X node --test test/*.test.mjs"), "env -u X node --test 'test/a.test.mjs'");
   assert.equal(one("node --import ./s.mjs --test --test-timeout=9 test/a.test.mjs test/b.test.mjs"), "node --import ./s.mjs --test --test-timeout=9 'test/a.test.mjs'");
-  for (const line of ["node --test --import ./s.mjs test/*.mjs", "node --test $F", "node --test a.mjs && true", "npm test", "node --test --test-name-pattern x test/a.mjs", "node --test --test-shard=2/2 test/*.mjs", "node --test-shard=2/2 --test test/*.mjs"]) assert.equal(one(line), null, line);
+  for (const line of ["node --test --import ./s.mjs test/*.mjs", "node --test $F", "node --test a.mjs && true", "npm test", "node --test --test-name-pattern x test/a.mjs", "node --test --test-shard=2/2 test/*.mjs", "node --test-shard=2/2 --test test/*.mjs", ...["lines", "branches", "functions"].map((x) => `node --test --experimental-test-coverage --test-coverage-${x}=60 test/*.mjs`), "node --test-coverage-lines=60 --test test/*.mjs"]) assert.equal(one(line), null, line);
   assert.equal(oneFile("node --test test/*.mjs", "test/none.mjs", dir), null);
   assert.equal(oneFile("node --test", "../x.mjs", dir), null);
 

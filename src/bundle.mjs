@@ -170,10 +170,11 @@ function inCheckout(cwd, file) {
 
 const isFile = (cwd, file) => !file.startsWith("..") && fs.statSync(path.join(cwd, file), { throwIfNoEntry: false })?.isFile() === true;
 
-// The tests an output names as failed, `{ file, name, detail }` each (SPEC 8.4): those of
+// The tests an output names as failed, `{ file, name, detail, listed }` each (SPEC 8.4): those of
 // node --test, from its spec reporter or as TAP, and the files listed under a line such as
 // "Failed integration tests". `name` is null for a file that failed as a whole, `file` is
-// empty where the output does not say it. The list counts only when no test is named.
+// empty where the output does not say it, `listed` whether the file is in such a list. A
+// listed file with a named test in it is not added beside that test.
 export function failingTests(output, cwd) {
   const all = plain(output).split("\n");
   const found = [];
@@ -208,8 +209,9 @@ export function failingTests(output, cwd) {
       listed.push(...files);
     }
   }
-  if (!found.length) for (const file of new Set(listed)) add(file, file, []);
-  return found;
+  const named = new Set(found.map((f) => f.file));
+  for (const file of new Set(listed)) if (!named.has(file)) add(file, file, []);
+  return found.map((f) => ({ ...f, listed: listed.includes(f.file) }));
 }
 
 // A failing test on one line.
@@ -243,8 +245,9 @@ export function oneFile(line, file, cwd) {
     // A word after a flag without "=" may be the flag's value, not a file.
     const rest = words.slice(at + 1);
     const plainFiles = rest.every((w, i) => w !== "--" && (w.startsWith("-") || (/[./*]/.test(w) && (i === 0 || !rest[i - 1].startsWith("-") || rest[i - 1].includes("=")))));
-    // One shard of one file may be no file at all, which is green.
-    if (!plainFiles || line.includes("--test-shard")) return null;
+    // One shard of one file may be no file at all, which is green. The coverage of one file
+    // is not that of all: it misses a threshold on any commit.
+    if (!plainFiles || /--test-(shard|coverage-)/.test(line)) return null;
     return { line: [...words.slice(0, at + 1), ...rest.filter((w) => w.startsWith("-")), `'${file.replaceAll("'", "'\\''")}'`].join(" "), listed: false };
   }
   const reads = line.includes(TEST_FILES_ENV) || words.some((w) => isFile(cwd, path.normalize(w)) && fs.readFileSync(path.join(cwd, w), "utf8").includes(TEST_FILES_ENV));
@@ -696,9 +699,15 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
         return { line, output, failing: [], proven: false, ...more };
       };
       if (r.code >= NOT_COMPLETED) return theirs(`the run did not complete (exit ${r.code}), so the failure counts as the tasks'`);
-      const files = [...new Set(failingTests(output, cwd).map((f) => f.file))];
-      if (!files.length) return theirs();
-      const runs = files.map((file) => ({ file, how: oneFile(line, file, cwd) }));
+      const failed = failingTests(output, cwd);
+      const runsOf = (tests) => [...new Set(tests.map((f) => f.file))].map((file) => ({ file, how: oneFile(line, file, cwd) }));
+      let runs = runsOf(failed);
+      // A script can be red for more than the tests it runs: only its own list says for what.
+      if (runs.some((x) => x.how?.listed)) {
+        runs = runsOf(failed.filter((f) => f.listed));
+        if (!runs.length) return theirs("the script lists no failed test file, so the failure counts as the tasks'");
+      }
+      if (!runs.length) return theirs();
       const cannot = runs.find((r) => r.how === null);
       if (cannot) return theirs(`cannot run ${cannot.file || "a failed test"} alone, so the failure counts as the tasks'`);
       const head = git(["rev-parse", "HEAD"], { cwd }).trim();

@@ -1041,17 +1041,21 @@ A task is **sent back** as `lk reject` does it (8.6): to `open`, with the reason
 it finds out whether the failure is the tasks'. This needs an output that names the test
 files that failed, and a command that can run one of them:
 
-- The names come from `node --test`, its spec or its TAP reporter. When neither names a
-  test, they are the files listed under a line such as `Failed tests` or `Failed
-  integration tests (2):`, up to the first line that names no file of the checkout. A test
-  marked todo or skip is not a failed one.
-- A plain `node --test` command (no shell operator, quote or variable, no `--test-shard`; a
-  file after a flag only when that is `--test` or a `--flag=value`) runs one file in place
-  of its files. Any other command gets it through `LANEKIT_TEST_FILES`, the path of a file
-  with one test file per line, when the command, or a file of the checkout that it names,
-  contains `LANEKIT_TEST_FILES`. Such a script runs only the files listed there, and prints
-  the list of failed files only when nothing but these files failed. lk removes the variable
-  from its own environment when a bundle starts, so a script sees it in these runs alone.
+- The names come from `node --test`, its spec or its TAP reporter, and from the files listed
+  under a line such as `Failed tests` or `Failed integration tests (2):`, up to the first
+  line that names no file of the checkout. A listed file counts as one that failed as a
+  whole when no named test is in it. A test marked todo or skip is not a failed one. For a
+  command that runs one file through `LANEKIT_TEST_FILES` only the listed files count: it
+  can be red for more than the tests `node --test` names. Without a list its failure is the
+  tasks'.
+- A plain `node --test` command (no shell operator, quote or variable, no `--test-shard` and
+  no `--test-coverage-*`; a file after a flag only when that is `--test` or a
+  `--flag=value`) runs one file in place of its files. Any other command gets it through
+  `LANEKIT_TEST_FILES`, the path of a file with one test file per line, when the command, or
+  a file of the checkout that it names, contains `LANEKIT_TEST_FILES`. Such a script runs
+  only the files listed there, and prints the list of failed files only when nothing but
+  these files failed. lk removes the variable from its own environment when a bundle starts,
+  so a script sees it in these runs alone.
 
 When no test file is named, one cannot be run by itself, or the command ended with an exit
 code of 126 or more, so that it did not run to its end and its output may lack a failure,
