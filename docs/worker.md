@@ -101,11 +101,28 @@ A red command counts against the task only when the failure is the task's. The w
 
 The base cannot always tell. The failure stays the task's, and the log says why, when a command before the red one is red on the base (unless that command was itself passed as red on the base), when the run on the base ends with exit code 126 or more (the command could not be run, or a signal ended it), or when the lane cannot be checked out at the base. An earlier command that is red when it runs again after the base is a failure like any other. A task whose commits are all in the base already has nothing to compare: its red command was run on the base, and is passed as red on the base.
 
-Only exit codes are compared, so read `red on base` in the run record when you review. New failures in a command already red on the base are not caught there, and a command that is red on the base for another reason than on the task, for example a script only the task adds, is passed too.
+Red on both, the worker compares the failing tests by file and name, when both outputs name them as `node --test` does. A test that fails with the task and not on the base is the task's, and the fix round names only such tests. When an output names no test, only exit codes are compared, so read `red on base` in the run record when you review: new failures in a command already red on the base are not caught then, and a command that is red on the base for another reason than on the task, for example a script only the task adds, is passed too.
 
 Put a named lock at the start of the command: `lk exclusive --name <x> -- <command>`. The reruns then take `<x>` before the heavy slots, the order every other holder uses. A named lock taken inside a script is not seen, and the rerun can then wait on a holder that itself waits for a heavy slot.
 
 With a `bundle` block in the project settings the worker does not run the full `gate` per task: a green `precheck` publishes the task for review, and the bundle gate is the one full gate, which splits a red bundle to find the red task. `run.gate` says otherwise: `true` gates each task as well, `false` skips the gate without a bundle block too.
+
+### A red bundle gate
+
+Splitting a bundle costs a gate run for each part, so a bundle first asks whether the failure is its tasks' at all. When the output of the red command names the test files that failed, the bundle holds every heavy slot and runs each file again by itself, then those still red on the base, in the same lane. A file that is green alone, or red on the base with no failing test that the base lacks, is not the tasks': nothing is split or sent back for it, and the gate goes on. The run record of each task that lands names it: `bundle 1a2b3c4 of 2 task(s); red in the gate and not theirs: test/clock.test.mjs (green alone)`.
+
+This works for:
+
+- a plain `node --test` command;
+- a gate script that reads `LANEKIT_TEST_FILES`. It prints the failed test files under a line such as `Failed integration tests:`, one per line, and only when nothing else failed. When the variable is set, it names a file that lists test files, one per line, and the script runs only those:
+
+```
+if [ -n "$LANEKIT_TEST_FILES" ]; then exec npx vitest run $(cat "$LANEKIT_TEST_FILES"); fi
+```
+
+Any other red gate is split as before.
+
+When two parts of a bundle that share no task fail at the same command with the same message, the fault is in what the gate runs in, a stale database for example. The bundle stops splitting, sends none of those tasks back and puts one question with the message in the inbox. Put it right, answer the question and run `lk bundle` again.
 
 ## When there is nothing to do
 

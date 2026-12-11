@@ -636,6 +636,37 @@ test("a precheck or gate command that fails on the base too is noted on the task
   laneClean(w);
 });
 
+for (const what of ["gate", "precheck"]) {
+  test(`a ${what} command red on the base to which the task adds a failure: the fix round names only the new one`, { timeout: 180000 }, async () => {
+    const file = (...names) => `import test from "node:test";\n${names.map((n) => `test("${n}", () => { throw new Error("${n} says no"); });\n`).join("")}`;
+    const line = "env -u NODE_TEST_CONTEXT node --test test/*.test.mjs";
+    const w = world({
+      steps: [
+        { commit: [{ file: "test/some.test.mjs", text: file("old red", "new red") }], outcome: done.outcome },
+        { commit: [{ file: "test/some.test.mjs", text: `${file("old red")}// fixed\n` }], outcome: done.outcome },
+      ],
+      ...(what === "gate" ? { gate: [line] } : { extra: { precheck: [line], bundle: {} } }),
+    });
+    fs.mkdirSync(path.join(w.env.proj, "test"));
+    fs.writeFileSync(path.join(w.env.proj, "test", "some.test.mjs"), file("old red"));
+    git(w.env.proj, "add", "-A");
+    git(w.env.proj, "commit", "-q", "-m", "a test that is red");
+    git(w.env.proj, "push", "-q", "origin", "main");
+    assert.match(await tickWithin(w, 150000), /tick: finished DEMO-0001/);
+    assert.equal(state(w), "review");
+    const c = calls(w);
+    assert.equal(c.length, 2);
+    assert.ok(c[1].prompt.includes(`${what === "gate" ? "gate command" : "precheck"} failed: ${line}\nThe command is red on the base `), c[1].prompt);
+    assert.match(c[1].prompt, /These failures are new with the task:\n- test\/some\.test\.mjs: new red\n/);
+    assert.match(c[1].prompt, /new red says no/);
+    assert.doesNotMatch(c[1].prompt, /old red/);
+    // The fix leaves only what the base has: passed as before.
+    assert.match(item(w), new RegExp(`gate=${what === "gate" ? "pass" : "off"}\\(red on base [0-9a-f]{7}: `));
+    assert.match(runLog(w), new RegExp(`${what} command fails on the base [0-9a-f]{7} too, and the task adds 1 failure\\(s\\): test/some\\.test\\.mjs: new red`));
+    laneClean(w);
+  });
+}
+
 test("without a gate run a precheck red on the base too is still named in the gate result", () => {
   const w = world({ steps: [done], gate: ["true"], extra: { precheck: ["echo pre-red; exit 1"], bundle: {} } });
   assert.match(tick(w), /tick: finished DEMO-0001/);

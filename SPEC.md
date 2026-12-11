@@ -1008,13 +1008,15 @@ after the tasks it needs.
    also changed since the two parted, whatever `paths` the task declares.
 4. Merge each task with `--no-ff` (`merge <id>: <title>`). A task whose merge conflicts is
    sent back. A task that needs a task which left the bundle stays in `review`.
-5. Run the `gate`. On green the merged tasks are taken. On red the tasks are split at the
+5. Run the `gate`. On green the merged tasks are taken. A red command counts only when it
+   is the tasks' (**A red gate**, below). On red the tasks are split at the
    middle of their order: the first part is merged and gated alone, then the second on top
    of what the first part kept. A task that is red alone is sent back. A combination that
    was already gated red is not gated again. After `bundle.maxGates` gate runs (default 4)
    the tasks not yet decided stay in `review`. Before the first task is sent back for a red
    gate with nothing taken yet, the gate runs once without any task; when that is red the
-   bundle stops (exit 2) and sends nothing back.
+   bundle stops (exit 2) and sends nothing back. It does not run when the base was seen
+   without the failure.
 6. Merge the result into the tip of step 1 with `--no-ff` as `bundle: <ids>`. This is the
    gated commit: write it to `refs/wip/<machine>/<lane>/bundle-<short sha>` on origin, fetch
    the work branch, and push the commit to it when the branch has nothing new (**A work
@@ -1034,6 +1036,56 @@ after the tasks it needs.
 A task is **sent back** as `lk reject` does it (8.6): to `open`, with the reason under
 `## Rejected`, its branch moved to `refs/wip/rejected/<id>`. The lane ends on
 `lane/<name>` at the tip of the work branch. A second run with nothing new does nothing.
+
+**A red gate.** Before a bundle splits, sends a task back or stops for a red gate command,
+it finds out whether the failure is the tasks'. This needs an output that names the test
+files that failed, and a command that can run one of them:
+
+- The names come from `node --test`, its spec or its TAP reporter. When neither names a
+  test, they are the files listed under a line such as `Failed tests` or `Failed
+  integration tests (2):`, up to the first line that names no file of the checkout.
+- A plain `node --test` command (no shell operator, quote or variable; a file after a flag
+  only when that is `--test` or a `--flag=value`) runs one file in place of its files. Any
+  other command gets it through `LANEKIT_TEST_FILES`, the path of a file with one test file
+  per line, when the command, or a file of the checkout that it names, contains
+  `LANEKIT_TEST_FILES`. Such a script runs only the files listed there, and prints the list
+  of failed files only when nothing but these files failed. lk removes the variable from its
+  own environment when a bundle starts, so a script sees it in these runs alone.
+
+When no test file is named, or one cannot be run by itself, the failure is the tasks'.
+Otherwise the bundle holds every heavy slot, as the runner does for its lone rerun (8.4),
+and runs each failed file again:
+
+1. **Alone**, on the same commit. Green: not the tasks'.
+2. **On the base**, for the files that are red alone: the commit under the tasks, that is
+   the work branch with the base branch merged in, or the new tip after a move. The gate
+   commands before the red one run there first. It is the same lane, so what the gate
+   leaves there (a database, a service) is the same. Red there too, with no failing test
+   that the base lacks (8.4): not the tasks'. The bundle remembers what a file did on the
+   base. A file that the base does not have, or that is green there, is the tasks'. So is
+   one the base cannot tell about: an earlier command is red there, the run ended with an
+   exit code of 126 or more, or the lane could not be checked out there.
+
+When nothing is left that is the tasks', the command counts as green: after a run on the
+base the commands before it run again on the tasks' commit, and the gate goes on with the
+command after it. Nothing is split and no task is sent back. Else the gate is red, with
+`command failed: <command> (<the failing tests that are the tasks'>)` as the reason. Each
+file that was not the tasks' is named in the run record of every task the bundle lands,
+`bundle <commit> of <n> task(s); red in the gate and not theirs: <file> (green alone),
+<file> (red on <work> <sha> too)`, in a warning, and in `notTheirs` of `--json`. These runs
+are not counted in `gates`. The gate without any task has no base: there only a file that
+is green alone is passed. The bundle copies the output of a gate command through a pipe, so
+a process that a command leaves running with that output open is waited for.
+
+**The gate's environment.** Two red gate runs that decide no common task, fail at the same
+command and end with the same message (the last 20 lines of the output, without times,
+durations and commit ids) are red for what the gate runs in, not for a task. The bundle
+then stops splitting and sends no task back for the gate: the undecided tasks stay in
+`review`, what was gated green before lands, and one open question, waiting on the `user`
+of the machine file, says which command failed, for which tasks and with what message. It
+is not raised again while one for that command is open. A task that is red alone is
+therefore sent back only at the end of step 5, unless its command said nothing or the base
+was seen without its failure; a failure of either kind is never the environment's.
 
 **A work branch that moved.** The gate can run for hours, and the work branch can gain
 commits meanwhile. lk sees it at the fetch of step 6, or when the push is refused and a
@@ -1117,6 +1169,12 @@ write there too.
 - each gate run's start, `gate <n>/<maxGates> start: <ids>` with the tasks it decides, and
   its end, `gate <n>/<maxGates> green in <s>s` or `red in <s>s: <the red step>`; the gate
   without any task reads `gate on <work> without any task`;
+- for a red command whose test files are run again, `gate <n>/<maxGates>: running <file>
+  again alone`, `... running <files> on <work> <sha>`, `... <file> is <green alone | red on
+  <work> <sha> too>, so it is not the tasks'`, or why it cannot be told; a gate that is
+  green then ends with `green in <s>s, not counting <files>`;
+- `red alone <id>: <the red step>` for a task that is sent back at the end of step 5, and
+  `stops splitting: ...` when the gate's environment is at fault;
 - each split, `split <ids>: <ids> first, then <ids>`, a combination that is `not gated
   again, red before: <ids>`, and each task `sent back <id>: <reason>` or `left <id> in
   review: <reason>`;
@@ -1200,7 +1258,8 @@ by it.
 `--dry-run` fetches and prints the tasks it would bundle in order, the ones it would send
 back for a serial path, and why each other task in `review` waits. It changes nothing and
 runs on any machine and in any lane. `--json`: `{ work, commit, landed, sentBack, left,
-gates, incomingGates, moved, warnings }`, where `moved` has one `{ refused, commits,
+gates, incomingGates, moved, notTheirs, warnings }`, where `notTheirs` has one `{ file, why }`
+for each test file that was red in a gate run and not for the tasks, and `moved` has one `{ refused, commits,
 authors, files, tip, commit, gate }` for each move of the work branch that the bundle was
 built on again (`files` a count, `commit` the bundle commit on `tip`, `gate` `incoming` or
 `full`); the dry run gives `{ work, ready, sentBack, left }`.
@@ -1599,7 +1658,14 @@ did nothing. An `own` lane without `worker` is refused. The scope options of thi
     task's output for the commands that follow or for the agent of the fix round. An
     earlier command that this gate run already passed as red on the base is expected to be
     red in both runs and stops neither.
-    - Red on the base too, with an exit code below 126: the failure is not the task's. An
+    - Red on the base too, with an exit code below 126, and both outputs name failing tests
+      (`node --test`, or the list of failed files of 7.3): the names are compared, by file
+      and name. A test that fails with the task and not on the base is the task's, so the
+      command becomes a fix round that names only those, up to 10, each with at most 40
+      lines of what the output says of it. A file that failed as a whole on the base, as one
+      that does not load, covers all its tests; of several tests of one name in a file,
+      each one on the base covers one.
+    - Red on the base too otherwise, with an exit code below 126: the failure is not the task's. An
       earlier command that was red when run once more on the task's commits is then a
       failure of that command as any other, with that run's output. Otherwise the runner notes
       `<precheck|gate> command fails on the base <short> too, so it is not the task's and was
@@ -1622,12 +1688,13 @@ did nothing. An `own` lane without `worker` is refused. The scope options of thi
       is not the task's and was passed: <command>`; with an exit code of 126 or more the
       failure stays the task's.
 
-  Only the exit codes are compared. A task that adds new failures to a command already red on
-  the base passes too, and so does a command that is red on the base for another reason than
-  on the task, for example a script that only the task adds. No command reads the mark; it is
+  Where one of the two outputs names no failing test, only the exit codes are compared. Then
+  a task that adds new failures to a command already red on the base passes too, and so does
+  a command that is red on the base for another reason than on the task, for example a script
+  that only the task adds. No command reads the mark; it is
   there for whoever reviews and lands the task. A failure that is the task's: a gate failure
   counts as a `fix` review round, with the failing command and the last 200 lines of its
-  output (of the lone run, or of the run after the base) as findings; a precheck failure as
+  output (of the lone run, or of the run after the base), or the new failures alone, as findings; a precheck failure as
   in 13.6. A command passed by a rerun counts as no round. A note of the runner is no change
   of the item text: `bodyHash` follows it, so the next prompt does not say the item changed.
   With `run.gate` `false` (the default when the project has a `bundle` block) the `gate`
