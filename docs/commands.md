@@ -76,7 +76,7 @@ ok, 1 usage or validation error, 2 operation refused, for example a lost claim r
 | --- | --- |
 | `lk accept <id> [--force]` | Inside a dev lane, or anywhere in the first free one: land the work the runner published for review |
 | `lk reject <id> --note <text>` | Send a task in review back to open with a note |
-| `lk bundle [--plan <key>] [--dry-run]` | Inside a free dev lane: merge every ready task in review into the work branch as one gated bundle commit |
+| `lk bundle [--plan <key>] [--dry-run] [--stop]` | Inside a free dev lane: merge every ready task in review into the work branch as one gated bundle commit; --stop ends the bundle that runs in the lane |
 | `lk reconcile [--into <branch>]... [--apply] [--accept <ids>]` | Land the tasks in review whose work git shows as merged; a dry run without --apply |
 
 ## The worker

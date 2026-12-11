@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { Refused, UsageError } from "../errors.mjs";
@@ -14,10 +14,10 @@ import { laneKind } from "../runner.mjs";
 import { refuseUnintegrated } from "./start.mjs";
 
 export const meta = {
-  usage: "lk bundle [--plan <key>] [--dry-run]",
-  summary: "Inside a free dev lane: merge every ready task in review into the work branch as one gated bundle commit",
+  usage: "lk bundle [--plan <key>] [--dry-run] [--stop]",
+  summary: "Inside a free dev lane: merge every ready task in review into the work branch as one gated bundle commit; --stop ends the bundle that runs in the lane",
   mode: "read",
-  options: { plan: { type: "string" }, "dry-run": { type: "boolean" } },
+  options: { plan: { type: "string" }, "dry-run": { type: "boolean" }, stop: { type: "boolean" } },
 };
 
 const rows = (label, list) => list.map((x) => `${label} ${x.id}: ${x.why}`);
@@ -32,6 +32,10 @@ const nap = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export async function run(ctx) {
   if (ctx.positionals.length) throw new UsageError(`usage: ${meta.usage}`);
   const lane = requireLane(ctx, "lk bundle");
+  if (ctx.values.stop) {
+    if (ctx.values.plan !== undefined || ctx.values["dry-run"]) throw new UsageError("--stop ends a running bundle; it takes no other option");
+    return stopBundle(ctx, lane);
+  }
   const work = requireKey(ctx.project.landBranch, "landBranch");
   const plan = ctx.values.plan ?? null;
   if (plan !== null) getRecord(ctx.state, plan, "plan");
@@ -138,6 +142,27 @@ async function watch(ctx, lane, work) {
   } finally {
     for (const name of Object.keys(SIGNALS)) process.off(name, onSignal);
   }
+}
+
+const STOP_WAIT_MS = 15_000;
+
+// Ends the bundle that runs in the lane, in whatever process it was started: a SIGINT to the
+// process that watches it, which does the rest. One whose watcher is gone is ended from here.
+async function stopBundle(ctx, lane) {
+  const now = bundleNow(ctx.home, ctx.project.project, lane.name);
+  if (now === null) throw new Refused(`no bundle runs in lane ${lane.name}`);
+  const ps = (pid, what) => (spawnSync("ps", ["-o", `${what}=`, "-p", String(pid)], { encoding: "utf8" }).stdout ?? "").trim();
+  const watcher = Number(ps(now.pid, "ppid"));
+  // The parent of a process whose own has ended may be any process of the system.
+  if (!(watcher > 1) || !/ bundle( |$)/.test(ps(watcher, "args"))) {
+    const tree = await endTree(now.pid);
+    return { text: `stopped the bundle${cleanUp(ctx, lane, requireKey(ctx.project.landBranch, "landBranch"), now.pid, tree)}`, json: { stopped: true, during: now.activity } };
+  }
+  process.kill(watcher, "SIGINT");
+  const runs = () => /^[^Z]/.test(ps(watcher, "stat"));
+  for (const end = Date.now() + STOP_WAIT_MS; runs() && Date.now() < end; ) await nap(LOOK_MS);
+  const text = runs() ? `the bundle in lane ${lane.name} (${now.activity}) was told to stop and still runs: one that is landing ends that first; --stop again stops it now` : `stopped the bundle in lane ${lane.name} (${now.activity}); no task of it was sent back for that`;
+  return { text, json: { stopped: !runs(), during: now.activity } };
 }
 
 // Puts right what a bundle leaves that was stopped, its process `pid` and the others of

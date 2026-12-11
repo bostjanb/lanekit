@@ -736,7 +736,7 @@ failure.
 | `lk start [<id>] [--stacked]` | See 6.4; at the workspace root it picks the first free lane |
 | `lk land [<id>] [--no-item] [--to <branch>] [--force]` | See 7; with an id, in the lane that holds that task's claim (6.5) |
 | `lk reconcile [--into <branch>]... [--apply] [--accept <ids>]` | See 7.2 |
-| `lk bundle [--plan <key>] [--dry-run]` | See 7.3 |
+| `lk bundle [--plan <key>] [--dry-run] [--stop]` | See 7.3 |
 | `lk migrations list [--all]` | See 7.4 |
 | `lk run`, `lk pause`, `lk resume`, `lk accept <id> [--force]`, `lk reject` | See 8 |
 | `lk agent-guide`, `lk brief`, `lk results`, `lk exclusive`, `lk precheck` | See 13 |
@@ -997,7 +997,7 @@ The run-record actor `reconcile` is not a lane (9.6).
 
 ### 7.3 `lk bundle`
 
-`lk bundle [--plan <key>] [--dry-run]` takes every ready task in `review` into the work
+`lk bundle [--plan <key>] [--dry-run] [--stop]` takes every ready task in `review` into the work
 branch (`landBranch`) as one gated bundle. It runs inside a dev lane that is not the
 project's own checkout, with a clean tree, no claimed task and nothing on `lane/<name>`
 that the work branch lacks, and only on a machine that runs the full check set (1.4): a
@@ -1230,7 +1230,15 @@ It then says so on standard error and in the lane's run log, `lk bundle was stop
 lane/<name> again; run lk bundle again`, and exits 129, 130 or 143 for SIGHUP, SIGINT or SIGTERM
 (JSON `{ stopped, during }`). When the bundle's own process is killed by something
 else, its processes are ended and its locks freed too, with exit 1 and `the bundle was
-ended by <signal>: ...; lane <name> is left as it was`. After a SIGKILL of the watching process the bundle goes on to its end.
+ended by <signal>: ...; lane <name> is left as it was`.
+
+`lk bundle --stop`, in the lane, ends the bundle that runs there, whoever started it, the
+worker included: it sends the watching process a SIGINT, waits up to 15 seconds for it to end
+and prints `stopped the bundle in lane <name> (<activity>); ...`, or that it was told to stop
+and still runs, as one that is landing. Without a watching process it ends the bundle itself.
+With no bundle there it exits 2, `no bundle runs in lane <name>`. The worker does not bundle
+the same branches and tasks again by itself until one of them changes or it is started
+again. JSON: `{ stopped, during }`. After a SIGKILL of the watching process the bundle goes on to its end.
 
 `--dry-run` fetches and prints the tasks it would bundle in order, the ones it would send
 back for a serial path, and why each other task in `review` waits. It changes nothing and

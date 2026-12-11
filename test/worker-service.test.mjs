@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { commitIn, git, homeEnv, lk, lkIn, lkOk, lkSpawn, makeLane, projectRepo, setup, storeDir, waitFor, writeMachine } from "./helpers.mjs";
+import { commitIn, git, homeEnv, lk, lkIn, lkOk, lkOkIn, lkSpawn, makeLane, projectRepo, setup, storeDir, waitFor, writeMachine } from "./helpers.mjs";
 import { unitText } from "../src/service/systemd.mjs";
 import { plistText } from "../src/service/launchd.mjs";
 import { startOf } from "../src/lock.mjs";
@@ -304,6 +304,34 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
     }
   });
 }
+
+test("lk bundle --stop ends the bundle that runs in the lane, and one whose watcher is gone", { timeout: 180000 }, async () => {
+  const w = gated();
+  const main = git(w.origin, "rev-parse", "main").trim();
+  assert.match(lkIn(w.env, w.lane, ["bundle", "--stop"]).stderr, /no bundle runs in lane a/);
+  assert.match(lkIn(w.env, w.lane, ["bundle", "--stop", "--dry-run"]).stderr, /--stop ends a running bundle; it takes no other option/);
+  for (const orphan of [false, true]) {
+    fs.rmSync(w.at("up"), { force: true });
+    const bundle = lkSpawn(w.env, w.lane, ["bundle"]);
+    try {
+      await waitFor(() => fs.existsSync(w.at("up")), "the gate to run", 60000);
+      if (orphan) {
+        bundle.child.kill("SIGKILL");
+        await bundle.done;
+      }
+      const said = lkOkIn(w.env, w.lane, ["bundle", "--stop"]);
+      if (orphan) assert.match(said, /^stopped the bundle: its processes are ended; freed heavy, land-demo\.lock; lane a is on lane\/a again/);
+      else {
+        assert.equal(said, `stopped the bundle in lane a (bundle gate 1/4: ${w.ids.join(", ")}); no task of it was sent back for that`);
+        assert.equal((await bundle.done).status, 130);
+      }
+      putRight(w, main);
+    } finally {
+      kill(bundle.child.pid);
+      w.end();
+    }
+  }
+});
 
 test("a bundle refused for a dirty lane says so once, in the words of lk", { timeout: 120000 }, () => {
   const w = gated();

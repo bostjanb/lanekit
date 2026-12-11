@@ -72,6 +72,8 @@ and command behaviour may change between minor versions.
 
 ### Changed
 
+- `lk bundle --stop` in a lane ends the bundle that runs there, also one the worker started,
+  with its gate, and touches no task.
 - `lk worker stop` names the tasks the worker waits for, in every project, one line per lane.
   While a stop is pending a second one sends no signal, where it parked the running tasks
   before: it says since when the stop is pending and lists the tasks again. `lk worker stop
