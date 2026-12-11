@@ -621,6 +621,17 @@ Network git commands run ssh with `-o ServerAliveInterval=15 -o ServerAliveCount
 minute. An option that `~/.ssh/config` names anywhere is left out, and nothing is added when
 `GIT_SSH_COMMAND` or `GIT_SSH` is set or git has `core.sshCommand`.
 
+A git command that fails because a lock file of its own repository is in the way (`Unable to
+create '<path>.lock': File exists`, as for `index.lock` and `HEAD.lock`), in the sync and
+everywhere else lk runs git, is run again, three times at most. A lock file that is at least
+a minute old is removed first when no git process of this user works in that repository, with
+one line on standard error, `lk: removed the stale git lock <path>: no git process works in
+that repository`. A git process works there when its folder belongs to the same repository or
+its command line names it; one whose folder cannot be read counts, and a git daemon
+(fsmonitor) does not. For any other lock file lk waits up to two seconds until it is gone,
+and else the command fails as git said. A lock file of another repository, as of a remote on
+the same machine, is left alone.
+
 The settings of the store (1.3) are read after the sync. A command that does not sync reads
 them from the checkout as it is, and clones the store first when a workspace file found it.
 
@@ -879,7 +890,9 @@ checkout; with none free it exits 2 and names each lane and why.
 1. The lane must have exactly one claimed task, unless `--no-item`. A dirty working tree is
    refused.
 2. Take the landing lock of the project, `$LANEKIT_HOME/locks/land-<project>.lock`. Held by
-   a live pid: exit 2 `another landing is running (pid N)`. The lock is per project: `lk
+   a live pid: exit 2 `another landing is running (pid N): <actor> of <project> (<command>)
+   since <time>` (`pid N` for a holder without an actor, as `lk bundle`; nothing after the
+   pid for the lock of an older lk). The lock is per project: `lk
    land`, `lk accept` and `lk bundle` of one project exclude each other, and none of them is
    refused because another project lands; the heavy locks (13.5) bound what the gates of
    all projects run at once. In the file name the project name is percent-encoded as
@@ -888,7 +901,8 @@ checkout; with none free it exits 2 and names each lane and why.
    still runs does not refuse this one.
 3. Fetch. If `origin/T` exists, rebase onto it; on a conflict abort the rebase and exit 2
    naming the files. If HEAD equals `origin/T`: exit 2 `nothing to land`.
-4. Run each `gate` command in order. The first non-zero exit gives exit 2 naming the
+4. Run each `gate` command in order. A heavy one that waits for a heavy slot says whom it
+   waits for at once and every minute (13.5). The first non-zero exit gives exit 2 naming the
    command; nothing is pushed.
 5. `git push origin HEAD:refs/heads/T`, never forced. Rejected because T moved: back to
    step 3, at most 3 rounds in all (the gate runs again each round). Any other push
@@ -1196,6 +1210,27 @@ push. So each of the two makes these writes under the lock
 Only these two take the lock. Any other `lk` that syncs or writes the same store checkout
 while a bundle writes it, another lane's tick or a command a person runs, is not held back
 by it.
+
+**Signals.** The bundle runs in a process of its own, the leader of a process group, and the
+`lk bundle` that was started watches it, since a process that waits for a gate runs no signal
+handler. On SIGINT, SIGTERM or SIGHUP:
+
+- A bundle in `bundle landing`, or one that writes the store, ends that first: `lk bundle:
+  <signal>: the bundle is landing or writes the store, which ends first; a second signal stops
+  it now`. Then it ends as it would have, or goes on to the next point when it has more to do.
+- Otherwise, and at a second signal, it is stopped: its process is killed, and every process
+  it started, its descendants and the rest of its group, gets SIGTERM, and SIGKILL after
+  five seconds. When its landing lock shows that it had begun, its record is deleted, the
+  git lock files it left in the lane are removed, and the lane goes back to `lane/<name>` at
+  the tip of the work branch. The locks of its processes (the landing lock, the heavy slot,
+  the store lock) are freed. Nothing is pushed and no task is sent back for it.
+
+It then says so on standard error and in the lane's run log, `lk bundle was stopped by
+<signal> during <activity>: its processes are ended; freed <locks>; lane <name> is on
+lane/<name> again; run lk bundle again`, and exits 129, 130 or 143 for SIGHUP, SIGINT or SIGTERM
+(JSON `{ stopped, during }`). When the bundle's own process is killed by something
+else, its processes are ended and its locks freed too, with exit 1 and `the bundle was
+ended by <signal>: ...; lane <name> is left as it was`. After a SIGKILL of the watching process the bundle goes on to its end.
 
 `--dry-run` fetches and prints the tasks it would bundle in order, the ones it would send
 back for a serial path, and why each other task in `review` waits. It changes nothing and
@@ -1758,6 +1793,10 @@ SIGINT stops them like SIGTERM and then parks each task that has a journal: the 
 ref of 8.5, a patch of the work in `$LANEKIT_HOME/runs/<project>/<lane>.<id>.patch`, and `lk park` of the task with a note and that
 patch, so the task is `open` again; the tick reports `parked <id>`. When the push of the wip ref fails the lane and journal stay as after SIGTERM.
 
+A worker that stops at once ends with its children: one that has exited is not waited on for
+longer than a second when a process it started still holds its output open. A bundle of the
+worker that gets the signal ends its gate and cleans up (7.3, Signals).
+
 After SIGTERM the next tick resumes the same session. After SIGKILL of the
 runner the agent child keeps running; run the runner under a supervisor that kills the whole
 process tree when it stops, such as a systemd service.
@@ -1997,15 +2036,28 @@ false, `ThrottleInterval` 10).
 - `start` is `systemctl --user start` or `launchctl kickstart`.
 - `stop` sends SIGINT to the worker (8.9): it starts nothing and exits 0 when its running
   tasks have ended. `stop --now` sends a second SIGINT after one second, and the tasks are
-  parked. Both report `the worker is <state>` and send nothing when the service is not
-  running.
+  parked. Below its first line it lists what the worker `<pid>` works on, in every project:
+  a line `  <project>:<lane> <what>` for each lane whose run lock the worker holds, `<what>`
+  being the lane's bundle (7.3) or its task with the phase. A stop that was sent is kept in
+  `$LANEKIT_HOME/host/worker-stop.json`, `{ pid, start, at, now }`, and is pending while that
+  process runs (4.4). While one is, `stop` sends nothing, as a second SIGINT would park the
+  tasks (8.9): it prints `a stop is pending since <time>, no signal sent; the worker waits
+  for:` (`the worker is stopping now, since <time>, ...` after `--now`), the same lines and
+  `lk worker stop --now parks them`, or `no task runs, so the worker ends in a moment`.
+  `stop --now` sends one SIGINT then, not two. JSON: `{ signalled, now, waitsFor: [{ project,
+  lane, doing }] }`, with `pending` and `since` for a pending stop. Both report `the worker
+  is <state>` and send nothing when the service is not running; a signal that cannot be sent
+  is an error (exit 1).
 - `status` prints `worker: <state>` with the pid and the service kind: `not installed`,
   `stopped`, `restarting`, or, when running, `paused` (the store's control file, with its
   reason and time), `working` or `idle`, then one line per lane of this machine whose
-  activity record is not stale: the activity and the heartbeat age (SPEC 8.10), then one line
+  activity record is not stale: the activity and the heartbeat age (SPEC 8.10), before them
+  `stopping when its running tasks have ended, since <time>` (`stopping now, since <time>`)
+  while a stop is pending, then one line
   per recorded sleep (below) that ended in the last 24 hours:
   `the host slept <from> to <to> (<duration>) while it held <ids>`. JSON:
-  `{ worker, service, pid, paused, lanes, sleeps }`.
+  `{ worker, service, pid, paused, stopping, lanes, sleeps }`, `stopping` being `{ at, now }` or
+  `null`.
 - `logs` follows `journalctl --user -u lanekit-worker.service` or `tail -f` of the log file;
   `--lines <n>` (default 50) and `--no-follow` change it.
 - `--dry-run` (install, uninstall, start, stop) runs and writes nothing and prints the
@@ -3103,9 +3155,11 @@ Heavy commands (a full test run, a gate) should not run in two lanes of one mach
 `lk exclusive [--name <lock>] [--wait <seconds>] -- <command...>` runs the command (an argument
 vector, no shell) while it holds the machine-wide lock `$LANEKIT_HOME/locks/<name>` (default
 name `heavy`; lowercase letters, digits, `.`, `_`, `-`). The lock file holds the pid of the
-`lk` process and a JSON line `{ actor, command, since, boot, start }` (4.4). While another live process holds
+`lk` process and a JSON line `{ actor, project, command, since, boot, start }` (4.4), `project`
+for a gate or precheck command. While another live process holds
 the lock, `lk exclusive` writes one line to standard error, `waiting for <actor> (<command>)
-since <time>`, and polls every 250 ms. The default wait is without end; with `--wait` it
+since <time>` (`waiting for <actor> of <project> (<command>) since <time>` when the lock names
+the project of its holder), and polls every 250 ms. The default wait is without end; with `--wait` it
 gives up after that many seconds (exit 2, `gave up after Ns waiting for ...`). A stale lock (4.4)
 is taken over, so a killed holder never blocks anybody (a command it had
 started may keep running). The command's standard streams are inherited and its exit code is
@@ -3117,7 +3171,8 @@ exclusive` with a name in that list runs its command without waiting for itself.
 Machine file key `runner.heavy` (8.1) lists command prefixes. A `gate` command of `lk land` and
 `lk accept`, a `precheck` command (13.6), and the same commands in the runner, that start with
 one of the prefixes (after the `{lane}` and `{base}` expansion and leading white space) run
-under the lock `heavy` automatically, with the same waiting line. With `heavySlots` N in the
+under the lock `heavy` automatically, with the same waiting line, which `lk land`, `lk accept`,
+`lk bundle` and `lk precheck` write again every minute while they wait. With `heavySlots` N in the
 machine profile (1.4) they take the first free of the locks `heavy`, `heavy-2` to
 `heavy-N`, and wait when all are held. When the lock `heavy` is
 already held by an ancestor (`LANEKIT_EXCLUSIVE_HELD`), no second lock is taken.
@@ -3128,7 +3183,7 @@ the slot too. Before each agent run it writes the directory
 prefixes (a word of letters, digits, `.`, `_`, `+`, `-`; for `pnpm test` and `npx vitest`
 the files `pnpm` and `npx`), removes the other files there, and puts the directory first on
 the agent's `PATH`; the heavy settings go in `LANEKIT_HEAVY_SHIM` (JSON `{ home, actor,
-prefixes, slots }`), and `heavy` is removed from the `LANEKIT_EXCLUSIVE_HELD` the agent
+project, prefixes, slots }`), and `heavy` is removed from the `LANEKIT_EXCLUSIVE_HELD` the agent
 inherits. A shim file runs the real command, the first one of that name on `PATH` outside the
 shim directory (127 and `<name>: command not found` without one). When the command line,
 the name and its arguments joined by spaces, starts with a heavy prefix and `heavy` is not in

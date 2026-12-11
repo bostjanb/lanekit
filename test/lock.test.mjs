@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { bootId, lstartSeconds, startOf, tryLock } from "../src/lock.mjs";
+import { bootId, freeLocks, locksOf, lstartSeconds, readLock, startOf, takeLandLock, tryLock, waitLock, waitingLine } from "../src/lock.mjs";
 
 const home = () => fs.mkdtempSync(path.join(os.tmpdir(), "lk-lock-"));
 const lockPath = (dir, name = "demo.lock") => path.join(dir, "locks", name);
@@ -168,6 +168,46 @@ test("a lock whose pid is now a thread of another process is stale", { skip: !th
   const r = attempt(dir);
   assert.equal(typeof r.release, "function");
   assert.deepEqual(r.lines, [`took over the stale lock demo.lock of pid ${tid}: that pid is now a thread of pid ${process.pid}`]);
+});
+
+test("freeing the locks of processes removes those of the ended ones, not of a running one or of another process", () => {
+  const dir = home();
+  const gone = deadPid();
+  plant(dir, gone, null, "heavy");
+  plant(dir, gone, { actor: "laptop:a" }, "land-demo.lock");
+  plant(dir, process.pid, null, "mine.lock");
+  plant(dir, process.ppid, null, "theirs.lock");
+  assert.deepEqual(locksOf(dir, new Set([gone, process.pid])), ["heavy", "land-demo.lock", "mine.lock"]);
+  assert.deepEqual(freeLocks(dir, new Set([gone, process.pid])), ["heavy", "land-demo.lock"]);
+  assert.deepEqual(fs.readdirSync(path.join(dir, "locks")).sort(), ["mine.lock", "theirs.lock"]);
+  assert.deepEqual(freeLocks(home(), new Set([gone])), []);
+  assert.equal(readLock(dir, "none"), null);
+});
+
+test("the waiting line names the actor, the project and the command, and what it does not know", () => {
+  assert.equal(waitingLine({ pid: 7, info: { actor: "laptop:a", project: "demo", command: "pnpm test", since: "T" } }), "waiting for laptop:a of demo (pnpm test) since T");
+  assert.equal(waitingLine({ pid: 7, info: { actor: "laptop:a", command: "pnpm test", since: "T" } }), "waiting for laptop:a (pnpm test) since T");
+  assert.equal(waitingLine({ pid: 7, info: null }), "waiting for pid 7 (unknown command) since unknown");
+});
+
+test("a wait tells its holder once, or again every everyMs", async () => {
+  for (const [everyMs, atLeast, atMost] of [[null, 1, 1], [300, 2, 5]]) {
+    const dir = home();
+    plant(dir, process.pid, null);
+    let told = 0;
+    setTimeout(() => fs.rmSync(lockPath(dir)), 1200);
+    (await waitLock(dir, "demo.lock", { info: null, everyMs, onWait: () => (told += 1) }))();
+    assert.ok(told >= atLeast && told <= atMost, `${everyMs}: told ${told} times`);
+  }
+});
+
+test("a landing lock of a dead process is taken over and names its project", () => {
+  const dir = home();
+  plant(dir, deadPid(), null, "land-demo.lock");
+  const release = takeLandLock(dir, "demo", "laptop:a");
+  assert.equal(readLock(dir, "land-demo.lock").info.project, "demo");
+  assert.throws(() => takeLandLock(dir, "demo", "laptop:b"), new RegExp(`another landing is running \\(pid ${process.pid}\\): laptop:a of demo `));
+  release();
 });
 
 test("a lock without a pid is taken over", () => {

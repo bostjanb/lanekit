@@ -1,7 +1,12 @@
-import { liveActivities, heartbeatStale } from "../activity.mjs";
+import fs from "node:fs";
+import path from "node:path";
+import { liveActivities, heartbeatStale, readActivity } from "../activity.mjs";
+import { bundleNow } from "../bundle.mjs";
 import { expandHome, loadProject, useStoreConfig } from "../config.mjs";
 import { pausedNow } from "../control.mjs";
 import { UsageError } from "../errors.mjs";
+import { readJournal, runFiles } from "../journal.mjs";
+import { locksOf, sameStart, startOf } from "../lock.mjs";
 import { hostView, pauseOf } from "../portfolio.mjs";
 import { readProfile } from "../profile.mjs";
 import { makeIo } from "../service/io.mjs";
@@ -59,23 +64,85 @@ function status(ctx, svc, cfg, io) {
   if (state === "running") worker = paused ? "paused" : busy.length ? "working" : "idle";
   const lines = [`worker: ${worker}${pid ? ` (pid ${pid})` : ""}, ${svc.kind}`];
   if (paused) lines.push(`paused ${paused.pausedUntil ? `until ${paused.pausedUntil}` : "until resumed"}: ${paused.reason}`);
+  const stop = pendingStop(ctx, pid);
+  if (stop) lines.push(`${stop.now ? "stopping now" : "stopping when its running tasks have ended"}, since ${stop.at}`);
   if (state === "running") lines.push(...lanes.map((l) => lane(l, now.getTime())));
   const sleeps = readSleeps(ctx.home).filter((s) => now - Date.parse(s.to) < SHOW_SLEEPS_MS);
   lines.push(...sleeps.map(slept));
-  const json = { worker, service: state, pid, paused, lanes, sleeps };
+  const json = { worker, service: state, pid, paused, stopping: stop, lanes, sleeps };
   return { text: lines.join("\n"), json };
 }
 
+// The stop lk sent to the worker that runs now, { at, now }, or null. A second SIGINT parks
+// the tasks of a worker that is stopping (8.9), so the next lk worker stop must know.
+const stopFile = (home) => path.join(home, "host", "worker-stop.json");
+
+function pendingStop(ctx, pid) {
+  try {
+    const s = JSON.parse(fs.readFileSync(stopFile(ctx.home), "utf8"));
+    return pid !== null && s.pid === pid && sameStart(s.start, startOf(pid)) ? { at: s.at, now: s.now === true } : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStop(ctx, pid, now) {
+  fs.mkdirSync(path.dirname(stopFile(ctx.home)), { recursive: true });
+  fs.writeFileSync(stopFile(ctx.home), `${JSON.stringify({ pid, start: startOf(pid), at: new Date().toISOString(), now })}\n`);
+}
+
+// What the worker `pid` works on, [{ project, lane, doing }], of every project: the lanes
+// whose run lock it holds, each with its task or its bundle.
+function workOf(ctx, pid) {
+  if (pid === null) return [];
+  const projects = [...new Set([ctx.project.project, ...ctx.machine.projects.map((p) => p.name)])];
+  const lanes = locksOf(ctx.home, new Set([pid])).map((name) => /^run-(.+)\.lock$/.exec(name)?.[1]).filter(Boolean);
+  return lanes.map((key) => {
+    const project = projects.filter((p) => key.startsWith(`${p}-`)).sort((a, b) => b.length - a.length)[0];
+    if (!project) return { project: null, lane: key, doing: "a task" };
+    const lane = key.slice(project.length + 1);
+    return { project, lane, doing: doingOf(ctx, project, lane) };
+  });
+}
+
+function doingOf(ctx, project, lane) {
+  const bundle = bundleNow(ctx.home, project, lane);
+  if (bundle) return bundle.activity;
+  let journal = null;
+  try {
+    journal = readJournal(runFiles(ctx.home, project, lane).journal);
+  } catch {}
+  if (!journal?.id) return "looking for a task";
+  const activity = readActivity(path.join(ctx.home, "stores", project), ctx.machine.machine, lane)?.activity;
+  return activity?.includes(journal.id) ? activity : `${journal.id} (${journal.phase})`;
+}
+
+const workLines = (work) => work.map((w) => `  ${w.project ? `${w.project}:` : ""}${w.lane} ${w.doing}`);
+
 function signal(ctx, svc, cfg, io, now) {
-  const { state } = svc.query(cfg, io);
+  const { state, pid } = svc.query(cfg, io);
   if (state !== "running" && !io.dry) return { text: `the worker is ${state}`, json: { signalled: false, service: state } };
-  svc.signal(cfg, io, "SIGINT");
-  if (now) {
+  const work = io.dry ? [] : workOf(ctx, pid);
+  const pending = io.dry ? null : pendingStop(ctx, pid);
+  if (pending && !now) {
+    const what = pending.now ? `the worker is stopping now, since ${pending.at}` : `a stop is pending since ${pending.at}`;
+    const then = work.length ? "the worker waits for:" : "no task runs, so the worker ends in a moment";
+    const hint = work.length && !pending.now ? ["lk worker stop --now parks them"] : [];
+    return { text: [`${what}, no signal sent; ${then}`, ...workLines(work), ...hint].join("\n"), json: { signalled: false, pending: true, since: pending.at, now: pending.now, waitsFor: work } };
+  }
+  const send = () => {
+    const r = svc.signal(cfg, io, "SIGINT");
+    if (r.code !== 0) throw new Error(`could not signal the worker: ${r.stderr.trim() || `exit ${r.code}`}`);
+  };
+  send();
+  if (!io.dry && pid !== null) writeStop(ctx, pid, now);
+  // A worker that is stopping already took its first SIGINT.
+  if (now && !pending) {
     io.sleep(1000);
-    svc.signal(cfg, io, "SIGINT");
+    send();
   }
   const text = now ? "stopping now: the running tasks are parked with their work" : "stopping: the running tasks finish first, nothing new starts; lk worker status shows when it is done";
-  return { text, json: { signalled: true, now } };
+  return { text: [text, ...workLines(work)].join("\n"), json: { signalled: true, now, waitsFor: work } };
 }
 
 function shown(io, lines) {

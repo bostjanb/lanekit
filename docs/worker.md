@@ -153,8 +153,8 @@ The service runs the node and the lk that installed it, with the `PATH` of the i
 | --- | --- |
 | `lk worker status` | `worker: working`, `idle`, `paused`, `stopped` or `not installed`, with the task of each lane and the age of its heartbeat, and each time in the last day that the host slept while it held claims |
 | `lk worker logs` | follow the log (`--lines 100`, `--no-follow`) |
-| `lk worker stop` | the worker takes nothing new and ends when its running tasks have ended; it stays stopped |
-| `lk worker stop --now` | the running tasks are parked with their work, as after Ctrl-C twice |
+| `lk worker stop` | the worker takes nothing new and ends when its running tasks have ended; it stays stopped. It lists the tasks the worker waits for; run again while a stop is pending, it sends nothing and lists them again |
+| `lk worker stop --now` | the running tasks are parked with their work, as after Ctrl-C twice; a bundle that runs is ended with its gate and its lane goes back to its branch |
 | `lk worker start` | start it again |
 | `lk worker uninstall` | stop it and remove the unit or the agent |
 
@@ -173,6 +173,10 @@ lk worker install
 On **macOS** launchd has no memory limit for an agent, so these keys change nothing there, and `lk worker install` says so when the profile sets them. Keep the Mac on power for overnight work: the worker holds `caffeinate` (above), but a closed lid on battery still sleeps; `sudo pmset -c sleep 0` keeps a Mac on power from sleeping at all.
 
 A plain `systemctl stop` or a reboot ends the agent at once and keeps the journal: the worker resumes the same session when it starts again. A lane's lock from before the reboot is taken over even when its pid now belongs to another process: a lock records the start time of its holder, and on Linux the boot id, and the log gets one line, `lk: took over the stale lock ... of pid <pid>, ...: <reason>`. Always run the worker under a supervisor; a worker killed outside one can leave its agent running.
+
+A bundle that is stopped at once (`lk worker stop --now`, or Ctrl-C in an `lk bundle` of your own) leaves nothing behind: every process of its gate is ended, the landing lock and the heavy slot are free, the lane is on its branch, and its tasks stay in review. The lane's run log says `stopped by SIGINT during bundle gate 2/4: ...`. One that already pushes or marks its tasks landed ends that first.
+
+A git process that is killed can leave a lock file, `.git/index.lock` or `.git/HEAD.lock`, which makes every later git command in that folder fail. lk removes one that is a minute old when no git process of yours works in that folder, with the line `lk: removed the stale git lock ...`.
 
 ## Pause from anywhere
 
@@ -213,7 +217,7 @@ lk config get --machine server
 | `roles` | all | the roles it takes. A task without a role is always taken |
 | `provides` | nothing | what the machine offers, as words such as `docker` or `macos`. A task with `needs: [docker]` is taken only where `docker` is provided |
 | `lanes` | no limit | the most tasks the machine holds claimed at once |
-| `heavy` | none | command prefixes that are heavy: gate and precheck commands that start with one take turns under a machine-wide lock. The agent runs with a PATH shim, so a heavy command it starts itself (`pnpm test`, `npx vitest`) waits its turn too, with a `waiting for ...` line on standard error; `lk precheck` inside the agent takes the slot only once (SPEC 13.5) |
+| `heavy` | none | command prefixes that are heavy: gate and precheck commands that start with one take turns under a machine-wide lock. The agent runs with a PATH shim, so a heavy command it starts itself (`pnpm test`, `npx vitest`) waits its turn too, with a line on standard error such as `waiting for laptop:b of demo (pnpm test) since ...`; `lk land`, `lk accept`, `lk bundle` and `lk precheck` repeat it every minute; `lk precheck` inside the agent takes the slot only once (SPEC 13.5) |
 | `heavySlots` | 1 | how many heavy commands run at once |
 | `minFreeMemMb` | 1500 | the worker takes no task with less free memory (on Linux `MemAvailable`; on macOS free, inactive, purgeable and speculative pages) |
 | `env` | none | environment variables for every command lk runs on this machine |

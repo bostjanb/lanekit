@@ -35,7 +35,7 @@ export function run(ctx) {
   if (mine) throw new Refused(`lane ${lane.name} already has ${mine.stem} claimed`);
   const cwd = lane.path;
   // The lock comes before the fetch and any change to the lane: another landing may be at work in it.
-  const release = takeLandLock(ctx.home, ctx.project.project);
+  const release = takeLandLock(ctx.home, ctx.project.project, ctx.actor);
   try {
     refuseIfDirty(git, cwd);
     git(["fetch", "--quiet", "origin"], { cwd });

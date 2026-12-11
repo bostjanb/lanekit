@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { commitIn, git, lkIn, lkOk, lkOkIn, makeLane, projectRepo, setup, storeDir } from "./helpers.mjs";
+import { commitIn, git, lkIn, lkOk, lkOkIn, lkSpawn, makeLane, projectRepo, setup, storeDir, waitFor, writeMachine } from "./helpers.mjs";
 
 const item = (env, id) => fs.readFileSync(path.join(storeDir(env), "items", `${id}.md`), "utf8");
 const originOf = (env) => path.join(env.root, "project.git");
@@ -121,6 +121,44 @@ test("a stale lock is replaced and a live lock is refused", () => {
   hold(env, "land-demo.lock", dead);
   lkOkIn(env, dir, ["land"]);
   assert.equal(fs.existsSync(lock), false);
+});
+
+test("a refused landing names the holder with its project and command", () => {
+  const { env, dir } = started({ gate: ["true"] });
+  const lock = hold(env, "land-demo.lock");
+  fs.writeFileSync(lock, `${process.pid}\n${JSON.stringify({ actor: "m:b", project: "demo", command: "lk land", since: "2026-01-01T00:00:00.000Z" })}\n`);
+  assert.match(lkIn(env, dir, ["land"]).stderr, new RegExp(`another landing is running \\(pid ${process.pid}\\): m:b of demo \\(lk land\\) since 2026-01-01T00:00:00\\.000Z`));
+});
+
+test("a landing holds its landing lock and its heavy slot with its actor, project and command", () => {
+  const { env, dir } = started((e) => ({ gate: [`cp ${path.join(e.root, "home-a", "locks")}/* ${e.root}`] }));
+  const machine = JSON.parse(fs.readFileSync(env.machine, "utf8"));
+  writeMachine(env, { ...machine, runner: { ...machine.runner, heavy: ["cp"] } });
+  commitIn(dir, "feature.txt");
+  lkOkIn(env, dir, ["land"]);
+  const held = (name) => {
+    const { actor, project, command } = JSON.parse(fs.readFileSync(path.join(env.root, name), "utf8").split("\n")[1]);
+    return { actor, project, command };
+  };
+  assert.deepEqual(held("land-demo.lock"), { actor: "m:a", project: "demo", command: "lk land" });
+  assert.deepEqual(held("heavy"), { actor: "m:a", project: "demo", command: `cp ${path.join(env.root, "home-a", "locks")}/* ${env.root}` });
+});
+
+test("a landing that waits for a heavy slot says at once whom it waits for, with the project and the command", async (t) => {
+  const { env, dir, id } = started({ gate: ["true heavy"] });
+  const machine = JSON.parse(fs.readFileSync(env.machine, "utf8"));
+  writeMachine(env, { ...machine, runner: { ...machine.runner, heavy: ["true"] } });
+  commitIn(dir, "feature.txt");
+  const lock = hold(env, "heavy");
+  fs.writeFileSync(lock, `${process.pid}\n${JSON.stringify({ actor: "m:a", project: "other", command: "pnpm test", since: "2026-01-01T00:00:00.000Z" })}\n`);
+  const landing = lkSpawn(env, dir, ["land"]);
+  t.after(() => landing.child.kill("SIGKILL"));
+  await waitFor(() => landing.stderr().includes("\n"), "the waiting line");
+  assert.equal(landing.stderr().trim(), "waiting for m:a of other (pnpm test) since 2026-01-01T00:00:00.000Z");
+  fs.rmSync(lock);
+  const r = await landing.done;
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(item(env, id), /^state: landed$/m);
 });
 
 test("the landing lock is per project: a landing does not wait for another project, nor for the land.lock of an older lk", () => {

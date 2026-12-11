@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { waitLock, waitLockSync, waitingLine } from "./lock.mjs";
+import { WAITING_EVERY_MS, waitLock, waitLockSync, waitingLine } from "./lock.mjs";
 
 export const HELD_ENV = "LANEKIT_EXCLUSIVE_HELD";
 export const HEAVY_LOCK = "heavy";
@@ -12,20 +12,22 @@ export const heldNames = (env = process.env) => (env[HELD_ENV] ?? "").split(",")
 // The locks of the heavy slots: `heavy`, then `heavy-2` and up.
 export const slotNames = (slots = 1) => Array.from({ length: slots }, (_, i) => (i === 0 ? HEAVY_LOCK : `${HEAVY_LOCK}-${i + 1}`));
 
-export const heavyOf = (ctx) => ({ home: ctx.home, actor: ctx.actor, prefixes: ctx.machine.runner?.heavy ?? [], slots: ctx.machine.profile?.heavySlots ?? 1 });
+export const heavyOf = (ctx) => ({ home: ctx.home, actor: ctx.actor, project: ctx.project?.project, prefixes: ctx.machine.runner?.heavy ?? [], slots: ctx.machine.profile?.heavySlots ?? 1 });
 
 export const isHeavy = (heavy, line) => Boolean(heavy) && heavy.prefixes.some((p) => line.trim().startsWith(p));
 
-const holderInfo = (heavy, line) => ({ actor: heavy.actor, command: line, since: new Date().toISOString() });
+const holderInfo = (heavy, line) => ({ actor: heavy.actor, project: heavy.project, command: line, since: new Date().toISOString() });
 const tell = (holder) => process.stderr.write(`${waitingLine(holder)}\n`);
 
 export function envWith(name, env = process.env) {
   return { ...env, [HELD_ENV]: [...heldNames(env), name].join(",") };
 }
 
-export function holdSync(heavy, line) {
+// Waits for a heavy slot and blocks this process: lk land, lk accept, lk bundle and lk precheck.
+// Such a wait can take an hour with nothing else to see, so it is told again every `everyMs`.
+export function holdSync(heavy, line, { everyMs = WAITING_EVERY_MS } = {}) {
   if (!isHeavy(heavy, line) || heldNames().includes(HEAVY_LOCK)) return { release: () => {}, env: process.env };
-  const release = waitLockSync(heavy.home, slotNames(heavy.slots), { info: holderInfo(heavy, line), onWait: tell });
+  const release = waitLockSync(heavy.home, slotNames(heavy.slots), { info: holderInfo(heavy, line), onWait: tell, everyMs });
   return { release, env: envWith(HEAVY_LOCK) };
 }
 
@@ -114,7 +116,7 @@ export function agentEnv(heavy, dir, env, { envFile = null } = {}) {
   for (const name of fs.readdirSync(dir)) if (!names.includes(name)) fs.rmSync(path.join(dir, name), { force: true });
   for (const name of names) writeAtomic(path.join(dir, name), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(SHIM)} ${quote(dir)} ${quote(name)} "$@"\n`, 0o755);
   out.PATH = `${dir}${path.delimiter}${env.PATH ?? ""}`;
-  out[SHIM_ENV] = JSON.stringify({ home: heavy.home, actor: heavy.actor, prefixes: heavy.prefixes, slots: heavy.slots });
+  out[SHIM_ENV] = JSON.stringify({ home: heavy.home, actor: heavy.actor, project: heavy.project, prefixes: heavy.prefixes, slots: heavy.slots });
   if (envFile) {
     const file = `${dir}.sh`;
     const own = env[envFile] && env[envFile] !== file ? `. ${quote(env[envFile])}\n` : "";

@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { git, lk, lkIn, lkOk, makeLane, projectRepo, setup, storeDir, writeMachine } from "./helpers.mjs";
+import { commitIn, git, homeEnv, lk, lkIn, lkOk, lkSpawn, makeLane, projectRepo, setup, storeDir, waitFor, writeMachine } from "./helpers.mjs";
 import { unitText } from "../src/service/systemd.mjs";
 import { plistText } from "../src/service/launchd.mjs";
+import { startOf } from "../src/lock.mjs";
 import { memoryCap, workerMemoryCap } from "../src/service/index.mjs";
 import { parseProfile } from "../src/profile.mjs";
 
@@ -142,15 +144,257 @@ test("stop lets the running tasks finish with one SIGINT, stop --now sends a sec
   const w = world();
   assert.match(w.ok(["stop"], active), /^stopping: the running tasks finish first/);
   assert.deepEqual(w.calls(), ["systemctl --user show lanekit-worker.service --property=LoadState,ActiveState,SubState,MainPID", "systemctl --user kill --signal=SIGINT --kill-whom=main lanekit-worker.service"]);
-  fs.writeFileSync(w.log, "");
-  assert.match(w.ok(["stop", "--now"], active), /^stopping now: the running tasks are parked/);
-  assert.equal(w.calls().filter((c) => c.includes("kill --signal=SIGINT")).length, 2);
+  const n = world();
+  assert.match(n.ok(["stop", "--now"], active), /^stopping now: the running tasks are parked/);
+  assert.equal(n.calls().filter((c) => c.includes("kill --signal=SIGINT")).length, 2);
   fs.writeFileSync(w.log, "");
   assert.equal(w.ok(["stop"], [{ match: "systemctl --user show", stdout: "LoadState=loaded\nActiveState=inactive\nSubState=dead\nMainPID=0\n" }]), "the worker is stopped");
   assert.equal(w.calls().some((c) => c.includes("kill")), false);
   const m = world("darwin");
   m.ok(["stop", "--now"], [{ match: "launchctl print", stdout: "state = running\n\tpid = 99\n" }]);
   assert.equal(m.calls().filter((c) => c === `launchctl kill SIGINT gui/${uid}/dev.lanekit.worker`).length, 2);
+});
+
+// The service runs as this test process, whose pid lives, and holds the run lock of the lanes
+// `work` names: { "<project>-<lane>": the files of the lane under runs/ }.
+const PID = process.pid;
+const asService = [{ match: "systemctl --user show", stdout: `LoadState=loaded\nActiveState=active\nSubState=running\nMainPID=${PID}\n` }];
+const write = (file, text) => {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+};
+const kills = (w) => w.calls().filter((c) => c.includes("kill --signal=SIGINT")).length;
+
+function working(w) {
+  const home = storeHome(w);
+  const runs = (...p) => path.join(home, "runs", ...p);
+  const now = new Date().toISOString();
+  for (const key of ["demo-a", "demo-b", "other-a"]) write(path.join(home, "locks", `run-${key}.lock`), String(PID));
+  write(path.join(home, "locks", "run-demo-c.lock"), String(process.ppid));
+  write(runs("demo", "a.json"), JSON.stringify({ id: "DEMO-0001", phase: "review" }));
+  write(path.join(storeDir(w.env), "activity", "m", "a.json"), JSON.stringify({ activity: "review of DEMO-0001", since: now, heartbeat: now, heartbeatSec: 600 }));
+  const phase = "bundle gate 1/4:";
+  write(runs("demo", "b.bundle.json"), JSON.stringify({ pid: PID, start: startOf(PID) ?? undefined, phase, ids: ["DEMO-0002"], activity: `${phase} DEMO-0002`, since: now }));
+  write(runs("other", "a.json"), JSON.stringify({ id: "OTH-0007", phase: "implement" }));
+  writeMachine(w.env, { runner: { minFreeMemMb: 0, minFreeDiskGb: 0 }, projects: [{ name: "demo", path: w.env.proj }, { name: "other", path: w.env.proj }] });
+}
+
+const WORK = ["  demo:a review of DEMO-0001", "  demo:b bundle gate 1/4: DEMO-0002", "  other:a OTH-0007 (implement)"];
+
+test("a second stop without --now sends no signal and names the tasks the worker waits for", () => {
+  const w = world();
+  working(w);
+  const first = w.ok(["stop"], asService).split("\n");
+  assert.match(first[0], /^stopping: the running tasks finish first/);
+  assert.deepEqual(first.slice(1), WORK);
+  assert.equal(kills(w), 1);
+
+  const second = w.ok(["stop"], asService).split("\n");
+  assert.match(second[0], /^a stop is pending since \S+Z, no signal sent; the worker waits for:$/);
+  assert.deepEqual(second.slice(1), [...WORK, "lk worker stop --now parks them"]);
+  const json = JSON.parse(w.ok(["stop", "--json"], asService));
+  assert.deepEqual([json.signalled, json.pending, json.waitsFor[1]], [false, true, { project: "demo", lane: "b", doing: "bundle gate 1/4: DEMO-0002" }]);
+  assert.match(w.ok(["status"], asService), /^stopping when its running tasks have ended, since \S+Z$/m);
+  assert.equal(kills(w), 1, "no stop but the first sent a signal");
+
+  // --now is the second interrupt of a worker that is stopping: one more, not two.
+  assert.match(w.ok(["stop", "--now"], asService), /^stopping now: /);
+  assert.equal(kills(w), 2);
+  assert.match(w.ok(["stop"], asService), /^the worker is stopping now, since \S+Z, no signal sent; the worker waits for:/);
+  assert.equal(kills(w), 2);
+});
+
+test("a pending stop is that of the worker that runs now: another pid, or the pid started again, is signalled", () => {
+  const w = world();
+  const file = path.join(storeHome(w), "host", "worker-stop.json");
+  w.ok(["stop"], asService);
+  assert.match(w.ok(["stop"], asService), /no signal sent; no task runs, so the worker ends in a moment$/);
+  write(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), pid: PID + 1 }));
+  assert.match(w.ok(["stop"], asService), /^stopping: /);
+  if (startOf(PID)) {
+    write(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), start: startOf(PID) - 100 }));
+    assert.match(w.ok(["stop"], asService), /^stopping: /);
+  }
+});
+
+test("a stop whose signal fails says so and is not pending", () => {
+  const w = world();
+  const r = w.lk(["stop"], [...asService, { match: "systemctl --user kill", code: 1, stderr: "Failed to connect to bus" }]);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /could not signal the worker: Failed to connect to bus/);
+  assert.match(w.ok(["stop"], asService), /^stopping: /);
+});
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const kill = (pid) => {
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {}
+};
+
+// A project with a dev lane `a` and two tasks in review, whose gate, a heavy command, starts
+// a child, a grandchild of its own in the background and runs until the file `go` is there.
+// `escape` adds a process in a group of its own whose parent is gone.
+function gated({ escape = false, bundleBlock = { min: 2 } } = {}) {
+  const env = setup();
+  const at = (name) => path.join(env.root, name);
+  const start = `const c = require("child_process").spawn("sleep", ["600"], { detached: true, stdio: "inherit" }); require("fs").writeFileSync("${at("escaped")}", String(c.pid)); c.unref();`;
+  fs.writeFileSync(at("gate.sh"), [`echo $$ > ${at("gate")}`, `(sleep 600 & echo $! > ${at("behind")})`, `sh -c 'trap "" TERM; echo $$ > ${at("stubborn")}; while :; do sleep 1; done' &`, ...(escape ? [`"${process.execPath}" -e '${start}'`, "sleep 1"] : []), `echo x > tracked.txt; touch ${at("up")}`, `while [ ! -e ${at("go")} ]; do sleep 0.1; done`].join("\n"));
+  const origin = projectRepo(env, { gate: [`sh ${at("gate.sh")}`], run: { models: { default: "m1" } }, bundle: bundleBlock });
+  writeMachine(env, { runner: { heavy: ["sh "], minFreeMemMb: 0, minFreeDiskGb: 0 } });
+  const lane = makeLane(env, "a");
+  const clone = at("work");
+  git(env.root, "clone", "-q", origin, clone);
+  const ids = ["tracked.txt", "two.txt"].map((file) => {
+    const id = lkOk(env, ["new", "task", "--title", `add ${file}`]);
+    git(clone, "checkout", "-q", "-B", "t", "origin/main");
+    commitIn(clone, file);
+    git(clone, "push", "-q", "origin", `HEAD:refs/heads/review/${id}`);
+    lkOk(env, ["set", id, "state=review"]);
+    return id;
+  });
+  const pids = (...names) => names.filter((n) => fs.existsSync(at(n))).map((n) => Number(fs.readFileSync(at(n), "utf8")));
+  const home = at("home-a");
+  return {
+    env, lane, ids, origin, home, at, pids,
+    locks: () => fs.readdirSync(path.join(home, "locks")),
+    log: () => fs.readFileSync(path.join(home, "runs", "demo", "a.log"), "utf8"),
+    end: () => pids("gate", "behind", "stubborn", "escaped").forEach(kill),
+  };
+}
+
+const PROCESSES = ["gate", "behind", "stubborn"];
+
+function putRight(w, main) {
+  assert.deepEqual(w.pids(...PROCESSES).map(alive), [false, false, false], "no process of the gate is left");
+  assert.deepEqual(w.locks().filter((n) => /^(heavy|land-)/.test(n)), []);
+  assert.equal(git(w.lane, "rev-parse", "--abbrev-ref", "HEAD").trim(), "lane/a");
+  assert.equal(git(w.lane, "status", "--porcelain").trim(), "");
+  assert.equal(git(w.origin, "rev-parse", "main").trim(), main);
+  assert.equal(fs.existsSync(path.join(w.home, "runs", "demo", "a.bundle.json")), false);
+  for (const id of w.ids) assert.match(lkOk(w.env, ["show", id]), /^state: review$/m);
+}
+
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  test(`lk bundle that gets ${signal} during its gate ends the gate's processes, frees its locks and puts the lane back`, { timeout: 120000 }, async () => {
+    const w = gated();
+    const main = git(w.origin, "rev-parse", "main").trim();
+    const bundle = lkSpawn(w.env, w.lane, ["bundle"]);
+    try {
+      await waitFor(() => fs.existsSync(w.at("up")), "the gate to run", 60000);
+      assert.deepEqual(w.locks().filter((n) => /^(heavy|land-)/.test(n)).sort(), ["heavy", "land-demo.lock"]);
+      assert.equal(git(w.lane, "rev-parse", "--abbrev-ref", "HEAD").trim(), "HEAD");
+      bundle.child.kill(signal);
+      const r = await bundle.done;
+      assert.equal(r.status, signal === "SIGINT" ? 130 : 143, r.stderr);
+      const said = new RegExp(`stopped by ${signal} during bundle gate 1/4: ${w.ids.join(", ")}: its processes are ended; freed heavy, land-demo\\.lock; lane a is on lane/a again; run lk bundle again$`, "m");
+      assert.match(r.stderr, said);
+      assert.match(w.log(), said);
+      putRight(w, main);
+    } finally {
+      kill(bundle.child.pid);
+      w.end();
+    }
+  });
+}
+
+test("a bundle refused for a dirty lane says so once, in the words of lk", { timeout: 120000 }, () => {
+  const w = gated();
+  fs.appendFileSync(path.join(w.lane, "lanekit.json"), "\n\n");
+  const r = lkIn(w.env, w.lane, ["bundle"]);
+  assert.equal(r.status, 2, r.stderr);
+  assert.equal(r.stderr.split("\n").filter((l) => l.startsWith("lk: ")).length, 1, r.stderr);
+  assert.match(fs.readFileSync(path.join(w.lane, "lanekit.json"), "utf8"), /\n\n$/);
+});
+
+test("a signal before the bundle took the landing lock leaves the changes in the lane alone", { timeout: 120000 }, async () => {
+  const w = gated();
+  fs.appendFileSync(path.join(w.lane, "lanekit.json"), "\n\n");
+  // The git of the process that bundles, and of no other, stands still.
+  fs.mkdirSync(w.at("bin"));
+  fs.writeFileSync(path.join(w.at("bin"), "git"), `#!/bin/sh\nif [ -n "$LANEKIT_BUNDLE_WATCH" ]; then touch ${w.at("still")}; sleep 60; fi\nPATH="${process.env.PATH}"\nexec "$(command -v git)" "$@"\n`, { mode: 0o755 });
+  const child = spawn(process.execPath, [LK, "bundle"], { cwd: w.lane, env: { ...homeEnv(w.env, "a"), PATH: `${w.at("bin")}${path.delimiter}${process.env.PATH}` }, stdio: ["ignore", "ignore", "pipe"] });
+  let err = "";
+  child.stderr.on("data", (d) => (err += d));
+  const closed = new Promise((resolve) => child.on("close", resolve));
+  try {
+    await waitFor(() => fs.existsSync(w.at("still")), "the bundle to start", 60000);
+    child.kill("SIGINT");
+    assert.equal(await closed, 130, err);
+    assert.match(err, /^lk: lk bundle was stopped by SIGINT: its processes are ended; run lk bundle again$/m);
+    assert.match(fs.readFileSync(path.join(w.lane, "lanekit.json"), "utf8"), /\n\n$/);
+  } finally {
+    kill(child.pid);
+  }
+});
+
+test("a bundle whose own process is killed leaves no process and no lock, and the lane as it was", { timeout: 120000 }, async () => {
+  const w = gated();
+  const bundle = lkSpawn(w.env, w.lane, ["bundle"]);
+  try {
+    await waitFor(() => fs.existsSync(w.at("up")), "the gate to run", 60000);
+    process.kill(JSON.parse(fs.readFileSync(path.join(w.home, "runs", "demo", "a.bundle.json"), "utf8")).pid, "SIGKILL");
+    const r = await bundle.done;
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /^lk: the bundle was ended by SIGKILL: its processes are ended; freed heavy, land-demo\.lock; lane a is left as it was$/m);
+    assert.deepEqual(w.pids(...PROCESSES).map(alive), [false, false, false]);
+    assert.deepEqual(w.locks().filter((n) => /^(heavy|land-)/.test(n)), []);
+    assert.equal(git(w.lane, "rev-parse", "--abbrev-ref", "HEAD").trim(), "HEAD");
+  } finally {
+    kill(bundle.child.pid);
+    w.end();
+  }
+});
+
+test("a bundle that is landing ends that before it obeys a signal", { timeout: 120000 }, async () => {
+  const w = gated();
+  fs.writeFileSync(w.at("go"), "");
+  fs.mkdirSync(path.join(w.origin, "hooks"), { recursive: true });
+  fs.writeFileSync(path.join(w.origin, "hooks", "pre-receive"), `#!/bin/sh\nwhile read old new ref; do [ "$ref" = refs/heads/main ] || continue; touch ${w.at("pushing")}; while [ ! -e ${w.at("push")} ]; do sleep 0.1; done; done\n`, { mode: 0o755 });
+  const bundle = lkSpawn(w.env, w.lane, ["bundle"]);
+  try {
+    await waitFor(() => fs.existsSync(w.at("pushing")), "the push", 60000);
+    bundle.child.kill("SIGINT");
+    await waitFor(() => /lk bundle: SIGINT: the bundle is landing or writes the store, which ends first/.test(bundle.stderr()), "the line");
+    fs.writeFileSync(w.at("push"), "");
+    const r = await bundle.done;
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /2 task\(s\) landed/);
+    for (const id of w.ids) assert.match(lkOk(w.env, ["show", id]), /^state: landed$/m);
+  } finally {
+    fs.writeFileSync(w.at("push"), "");
+    kill(bundle.child.pid);
+    w.end();
+  }
+});
+
+test("the worker: one SIGINT leaves its bundle running, a second ends it and the worker exits although a process outside the tree holds its output", { timeout: 120000 }, async () => {
+  const w = gated({ escape: true });
+  const main = git(w.origin, "rev-parse", "main").trim();
+  const worker = lkSpawn(w.env, w.env.proj, ["run"]);
+  try {
+    await waitFor(() => fs.existsSync(w.at("up")), "the gate to run", 60000);
+    worker.child.kill("SIGINT");
+    await waitFor(() => /Ctrl-C again parks/.test(worker.stderr()), "the first SIGINT taken");
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    assert.equal(worker.child.exitCode, null);
+    assert.deepEqual(w.pids(...PROCESSES).map(alive), [true, true, true]);
+    worker.child.kill("SIGINT");
+    await waitFor(() => worker.child.exitCode !== null, "the worker to exit", 30000);
+    assert.equal(alive(w.pids("escaped")[0]), true, "the process that holds the output still runs");
+    assert.equal(worker.child.exitCode, 0);
+    putRight(w, main);
+  } finally {
+    kill(worker.child.pid);
+    w.end();
+  }
 });
 
 test("status tells not installed, stopped, idle, working and paused, with the task and the heartbeat", () => {

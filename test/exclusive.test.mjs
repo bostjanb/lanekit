@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { WAITING_EVERY_MS } from "../src/lock.mjs";
 import { homeEnv, lk, lkSpawn, setup, waitFor } from "./helpers.mjs";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -149,6 +150,28 @@ test("a gate or precheck command that matches runner.heavy takes the machine loc
   assert.match(err, /^waiting for tester \(sh -c sleep 600/);
   await first.done;
   assert.equal(fs.existsSync(lockFile(env)), false);
+});
+
+test("a gate that waits names the holder at once and again every time the interval has passed, a minute by default", async (t) => {
+  assert.equal(WAITING_EVERY_MS, 60000);
+  const env = setup();
+  const home = path.join(env.root, "home-a");
+  const first = await hold(t, env);
+  const wait = (opts) => {
+    const script = `import { holdSync } from ${JSON.stringify(path.join(ROOT, "src", "heavy.mjs"))}; holdSync({ home: ${JSON.stringify(home)}, actor: "m:b", project: "demo", prefixes: ["echo"] }, "echo x"${opts}).release();`;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "ignore", "pipe"] });
+    t.after(() => child.kill("SIGKILL"));
+    let err = "";
+    child.stderr.on("data", (d) => (err += d));
+    return { lines: () => err.trim().split("\n").filter((l) => l.startsWith("waiting for ")).length, closed: new Promise((resolve) => child.on("close", resolve)) };
+  };
+  const often = wait(", { everyMs: 600 }");
+  const minutely = wait("");
+  await waitFor(() => minutely.lines() === 1 && often.lines() >= 3, "three lines");
+  assert.equal(minutely.lines(), 1);
+  first.release();
+  assert.deepEqual([await often.closed, await minutely.closed], [0, 0]);
+  await first.done;
 });
 
 test("a gate command inside a process that already holds the heavy lock does not wait for itself", async (t) => {

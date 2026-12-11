@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import test from "node:test";
 import { loadProject } from "../src/config.mjs";
 import { UsageError } from "../src/errors.mjs";
-import { GitTimeout, git as gitRun, gitTry, networkTimeoutMs } from "../src/git.mjs";
+import { GitTimeout, git as gitRun, gitTry, gitTryAsync, networkTimeoutMs } from "../src/git.mjs";
 import { createStore } from "../src/store.mjs";
-import { git, setup } from "./helpers.mjs";
+import { commitIn, git, setup, waitFor } from "./helpers.mjs";
 
 // A git:// server that takes the connection and never answers. The kernel accepts it even
 // while a synchronous git call blocks this process.
@@ -246,4 +247,102 @@ test("a store sync whose push runs out of time fails after one push instead of r
   assert.ok(took < 2500, `took ${took} ms`);
   await new Promise((resolve) => setTimeout(resolve, 200));
   assert.equal(sockets.length, 1);
+});
+
+// A repository with one commit and a lock file `name` that is `ageSec` old.
+function lockedRepo(name, { ageSec = 120 } = {}) {
+  const env = setup();
+  const dir = path.join(env.root, "repo");
+  git(env.root, "init", "-q", "-b", "main", dir);
+  commitIn(dir, "one.txt");
+  const lock = path.join(dir, ".git", name);
+  const relock = (age) => {
+    fs.writeFileSync(lock, "");
+    const at = Date.now() / 1000 - age;
+    fs.utimesSync(lock, at, at);
+  };
+  relock(ageSec);
+  return { env, dir, lock, relock };
+}
+
+// What this process writes to standard error during `fn`, in lines.
+async function stderrOf(t, fn) {
+  const lines = [];
+  const m = t.mock.method(process.stderr, "write", (text) => (lines.push(...String(text).trim().split("\n")), true));
+  try {
+    await fn();
+  } finally {
+    m.mock.restore();
+  }
+  return lines;
+}
+
+for (const name of ["index.lock", "HEAD.lock"]) {
+  test(`a stale ${name} of a process that is gone is removed with one line and the command runs`, async (t) => {
+    for (const run of [gitTry, gitTryAsync]) {
+      const w = lockedRepo(name);
+      let r;
+      const said = await stderrOf(t, async () => (r = await run(["checkout", "--quiet", "--detach"], { cwd: w.dir })));
+      assert.equal(r.code, 0, r.stderr);
+      assert.deepEqual(said, [`lk: removed the stale git lock ${fs.realpathSync(path.dirname(w.lock))}/${name}: no git process works in that repository`]);
+      assert.equal(fs.existsSync(w.lock), false);
+    }
+  });
+
+  test(`a ${name} is left alone while a git process works in the repository, and while it is young`, async (t) => {
+    const w = lockedRepo(name);
+    const live = spawn("git", ["cat-file", "--batch"], { cwd: w.dir, stdio: ["pipe", "pipe", "ignore"] });
+    t.after(() => live.kill("SIGKILL"));
+    live.stdin.write("HEAD\n");
+    await new Promise((resolve) => live.stdout.once("data", resolve));
+    const args = ["checkout", "--quiet", "--detach"];
+    const held = gitTry(args, { cwd: w.dir });
+    assert.notEqual(held.code, 0);
+    assert.match(held.stderr, /File exists/);
+    assert.equal(fs.existsSync(w.lock), true);
+    live.stdin.end();
+    await new Promise((resolve) => live.on("exit", resolve));
+    w.relock(5);
+    assert.notEqual(gitTry(args, { cwd: w.dir }).code, 0);
+    assert.equal(fs.existsSync(w.lock), true);
+    w.relock(120);
+    assert.equal(gitTry(args, { cwd: w.dir }).code, 0);
+  });
+}
+
+test("a git command waits a short time for a lock that another git takes away", async () => {
+  const w = lockedRepo("index.lock", { ageSec: 0 });
+  setTimeout(() => fs.rmSync(w.lock), 500);
+  assert.equal((await gitTryAsync(["reset", "--quiet", "--hard", "HEAD"], { cwd: w.dir })).code, 0);
+});
+
+test("a lock file in another repository, as of a remote on this machine, is not touched", async () => {
+  const w = lockedRepo("index.lock");
+  const remote = path.join(w.env.root, "elsewhere.git");
+  fs.rmSync(w.lock);
+  git(w.env.root, "init", "-q", "--bare", "-b", "main", remote);
+  git(w.dir, "push", "-q", remote, "HEAD:refs/heads/main");
+  const lock = path.join(remote, "refs", "heads", "main.lock");
+  fs.writeFileSync(lock, "");
+  fs.utimesSync(lock, 1, 1);
+  commitIn(w.dir, "two.txt");
+  const r = gitTry(["push", remote, "HEAD:refs/heads/main"], { cwd: w.dir });
+  assert.notEqual(r.code, 0);
+  assert.equal(fs.existsSync(lock), true);
+});
+
+test("a store sync repairs a stale HEAD.lock in the store checkout", async (t) => {
+  const env = setup();
+  const project = loadProject(env.proj, env.proj);
+  const store = createStore(project, path.join(env.root, "home-a"));
+  store.sync();
+  fs.writeFileSync(path.join(store.dir, "note.txt"), "x\n");
+  const lock = path.join(store.dir, ".git", "HEAD.lock");
+  fs.writeFileSync(lock, "");
+  fs.utimesSync(lock, 1, 1);
+  const said = await stderrOf(t, () => store.sync());
+  assert.equal(said.filter((l) => l.startsWith("lk: removed the stale git lock ")).length, 1, said.join("\n"));
+  assert.equal(fs.existsSync(lock), false);
+  assert.equal(git(store.dir, "log", "-1", "--format=%s").trim(), "edit: manual changes");
+  assert.equal(git(env.remote, "rev-parse", "main").trim(), git(store.dir, "rev-parse", "HEAD").trim());
 });

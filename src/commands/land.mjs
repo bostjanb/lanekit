@@ -80,7 +80,7 @@ export function run(ctx) {
   }
   if (own) refuseOutsidePaths(lane.path, task);
   refuseIfDirty(git, lane.path);
-  const release = takeLandLock(ctx.home, ctx.project.project);
+  const release = takeLandLock(ctx.home, ctx.project.project, ctx.actor);
   try {
     return landAndMark(ctx, lane.path, target, id);
   } finally {

@@ -99,6 +99,38 @@ function staleness(holder) {
 const holderName = ({ pid, info }) =>
   [`pid ${Number.isInteger(pid) && pid > 0 ? pid : "?"}`, info?.actor, info?.command, info?.since && `since ${info.since}`].filter(Boolean).join(", ");
 
+// The lock `name` as its file says, { pid, info }, or null when there is none.
+export function readLock(home, name) {
+  try {
+    return parse(fs.readFileSync(file(home, name), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+// Whether two start times (startOf) are of one process; one that is not known decides nothing.
+export const sameStart = (a, b) => a == null || b == null || same(a, b);
+
+// The names of the lock files that hold a pid of `pids`.
+export function locksOf(home, pids) {
+  let names = [];
+  try {
+    names = fs.readdirSync(path.join(home, "locks"));
+  } catch {}
+  return names.filter((name) => pids.has(readLock(home, name)?.pid)).sort();
+}
+
+// Removes the locks of the processes `pids` that have ended, and returns their names. A lock
+// whose holder still runs stays.
+export function freeLocks(home, pids) {
+  return locksOf(home, pids).filter((name) => {
+    const holder = readLock(home, name);
+    if (!holder || !pids.has(holder.pid) || staleness(holder) === null) return false;
+    fs.rmSync(file(home, name), { force: true });
+    return true;
+  });
+}
+
 export const takeoverLine = (name, holder, why) => `took over the stale lock ${name} of ${holderName(holder)}: ${why}`;
 
 const logLine = (line) => process.stderr.write(`lk: ${line}\n`);
@@ -145,10 +177,14 @@ export function tryLock(home, name, info = null, { log = logLine } = {}) {
   }
 }
 
-export function takeLock(home, name, what) {
-  const r = tryLock(home, name);
+// "laptop:a of demo (lk land)": the holder of a lock, with its project when the lock names one.
+const whoOf = (holder) => `${[holder.info?.actor ?? `pid ${holder.pid}`, holder.info?.project].filter(Boolean).join(" of ")} (${holder.info?.command ?? "unknown command"})`;
+
+export function takeLock(home, name, what, info = null) {
+  const r = tryLock(home, name, info);
   if (r.release) return r.release;
-  throw new Refused(`another ${what} is running (pid ${r.holder.pid})`);
+  const who = r.holder.info?.command ? `: ${whoOf(r.holder)} since ${r.holder.info.since}` : "";
+  throw new Refused(`another ${what} is running (pid ${r.holder.pid})${who}`);
 }
 
 // The landing lock of a project (SPEC 7 step 2): a second landing of the project is refused
@@ -156,9 +192,24 @@ export function takeLock(home, name, what) {
 // string, so it is percent-encoded: a name with a slash is still one file name under locks/.
 export const landLockName = (project) => `land-${encodeURIComponent(project)}.lock`;
 
-export const takeLandLock = (home, project) => takeLock(home, landLockName(project), "landing");
+export const takeLandLock = (home, project, actor) =>
+  takeLock(home, landLockName(project), "landing", { actor, project, command: ["lk", ...process.argv.slice(2)].join(" "), since: new Date().toISOString() });
 
-export const waitingLine = (holder) => `waiting for ${holder.info?.actor ?? `pid ${holder.pid}`} (${holder.info?.command ?? "unknown command"}) since ${holder.info?.since ?? "unknown"}`;
+export const waitingLine = (holder) => `waiting for ${whoOf(holder)} since ${holder.info?.since ?? "unknown"}`;
+
+// How often a landing that waits says so again.
+export const WAITING_EVERY_MS = 60_000;
+
+// Calls onWait with the holder at the first look that finds the lock held, then, with
+// `everyMs`, each time that long has passed.
+function teller(onWait, everyMs) {
+  let next = 0;
+  return (holder) => {
+    if (Date.now() < next) return;
+    next = everyMs ? Date.now() + everyMs : Infinity;
+    onWait(holder);
+  };
+}
 
 function timedOut(holder, waitSec) {
   return new Refused(`gave up after ${waitSec}s ${waitingLine(holder)}`);
@@ -175,29 +226,27 @@ function tryAny(home, names, info) {
   return first;
 }
 
-export async function waitLock(home, name, { info, waitSec = null, onWait = () => {}, between = () => {} }) {
+export async function waitLock(home, name, { info, waitSec = null, onWait = () => {}, everyMs = null, between = () => {} }) {
   const end = waitSec === null ? Infinity : Date.now() + waitSec * 1000;
-  let told = false;
+  const tell = teller(onWait, everyMs);
   for (;;) {
     const r = tryAny(home, name, info);
     if (r.release) return r.release;
-    if (!told) onWait(r.holder);
-    told = true;
+    tell(r.holder);
     if (Date.now() >= end) throw timedOut(r.holder, waitSec);
     between();
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
   }
 }
 
-export function waitLockSync(home, name, { info, waitSec = null, onWait = () => {} }) {
+export function waitLockSync(home, name, { info, waitSec = null, onWait = () => {}, everyMs = null }) {
   const end = waitSec === null ? Infinity : Date.now() + waitSec * 1000;
   const cell = new Int32Array(new SharedArrayBuffer(4));
-  let told = false;
+  const tell = teller(onWait, everyMs);
   for (;;) {
     const r = tryAny(home, name, info);
     if (r.release) return r.release;
-    if (!told) onWait(r.holder);
-    told = true;
+    tell(r.holder);
     if (Date.now() >= end) throw timedOut(r.holder, waitSec);
     Atomics.wait(cell, 0, 0, POLL_MS);
   }

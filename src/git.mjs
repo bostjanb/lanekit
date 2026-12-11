@@ -113,7 +113,7 @@ function limitOf(args) {
 
 const timeoutLine = (args, remote, limit) => `git ${args[0]} with ${remoteText(remote)} did not finish within ${limit / 1000} s (raise LANEKIT_GIT_TIMEOUT_SEC for a large transfer)`;
 
-export function gitTry(args, { cwd } = {}) {
+function runOnce(args, cwd) {
   const network = NETWORK.has(args[0]);
   const limit = limitOf(args);
   if (network && held.size) {
@@ -132,8 +132,7 @@ export function gitTry(args, { cwd } = {}) {
   }
 }
 
-// gitTry as a child process the event loop does not wait on, under the same time limit.
-export async function gitTryAsync(args, { cwd } = {}) {
+async function runOnceAsync(args, cwd) {
   const network = NETWORK.has(args[0]);
   const limit = limitOf(args);
   const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", ...(network ? sshEnv(cwd) : {}) };
@@ -148,6 +147,149 @@ export async function gitTryAsync(args, { cwd } = {}) {
   }
   held.delete(key);
   return { code: r.code, stdout: r.stdout, stderr: r.stderr };
+}
+
+// Git makes a lock file beside each file it changes (index.lock, HEAD.lock) and refuses to run
+// while one is there. Such a command is run again: at once when the lock was left by a process
+// that is gone, which lk removes, and else as soon as another git has ended and taken its
+// lock away, for which it waits LOCK_WAIT_MS.
+const LOCK_TRIES = 3;
+const LOCK_WAIT_MS = 2000;
+const LOCK_POLL_MS = 100;
+// A lock file names no process. One that is younger than this is left alone, as a program that
+// is no git may have made it.
+const STALE_LOCK_MS = 60_000;
+
+const commonDir = (cwd) => {
+  const dir = quiet(["rev-parse", "--git-common-dir"], cwd);
+  return dir ? realDir(path.resolve(cwd ?? ".", dir)) : null;
+};
+
+function realDir(dir) {
+  try {
+    return fs.realpathSync(dir);
+  } catch {
+    return null;
+  }
+}
+
+// The lock file that stopped a git command, when it is in the repository of the checkout: a
+// push to a remote on this machine can name a lock there.
+function lockInTheWay(r, cwd) {
+  const file = r.code === 0 ? null : /Unable to create '([^'\n]+\.lock)': File exists/.exec(r.stderr)?.[1];
+  if (!file) return null;
+  const repo = commonDir(cwd);
+  const dir = realDir(path.dirname(path.resolve(cwd ?? ".", file)));
+  return repo && dir && `${dir}${path.sep}`.startsWith(`${repo}${path.sep}`) ? path.resolve(cwd ?? ".", file) : null;
+}
+
+const psLines = (args) => execFileSync("ps", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 16 * 1024 * 1024, timeout: 10_000 }).split("\n");
+
+// The folder a process works in, or null when it cannot be read.
+function cwdOf(pid) {
+  if (process.platform === "linux") {
+    try {
+      return fs.readlinkSync(`/proc/${pid}/cwd`);
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const out = execFileSync("/usr/sbin/lsof", ["-a", "-d", "cwd", "-p", String(pid), "-Fn"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 });
+    return /^n(.+)$/m.exec(out)?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function runs(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+}
+
+// Whether a git process of this user works in the repository `repo` (its common git folder),
+// or may: one whose folder cannot be read counts, and so does everything when ps fails. A
+// daemon of git (fsmonitor) runs for days and holds no lock.
+function gitAtWork(repo) {
+  try {
+    const gits = psLines(["-axo", "pid=,uid=,stat=,comm="])
+      .map((l) => /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/.exec(l))
+      .filter((m) => m && Number(m[2]) === process.getuid() && !m[3].startsWith("Z") && /^git(-|$)/.test(path.basename(m[4])))
+      .map((m) => Number(m[1]));
+    if (!gits.length) return false;
+    const args = new Map(psLines(["-o", "pid=,args=", "-p", gits.join(",")]).map((l) => /^\s*(\d+)\s+(.*)$/.exec(l)).filter(Boolean).map((m) => [Number(m[1]), m[2]]));
+    return gits.some((pid) => {
+      const line = args.get(pid) ?? "";
+      if (/--daemon\b/.test(line)) return false;
+      if (line.includes(repo)) return true;
+      const dir = cwdOf(pid);
+      return dir === null ? runs(pid) : commonDir(dir) === repo;
+    });
+  } catch {
+    return true;
+  }
+}
+
+// Removes the lock file `file` of the repository of `cwd` when it is `minAgeMs` old and no git
+// process of this user works there, and says whether it did.
+export function removeStaleLock(file, cwd, { minAgeMs = STALE_LOCK_MS } = {}) {
+  const stat = () => fs.statSync(file, { throwIfNoEntry: false });
+  const before = stat();
+  if (!before || Date.now() - before.mtimeMs < minAgeMs) return false;
+  const repo = commonDir(cwd);
+  if (repo === null || gitAtWork(repo)) return false;
+  const now = stat();
+  if (!now || now.ino !== before.ino || now.mtimeMs !== before.mtimeMs) return false;
+  fs.rmSync(file, { force: true });
+  process.stderr.write(`lk: removed the stale git lock ${file}: no git process works in that repository\n`);
+  return true;
+}
+
+// Runs one git command as above. It yields null for a run, whose result it is sent back, and a
+// number of milliseconds to wait.
+function* attempts(cwd) {
+  let r = yield null;
+  for (let i = 0; i < LOCK_TRIES; i++) {
+    const lock = lockInTheWay(r, cwd);
+    if (lock === null) return r;
+    if (!removeStaleLock(lock, cwd)) {
+      for (let waited = 0; fs.existsSync(lock) && waited < LOCK_WAIT_MS; waited += LOCK_POLL_MS) yield LOCK_POLL_MS;
+      if (fs.existsSync(lock)) return r;
+    }
+    r = yield null;
+  }
+  return r;
+}
+
+export function gitTry(args, { cwd } = {}) {
+  const gen = attempts(cwd);
+  let step = gen.next();
+  while (!step.done) {
+    if (step.value === null) step = gen.next(runOnce(args, cwd));
+    else {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, step.value);
+      step = gen.next();
+    }
+  }
+  return step.value;
+}
+
+// gitTry as a child process the event loop does not wait on, under the same time limit.
+export async function gitTryAsync(args, { cwd } = {}) {
+  const gen = attempts(cwd);
+  let step = gen.next();
+  while (!step.done) {
+    if (step.value === null) step = gen.next(await runOnceAsync(args, cwd));
+    else {
+      await new Promise((resolve) => setTimeout(resolve, step.value));
+      step = gen.next();
+    }
+  }
+  return step.value;
 }
 
 export function git(args, opts) {

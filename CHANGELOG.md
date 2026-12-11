@@ -72,6 +72,16 @@ and command behaviour may change between minor versions.
 
 ### Changed
 
+- `lk worker stop` names the tasks the worker waits for, in every project, one line per lane.
+  While a stop is pending a second one sends no signal, where it parked the running tasks
+  before: it says since when the stop is pending and lists the tasks again. `lk worker stop
+  --now` parks them, and `lk worker status` shows a pending stop. A signal that cannot be
+  sent is an error.
+- A line that says whom lk waits for names the project of the holder, `waiting for laptop:a
+  of demo (pnpm test) since ...`, as lanes of two projects can have one name. `lk land`, `lk
+  accept`, `lk bundle` and `lk precheck` write it at once and again every minute. A landing
+  that is refused names the holder too, `another landing is running (pid N): laptop:a of
+  demo (lk land) since ...`.
 - A gated bundle is no longer lost when the work branch moved while its gate ran. `lk bundle`
   fetches before it pushes; when the work branch has new commits, at that fetch or after a
   refused push, it merges the gated tasks into the new tip as the `bundle: <ids>` commit,
@@ -112,6 +122,19 @@ and command behaviour may change between minor versions.
 
 ### Fixed
 
+- A bundle that is stopped (`lk worker stop --now`, Ctrl-C, SIGTERM) no longer leaves its
+  gate running with nobody to read its result, its landing lock and heavy slot with a dead
+  process and its lane detached: the gate's processes are ended, the locks are freed and
+  the lane goes back to its branch, with one line that says so there and in the lane's run
+  log. A bundle that is landing ends that first. `lk bundle` runs the bundle in a process
+  of its own for this and watches it.
+- A worker that is stopped at once exits although a process that one of its children started
+  still holds the child's output open.
+- A git command that finds `index.lock`, `HEAD.lock` or another lock file of its repository
+  is run again: after lk removed the lock, when it is a minute old and no git process of
+  this user works there (`lk: removed the stale git lock <path>: ...`), else when the lock
+  is gone within two seconds. Before, a lock file left by a process that died stopped every
+  sync of a store and every checkout in a lane until someone deleted it.
 - The worker's tick line of a bundle that failed is lk's own line, the last line of the
   bundle's stderr that starts with `lk: `, and no longer its first line, which a gate
   command that writes to stderr could take.
