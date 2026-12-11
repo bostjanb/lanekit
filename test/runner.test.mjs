@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { storeLockName } from "../src/bundle.mjs";
+import { tryLock } from "../src/lock.mjs";
 import { parseVmStat } from "../src/resources.mjs";
 import { bundleRecorder, retried } from "../src/runner.mjs";
 import { git, lk, lkIn, lkOk, lkOkIn, lkSpawn, makeLane, projectRepo, remoteLog, setup, storeDir, waitFor, writeMachine } from "./helpers.mjs";
@@ -1419,6 +1421,63 @@ for (const [name, bundle] of [
     assert.equal(fs.existsSync(path.join(w.home, "runs", "demo", "no-stack.json")), false);
     laneClean(w);
   });
+
+  // With stacking off the worker treats a stack as it did before the setting: one made by
+  // hand in its lane is built and published, and nothing is parked when the base goes.
+  const logs = (w) => ["s", "b"].map((lane) => path.join(w.home, "runs", "demo", `${lane}.log`)).map((file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "")).join("");
+  const neverParked = (w, id, base) => {
+    assert.equal(state(w, id), "review");
+    assert.equal(stackedOn(w, id), `[${base}]`);
+    assert.deepEqual(remoteLog(w.env).filter((subject) => /^(reject|park)\(/.test(subject) && subject.includes(id)), []);
+    assert.doesNotMatch(logs(w), / parked | took up |is stacked on/);
+    assert.equal(hasRemoteRef(w, `refs/wip/rejected/${id}`), false);
+  };
+
+  test(`when ${name} a task stacked by hand that the worker published stays in review when its base is rejected: no tick, pass or bundle of the worker parks it`, () => {
+    const w = stackWorld({ bundle, steps: [built("a.txt"), pass, built("c.txt"), pass, built("a.txt", "y\n"), pass] });
+    const base = newTask(w, "a.txt");
+    assert.equal(tick(w), `tick: finished ${base}`);
+    const free = newTask(w, "c.txt");
+    assert.equal(tick(w), `tick: finished ${free}`);
+    const mine = newTask(w, "a.txt");
+    lkOkIn(w.env, w.lane, ["start", mine, "--stacked"]);
+    // The worker takes up the claim, so the review record is the worker's.
+    assert.equal(tick(w), `tick: finished ${mine}`);
+    assert.match(item(w, mine), / review commits=\S+ result=lane=s .* verdict=pass /);
+    const tip = reviewTip(w, mine);
+    lkOk(w.env, ["reject", base, "--note", "another approach"]);
+    for (const run of [tick, root]) {
+      assert.equal(run(w), "tick: idle");
+      neverParked(w, mine, base);
+    }
+    // A dev lane: with a bundle block the pass bundles there, and the bundle lands what it can.
+    makeLane(w.env, "b");
+    const out = root(w);
+    if (bundle) {
+      assert.match(out, /^demo:b tick: finished \(bundle [0-9a-f]{7} on main: 1 task\(s\) landed/);
+      assert.match(logs(w), /^\S+ lk bundle -> 0$/m);
+      assert.equal(state(w, free), "landed");
+    } else assert.equal(out, "tick: idle");
+    neverParked(w, mine, base);
+    assert.equal(reviewTip(w, mine), tip);
+    assert.equal(state(w, base), "open");
+    assert.equal(calls(w).length, 6);
+  });
+
+  test(`when ${name} a task stacked by hand whose base is rejected while the lane holds it is built to the end`, () => {
+    const w = stackWorld({ bundle, steps: [built("a.txt"), pass, built("a.txt", "y\n"), pass] });
+    const base = newTask(w, "a.txt");
+    assert.equal(tick(w), `tick: finished ${base}`);
+    const mine = newTask(w, "a.txt");
+    lkOkIn(w.env, w.lane, ["start", mine, "--stacked"]);
+    lkOk(w.env, ["reject", base, "--note", "another approach"]);
+    assert.equal(tick(w), `tick: finished ${mine}`);
+    neverParked(w, mine, base);
+    assert.equal(git(w.origin, "show", `refs/heads/review/${mine}:a.txt`), "y\n");
+    assert.equal(root(w), "tick: idle");
+    neverParked(w, mine, base);
+    assert.equal(calls(w).length, 4);
+  });
 }
 
 test("two reviewed tasks that do not merge: the task over both is not taken, and the reason is logged once; while that cannot be recorded, at every tick with a warning", () => {
@@ -1618,6 +1677,29 @@ test("a bundle whose gate sends the base back reopens the task stacked on it, an
   assert.equal(calls(w).length, 4);
   assert.equal(root(w), `demo:s tick: finished ${one}`);
   assert.equal(state(w, two), "open");
+});
+
+test("a pass that finds the store lock held leaves the stacked task in review and writes nothing; the next pass reopens it", () => {
+  const w = stackWorld({ steps: [built("a.txt"), pass, built("a.txt", "y\n"), pass, built("a.txt", "z\n"), pass] });
+  const one = newTask(w, "a.txt");
+  assert.equal(root(w), `demo:s tick: finished ${one}`);
+  const two = newTask(w, "a.txt");
+  assert.equal(root(w), `demo:s tick: finished ${two} (stacked on ${one})`);
+  lkOk(w.env, ["reject", one, "--note", "another approach"]);
+  const seen = () => ({ log: runLog(w), commits: remoteLog(w.env), state: state(w, two), tip: reviewTip(w, two) });
+  const before = seen();
+  // A bundle of the project holds this lock for its own writes of the store.
+  const lock = tryLock(w.home, storeLockName("demo"), { actor: "m:b", command: "lk bundle: mark landed", since: new Date().toISOString() });
+  try {
+    assert.equal(root(w), "tick: idle");
+    assert.deepEqual(seen(), before);
+  } finally {
+    lock.release();
+  }
+  assert.equal(root(w), `demo:s tick: finished ${one}`);
+  assert.equal(state(w, two), "open");
+  assert.match(item(w, two), rejectedNote(two, one, true));
+  assert.equal(calls(w).length, 6);
 });
 
 // Two dev lanes of a project whose worker reviews what it builds and may stack; the gate of
