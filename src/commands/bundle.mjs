@@ -126,16 +126,19 @@ async function watch(ctx, lane, work) {
       process.stderr.write(`lk bundle: ${signal}: the bundle is landing or writes the store, which ends first; a second signal stops it now\n`);
       told = true;
     }
+    let tree = null;
     if (over) {
       const r = await ended;
       if (said || !r.by) return outcome(r);
-      // Nobody asked lk to stop it, so the lane keeps what it was at, for a person to see.
-      const { pids, left } = await endTree(child.pid);
-      throw new Error(`the bundle was ended by ${r.by}: ${ends({ left }, freeLocks(ctx.home, pids))}; lane ${lane.name} is left as it was`);
+      tree = await endTree(child.pid);
+      // Nobody asked lk to stop it, so the lane keeps what it was at, for a person to see. A
+      // signal to lk as well, even one that came after the bundle's (a stop of a service signals
+      // all its processes), is a stop.
+      if (signal === null) throw new Error(`the bundle was ended by ${r.by}: ${ends(tree, freeLocks(ctx.home, tree.pids))}; lane ${lane.name} is left as it was`);
     }
-    const now = record();
+    const now = over ? leftBy(ctx, lane, child.pid) : record();
     const doing = now?.activity ?? null;
-    const tree = await endTree(child.pid);
+    tree ??= await endTree(child.pid);
     // Until node took note of its end, its pid counts as running, and what it said may be unread.
     if (!tree.left) await ended;
     // It ended by itself meanwhile.
@@ -156,6 +159,18 @@ async function watch(ctx, lane, work) {
     return { text: null, json, exit: SIGNALS[signal] };
   } finally {
     for (const name of Object.keys(SIGNALS)) process.off(name, onSignal);
+  }
+}
+
+// The record the bundle's process `pid` left when it ended, or null: { phase, activity }.
+// bundleNow counts only the record of a process that runs.
+function leftBy(ctx, lane, pid) {
+  try {
+    const json = JSON.parse(fs.readFileSync(nowFile(ctx.home, ctx.project.project, lane.name), "utf8"));
+    if (json?.pid !== pid || typeof json.phase !== "string" || typeof json.activity !== "string") return null;
+    return { phase: json.phase.split("\n")[0], activity: json.activity.split("\n")[0] };
+  } catch {
+    return null;
   }
 }
 

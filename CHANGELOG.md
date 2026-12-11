@@ -132,7 +132,9 @@ and command behaviour may change between minor versions.
   and puts its lane back, ends that first. One stopped while the commands of `bundle.after`
   run says that it landed, with its tasks, and exits 0. `lk bundle` runs the bundle in a
   process of its own for this and watches it, and exits as soon as it has said how the
-  bundle ended, not a second later.
+  bundle ended, not a second later. A signal to `lk bundle` that comes just after the same
+  signal ended the bundle's own process, as when a service or a process group is stopped,
+  is a stop too: the lane goes back to its branch, where it was left detached before.
 - A worker that is stopped at once exits although a process that one of its children started
   still holds the child's output open.
 - A git command that finds `index.lock`, `HEAD.lock` or another lock file of its repository

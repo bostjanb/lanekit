@@ -381,6 +381,30 @@ test("a bundle whose own process is killed leaves no process and no lock, and th
   }
 });
 
+test("a signal to the bundle's group just before one to lk bundle is a stop: the lane is put back", { timeout: 120000 }, async () => {
+  const w = gated();
+  const main = git(w.origin, "rev-parse", "main").trim();
+  const bundle = lkSpawn(w.env, w.lane, ["bundle"]);
+  try {
+    await waitFor(() => fs.existsSync(w.at("up")), "the gate to run", 60000);
+    const pid = JSON.parse(fs.readFileSync(path.join(w.home, "runs", "demo", "a.bundle.json"), "utf8")).pid;
+    // As a stop of a service signals all its processes, the bundle's first.
+    process.kill(-pid, "SIGTERM");
+    await waitFor(() => !alive(pid), "the bundle's process to end", 10000);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    bundle.child.kill("SIGTERM");
+    const r = await bundle.done;
+    assert.equal(r.status, 143, r.stderr);
+    const said = new RegExp(`stopped by SIGTERM during bundle gate 1/4: ${w.ids.join(", ")}: its processes are ended; freed heavy, land-demo\\.lock; lane a is on lane/a again; run lk bundle again$`, "m");
+    assert.match(r.stderr, said);
+    assert.match(w.log(), said);
+    putRight(w, main);
+  } finally {
+    kill(bundle.child.pid);
+    w.end();
+  }
+});
+
 test("a bundle that is landing ends that before it obeys a signal", { timeout: 120000 }, async () => {
   const w = gated();
   fs.writeFileSync(w.at("go"), "");

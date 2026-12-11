@@ -1239,7 +1239,10 @@ bundle.after: ended by <signal>`, and exits 0 (JSON adds `commit` and `landed`).
 stopped in `bundle landing` after its push ends it with `the bundle <sha> is on <work>; lk
 reconcile --apply marks its tasks that are still in review`, with the exit of a signal. When the bundle's own process is killed by something
 else, its processes are ended and its locks freed too, with exit 1 and `the bundle was
-ended by <signal>: ...; lane <name> is left as it was`.
+ended by <signal>: ...; lane <name> is left as it was`. When `lk bundle` gets one of these
+signals as well, also one that comes after the bundle's process ended (a stop of a service
+or a signal to a process group reaches every process), it is a stop as above: the lane is
+put back and the exit is that of the signal.
 
 `lk bundle --stop`, in the lane, ends the bundle that runs there, whoever started it, the
 worker included: it sends the watching process a SIGINT, waits up to 15 seconds for it to end
