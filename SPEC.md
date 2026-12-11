@@ -1014,9 +1014,9 @@ after the tasks it needs.
    of what the first part kept. A task that is red alone is sent back. A combination that
    was already gated red is not gated again. After `bundle.maxGates` gate runs (default 4)
    the tasks not yet decided stay in `review`. Before the first task is sent back for a red
-   gate with nothing taken yet, the gate runs once without any task; when that is red the
-   bundle stops (exit 2) and sends nothing back. It does not run when the base was seen
-   without the failure.
+   gate with nothing taken yet, the gate runs once without any task; when that is red for
+   more than test files that are red on the base (**A red gate**) the bundle stops (exit 2)
+   and sends nothing back. It does not run when the base was seen without the failure.
 6. Merge the result into the tip of step 1 with `--no-ff` as `bundle: <ids>`. This is the
    gated commit: write it to `refs/wip/<machine>/<lane>/bundle-<short sha>` on origin, fetch
    the work branch, and push the commit to it when the branch has nothing new (**A work
@@ -1043,20 +1043,23 @@ files that failed, and a command that can run one of them:
 
 - The names come from `node --test`, its spec or its TAP reporter. When neither names a
   test, they are the files listed under a line such as `Failed tests` or `Failed
-  integration tests (2):`, up to the first line that names no file of the checkout.
-- A plain `node --test` command (no shell operator, quote or variable; a file after a flag
-  only when that is `--test` or a `--flag=value`) runs one file in place of its files. Any
-  other command gets it through `LANEKIT_TEST_FILES`, the path of a file with one test file
-  per line, when the command, or a file of the checkout that it names, contains
-  `LANEKIT_TEST_FILES`. Such a script runs only the files listed there, and prints the list
-  of failed files only when nothing but these files failed. lk removes the variable from its
-  own environment when a bundle starts, so a script sees it in these runs alone.
+  integration tests (2):`, up to the first line that names no file of the checkout. A test
+  marked todo or skip is not a failed one.
+- A plain `node --test` command (no shell operator, quote or variable, no `--test-shard`; a
+  file after a flag only when that is `--test` or a `--flag=value`) runs one file in place
+  of its files. Any other command gets it through `LANEKIT_TEST_FILES`, the path of a file
+  with one test file per line, when the command, or a file of the checkout that it names,
+  contains `LANEKIT_TEST_FILES`. Such a script runs only the files listed there, and prints
+  the list of failed files only when nothing but these files failed. lk removes the variable
+  from its own environment when a bundle starts, so a script sees it in these runs alone.
 
-When no test file is named, or one cannot be run by itself, the failure is the tasks'.
-Otherwise the bundle holds every heavy slot, as the runner does for its lone rerun (8.4),
-and runs each failed file again:
+When no test file is named, one cannot be run by itself, or the command ended with an exit
+code of 126 or more, so that it did not run to its end and its output may lack a failure,
+the failure is the tasks'. Otherwise the bundle holds every heavy slot, as the runner does
+for its lone rerun (8.4), and runs each failed file again:
 
-1. **Alone**, on the same commit. Green: not the tasks'.
+1. **Alone**, on the same commit. Green: not the tasks'. A file whose run alone ends with an
+   exit code of 126 or more is the tasks', red on the base or not.
 2. **On the base**, for the files that are red alone: the commit under the tasks, that is
    the work branch with the base branch merged in, or the new tip after a move. The gate
    commands before the red one run there first. It is the same lane, so what the gate
@@ -1064,28 +1067,34 @@ and runs each failed file again:
    that the base lacks (8.4): not the tasks'. The bundle remembers what a file did on the
    base. A file that the base does not have, or that is green there, is the tasks'. So is
    one the base cannot tell about: an earlier command is red there, the run ended with an
-   exit code of 126 or more, or the lane could not be checked out there.
+   exit code of 126 or more, or the lane could not be checked out there. An earlier command
+   that this gate run passed as red on the base is expected to be red there.
 
 When nothing is left that is the tasks', the command counts as green: after a run on the
 base the commands before it run again on the tasks' commit, and the gate goes on with the
-command after it. Nothing is split and no task is sent back. Else the gate is red, with
-`command failed: <command> (<the failing tests that are the tasks'>)` as the reason. Each
-file that was not the tasks' is named in the run record of every task the bundle lands,
-`bundle <commit> of <n> task(s); red in the gate and not theirs: <file> (green alone),
-<file> (red on <work> <sha> too)`, in a warning, and in `notTheirs` of `--json`. These runs
-are not counted in `gates`. The gate without any task has no base: there only a file that
-is green alone is passed. The bundle copies the output of a gate command through a pipe, so
-a process that a command leaves running with that output open is waited for.
+command after it. Nothing is split and no task is sent back. A command before it that is red
+in that run, and was not passed as red on the base, makes the gate red as any other, with
+the output of that run. Else the gate is red, with `command failed: <command> (<the failing
+tests that are the tasks'>)` as the reason. Each file that was not the tasks' is named in
+the run record of every task the bundle lands, `bundle <commit> of <n> task(s); red in the
+gate and not theirs: <file> (green alone), <file> (red on <work> <sha> too)`, in a warning,
+and in `notTheirs` of `--json`. These runs are not counted in `gates`. The gate without any
+task runs on the base itself: there a file that is red alone is red on the base, and is
+passed as one that is green alone is, unless it is a file the bundle counted as the task's
+because the base could not tell. That one stops the bundle, so that no task goes back for
+it. The bundle copies the output of a gate command through a pipe, so a process that a
+command leaves running with that output open is waited for.
 
 **The gate's environment.** Two red gate runs that decide no common task, fail at the same
-command and end with the same message (the last 20 lines of the output, without times,
-durations and commit ids) are red for what the gate runs in, not for a task. The bundle
-then stops splitting and sends no task back for the gate: the undecided tasks stay in
-`review`, what was gated green before lands, and one open question, waiting on the `user`
-of the machine file, says which command failed, for which tasks and with what message. It
-is not raised again while one for that command is open. A task that is red alone is
-therefore sent back only at the end of step 5, unless its command said nothing or the base
-was seen without its failure; a failure of either kind is never the environment's.
+command, name the same failing tests, where the output names any, and end with the same
+message (the last 20 lines of the output, without times, durations and commit ids) are red
+for what the gate runs in, not for a task. The bundle then stops splitting and sends no task
+back for the gate: the undecided tasks stay in `review`, what was gated green before lands,
+and one open question, waiting on the `user` of the machine file, says which command failed,
+for which tasks and with what message. It is not raised again while one for that command is
+open. A task that is red alone is therefore sent back only at the end of step 5, unless its
+command said nothing or the base was seen without its failure; a failure of either kind is
+never the environment's.
 
 **A work branch that moved.** The gate can run for hours, and the work branch can gain
 commits meanwhile. lk sees it at the fetch of step 6, or when the push is refused and a

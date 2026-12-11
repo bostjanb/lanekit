@@ -15,10 +15,12 @@ and command behaviour may change between minor versions.
   lacks, splits nothing: the gate goes on, and the file is named in the run record of each
   task that lands, in a warning and in `notTheirs` of `--json`. A `node --test` command is
   run with the one file; a gate script that mentions `LANEKIT_TEST_FILES` finds the file to
-  run there. A gate that names no file, or cannot run one, is split as before.
-- A bundle whose gate fails the same way, at the same command with the same message, for
-  tasks that share nothing stops splitting and sends none of them back: the tasks stay in
-  review and one question with the message goes to the inbox.
+  run there. A gate that names no file, cannot run one or did not run to its end (exit 126
+  or more) is split as before. A test red on the base does not stop a bundle either when a
+  task is red alone for something else.
+- A bundle whose gate fails the same way, at the same command with the same failing tests
+  and the same message, for tasks that share nothing stops splitting and sends none of them
+  back: the tasks stay in review and one question with the message goes to the inbox.
 - On a run on the base the worker compares the names of the failing tests, not only exit
   codes. A task that adds a failure to a command already red on the base gets a fix round
   that names only the new failures; it passed before.

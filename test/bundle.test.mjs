@@ -322,6 +322,62 @@ test("a test red on the base too splits nothing, and a red task beside it is sen
   assert.doesNotMatch(bundleLog(w).join("\n"), /without any task/);
 });
 
+test("a gate run that did not complete is never passed: not for the flake it named before, and not for a file that is red on the base too", () => {
+  const gate = "env -u NODE_TEST_CONTEXT node --test --test-reporter=tap --test-concurrency=1 test/*.test.mjs";
+  const kill = 'process.kill(process.ppid, "SIGKILL");';
+  const w = world({ config: { gate: [gate] } });
+  pushTo(w, "main", "test/a.test.mjs", flaky(path.join(w.env.root, "flake.txt")));
+  const id = review(w, "test/z.test.mjs", { text: testFile(["kills", kill]) });
+  const r = bundle(w);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(state(w, id), "open");
+  assert.ok(!files(w, "main").includes("test/z.test.mjs"));
+  assert.ok(bundleLog(w).includes("gate 1/4: the run did not complete (exit 137), so the failure counts as the tasks'"));
+
+  // Red in the gate, killed alone: what the base does there is another failure.
+  const k = world({ config: { gate: [gate] } });
+  pushTo(k, "main", "test/old.test.mjs", testFile(["old red", RED]));
+  const ran = path.join(k.env.root, "ran.txt");
+  const own = review(k, "test/old.test.mjs", { text: testFile(["old red", `const fs = process.getBuiltinModule("node:fs"); if (fs.existsSync(${JSON.stringify(ran)})) ${kill} fs.writeFileSync(${JSON.stringify(ran)}, ""); ${RED}`]) });
+  const alone = bundle(k);
+  assert.equal(alone.status, 0, alone.stderr);
+  assert.equal(state(k, own), "open");
+  assert.match(bundleLog(k).join("\n"), /gate 1\/4: test\/old\.test\.mjs did not complete alone \(exit 137\), so the failure counts as the tasks'\n/);
+  assert.doesNotMatch(alone.stdout, /not the tasks'/);
+});
+
+test("a test red on the base does not stop a bundle with a task that is red alone for something else", () => {
+  const w = world({ config: { gate: [NODE_GATE, "test ! -f lint.txt"] } });
+  pushTo(w, "main", "test/old.test.mjs", testFile(["old red", RED]));
+  const bad = review(w, "lint.txt");
+  const good = review(w, "b.txt");
+  const r = bundle(w);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual([bad, good].map((id) => state(w, id)), ["open", "landed"]);
+  assert.match(r.stdout, new RegExp(`^sent back ${bad}: .*; command failed: test ! -f lint\\.txt$`, "m"));
+  assert.ok(bundleLog(w).some((l) => /^gate on main without any task green/.test(l)));
+
+  // Red on the base in two commands: the second is run there after the first.
+  const gates = ["one", "two"].map((d) => `env -u NODE_TEST_CONTEXT node --test ${d}/*.test.mjs`);
+  const both = (w2) => ["one", "two"].forEach((d) => pushTo(w2, "main", `${d}/old.test.mjs`, testFile(["old red", RED])));
+  const t = world({ config: { gate: gates } });
+  both(t);
+  const id = review(t, "a.txt");
+  const twice = bundle(t);
+  assert.equal(twice.status, 0, twice.stderr);
+  assert.equal(state(t, id), "landed");
+
+  // A task that puts the first right: the second is red there after a red command, so the
+  // bundle cannot tell, and what it finds without any task is no reason to send it back.
+  const f = world({ config: { gate: gates } });
+  both(f);
+  const fix = review(f, "one/old.test.mjs", { text: testFile(["old red", ""]) });
+  const stops = bundle(f);
+  assert.equal(stops.status, 2, stops.stdout);
+  assert.match(stops.stderr, /the gate fails on main, without any task of the bundle/);
+  assert.equal(state(f, fix), "review");
+});
+
 test("a gate script that reads LANEKIT_TEST_FILES runs the test file it named; one that does not know it is split as before", () => {
   const script = (reads) => `${reads ? 'if [ -n "$LANEKIT_TEST_FILES" ]; then cat "$LANEKIT_TEST_FILES" >> "$LANEKIT_HOME/alone.txt"; exit 0; fi\n' : ""}echo gate >> "$LANEKIT_HOME/gates.txt"\nif [ -f a.txt ] && [ -f b.txt ]; then printf 'Failed integration tests:\\n  - int/a.test.ts\\n  - int/b.test.ts\\n\\ndone\\n'; exit 1; fi\n`;
   const ready = (reads) => {
@@ -377,11 +433,50 @@ test("a gate that says the same for tasks that share nothing is red for its envi
   assert.doesNotMatch(open(own), /The bundle gate/);
 });
 
+test("two reds that name different failing tests are not the gate's environment, however alike their last lines are", () => {
+  const gate = "env -u NODE_TEST_CONTEXT node --test --test-reporter=tap test/*.test.mjs || exit 1";
+  const ready = (body) => {
+    const w = world({ config: { gate: [gate] } });
+    for (const f of ["a", "b", "c", "d", "e", "f"]) pushTo(w, "main", `test/${f}.test.mjs`, testFile([`${f} fine`, ""]));
+    return { w, ids: body(w) };
+  };
+  const own = ready((w) => ["a", "b"].map((f) => review(w, `test/${f}.test.mjs`, { text: testFile([`${f} red`, RED]) })));
+  const r = bundle(own.w);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(own.ids.map((id) => state(own.w, id)), ["open", "open"]);
+  assert.doesNotMatch(lkOkIn(own.w.env, own.w.lane, ["inbox"]), /The bundle gate/);
+
+  // The same test for both is.
+  const same = ready((w) => {
+    pushTo(w, "main", "test/a.test.mjs", testFile(["needs the database", `if (process.getBuiltinModule("node:fs").readdirSync(".").some((f) => f.endsWith(".txt"))) ${RED}`]));
+    return ["one.txt", "two.txt"].map((f) => review(w, f));
+  });
+  const env = bundle(same.w);
+  assert.equal(env.status, 0, env.stderr);
+  assert.deepEqual(same.ids.map((id) => state(same.w, id)), ["review", "review"]);
+  assert.match(lkOkIn(same.w.env, same.w.lane, ["inbox"]), /The bundle gate fails the same way/);
+});
+
+test("an earlier command that is red when run again after the base is red with its own output", () => {
+  const w = world({ config: { gate: ["sh early.sh", NODE_GATE, "true"] } });
+  pushTo(w, "main", "test/old.test.mjs", testFile(["old red", RED]));
+  // Red with both tasks; with the first alone green once, then as it is with the second.
+  pushTo(w, "main", "early.sh", 'if [ -f a.txt ] && [ -f b.txt ]; then echo both; exit 1; fi\nif [ -f b.txt ] || { [ -f a.txt ] && [ -f "$LANEKIT_HOME/ran" ]; }; then echo "the database is gone"; exit 1; fi\nif [ -f a.txt ]; then touch "$LANEKIT_HOME/ran"; fi\n');
+  const ids = [review(w, "a.txt"), review(w, "b.txt")];
+  const r = bundle(w);
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(bundleLog(w).includes("gate 2/4: the earlier command sh early.sh is red when run again"));
+  assert.deepEqual(ids.map((id) => state(w, id)), ["review", "review"]);
+  const asked = /see (DEMO-\d+)$/m.exec(r.stdout)[1];
+  assert.match(item(w, asked), /^ {4}the database is gone$/m);
+  assert.doesNotMatch(item(w, asked), /old red/);
+});
+
 test("the failing tests of an output: node's spec and TAP reporters and a list of failed test files; the new ones; a run of one file", (t) => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "lk-failing-")));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.mkdirSync(path.join(dir, "test"));
-  fs.writeFileSync(path.join(dir, "test/a.test.mjs"), `${testFile(["old red", RED], ["fine", ""])}import { describe, it } from "node:test";\ndescribe("group", () => { it("inner red", () => { ${RED} }); });\ntest("later", { todo: true }, () => { ${RED} });\n`);
+  fs.writeFileSync(path.join(dir, "test/a.test.mjs"), `${testFile(["old red", RED], ["fine", ""])}import { describe, it } from "node:test";\ndescribe("group", () => { it("inner red", () => { ${RED} }); });\ntest("later", { todo: true }, () => { ${RED} });\ntest("some day", { todo: "not yet" }, () => { ${RED} });\n`);
   fs.writeFileSync(path.join(dir, "test/b.test.mjs"), `${RED}\n`);
   for (const reporter of ["spec", "tap"]) {
     const { NODE_TEST_CONTEXT: _, ...env } = process.env;
@@ -400,7 +495,7 @@ test("the failing tests of an output: node's spec and TAP reporters and a list o
   const one = (line) => oneFile(line, "test/a.test.mjs", dir)?.line ?? null;
   assert.equal(one("env -u X node --test test/*.test.mjs"), "env -u X node --test 'test/a.test.mjs'");
   assert.equal(one("node --import ./s.mjs --test --test-timeout=9 test/a.test.mjs test/b.test.mjs"), "node --import ./s.mjs --test --test-timeout=9 'test/a.test.mjs'");
-  for (const line of ["node --test --import ./s.mjs test/*.mjs", "node --test $F", "node --test a.mjs && true", "npm test", "node --test --test-name-pattern x test/a.mjs"]) assert.equal(one(line), null, line);
+  for (const line of ["node --test --import ./s.mjs test/*.mjs", "node --test $F", "node --test a.mjs && true", "npm test", "node --test --test-name-pattern x test/a.mjs", "node --test --test-shard=2/2 test/*.mjs", "node --test-shard=2/2 --test test/*.mjs"]) assert.equal(one(line), null, line);
   assert.equal(oneFile("node --test test/*.mjs", "test/none.mjs", dir), null);
   assert.equal(oneFile("node --test", "../x.mjs", dir), null);
 

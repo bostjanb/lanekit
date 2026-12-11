@@ -120,9 +120,9 @@ This works for:
 if [ -n "$LANEKIT_TEST_FILES" ]; then exec npx vitest run $(cat "$LANEKIT_TEST_FILES"); fi
 ```
 
-Any other red gate is split as before.
+Any other red gate is split as before. So is one that did not run to its end, as a gate that a signal killed (exit code 126 or more): its output may lack a failure.
 
-When two parts of a bundle that share no task fail at the same command with the same message, the fault is in what the gate runs in, a stale database for example. The bundle stops splitting, sends none of those tasks back and puts one question with the message in the inbox. Put it right, answer the question and run `lk bundle` again.
+When two parts of a bundle that share no task fail at the same command with the same failing tests and the same message, the fault is in what the gate runs in, a stale database for example. The bundle stops splitting, sends none of those tasks back and puts one question with the message in the inbox. Put it right, answer the question and run `lk bundle` again.
 
 ## When there is nothing to do
 

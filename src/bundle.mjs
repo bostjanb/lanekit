@@ -181,8 +181,10 @@ export function failingTests(output, cwd) {
   const add = (file, name, detail) => found.push({ file, name: name === file ? null : name, detail: detail.join("\n").trimEnd() });
   for (let i = 0; i < all.length; i++) {
     const at = /^test at (.+?):\d+:\d+$/.exec(all[i]);
-    const cross = at && /^✖ (.+?)(?: \([\d.]+ms\))?$/.exec(all[i + 1] ?? "");
+    const cross = at && /^✖ (.+?)(?: \([\d.]+ms\)( # .*)?)?$/.exec(all[i + 1] ?? "");
     if (cross) {
+      // Node 22 lists a todo test among the failing ones, its reason after the duration.
+      if (cross[2]) continue;
       let end = i + 2;
       while (end < all.length && (all[end] === "" || all[end].startsWith("  "))) end += 1;
       add(inCheckout(cwd, at[1]), cross[1], all.slice(i + 2, end));
@@ -241,7 +243,8 @@ export function oneFile(line, file, cwd) {
     // A word after a flag without "=" may be the flag's value, not a file.
     const rest = words.slice(at + 1);
     const plainFiles = rest.every((w, i) => w !== "--" && (w.startsWith("-") || (/[./*]/.test(w) && (i === 0 || !rest[i - 1].startsWith("-") || rest[i - 1].includes("=")))));
-    if (!plainFiles) return null;
+    // One shard of one file may be no file at all, which is green.
+    if (!plainFiles || line.includes("--test-shard")) return null;
     return { line: [...words.slice(0, at + 1), ...rest.filter((w) => w.startsWith("-")), `'${file.replaceAll("'", "'\\''")}'`].join(" "), listed: false };
   }
   const reads = line.includes(TEST_FILES_ENV) || words.some((w) => isFile(cwd, path.normalize(w)) && fs.readFileSync(path.join(cwd, w), "utf8").includes(TEST_FILES_ENV));
@@ -678,16 +681,21 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
     };
     // What a test file did on a base, by base, command and file: one run for a bundle.
     const onBase = new Map();
-    // Whose a red command is, entry `at` of the commands `list` of a gate run (SPEC 7.3):
-    // null when every test file that failed is green alone or red on `base` too, else
-    // `{ line, failing, proven }`: the red command, the failing tests that are the tasks',
-    // where known, and whether the base was seen without them.
-    const judge = (label, list, at, output, base) => {
+    // Whose a red command is, entry `at` of the commands `list` of a gate run (SPEC 7.3) that
+    // ended as `r`: null when every test file that failed is green alone or red on `base` too,
+    // else `{ line, output, failing, proven }`: the red command and what it said, the failing
+    // tests that are the tasks', where known, and whether the base was seen without them.
+    // `base` is null in the run without any task, whose commit is the base: there `blamed` are
+    // the files that count all the same. `passed` are the commands this gate run passed as
+    // red on the base.
+    const judge = (label, list, at, r, { base, blamed, passed }) => {
       const line = list[at];
+      const { output } = r;
       const theirs = (why, more = {}) => {
         if (why) track.log(`${label}: ${why}`);
-        return { line, failing: [], proven: false, ...more };
+        return { line, output, failing: [], proven: false, ...more };
       };
+      if (r.code >= NOT_COMPLETED) return theirs(`the run did not complete (exit ${r.code}), so the failure counts as the tasks'`);
       const files = [...new Set(failingTests(output, cwd).map((f) => f.file))];
       if (!files.length) return theirs();
       const runs = files.map((file) => ({ file, how: oneFile(line, file, cwd) }));
@@ -695,6 +703,13 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
       if (cannot) return theirs(`cannot run ${cannot.file || "a failed test"} alone, so the failure counts as the tasks'`);
       const head = git(["rev-parse", "HEAD"], { cwd }).trim();
       const alone = holdAloneSync(heavy, line, list.slice(0, at + 1), (holder) => track.log(`${label}: ${waitingLine(holder)}`));
+      const earlierRed = () => {
+        for (const l of list.slice(0, at)) {
+          const ran = runTee(l, cwd, alone.env);
+          if (ran.code !== 0 && !passed.has(l)) return { line: l, output: ran.output };
+        }
+        return null;
+      };
       try {
         const red = [];
         for (const { file, how } of runs) {
@@ -705,43 +720,52 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
         }
         if (!red.length) return null;
         const names = red.map((x) => x.file);
-        if (base === null) return theirs(null, { failing: names });
-        const key = (x) => [base, line, x.file].join("\n");
+        const on = base ?? root;
+        const key = (x) => [on, line, x.file].join("\n");
+        if (base === null) for (const x of red) onBase.set(key(x), x.r);
         const unseen = red.filter((x) => !onBase.has(key(x)));
         if (unseen.length) {
-          track.log(`${label}: running ${someIds(names)} on ${work} ${short(base)}`);
+          track.log(`${label}: running ${someIds(names)} on ${work} ${short(on)}`);
           let stuck = null;
           try {
-            if (gitTry(["checkout", "--quiet", "--force", "--detach", base], { cwd }).code !== 0) stuck = "the lane could not be checked out there";
+            if (gitTry(["checkout", "--quiet", "--force", "--detach", on], { cwd }).code !== 0) stuck = "the lane could not be checked out there";
             else {
-              const early = list.slice(0, at).find((l) => runTee(l, cwd, alone.env).code !== 0);
-              if (early !== undefined) stuck = `the earlier command ${early} is red there`;
+              const early = earlierRed();
+              if (early !== null) stuck = `the earlier command ${early.line} is red there`;
             }
             // A test file the base does not have cannot be red there.
             if (stuck === null) for (const x of unseen) onBase.set(key(x), isFile(cwd, x.file) ? runFile(x.how, x.file, alone.env) : { code: 0, output: "" });
           } finally {
             git(["checkout", "--quiet", "--force", "--detach", head], { cwd });
           }
-          if (stuck !== null) return theirs(`cannot tell whether ${someIds(names)} is red on ${work} ${short(base)} too: ${stuck}`, { failing: names });
+          if (stuck !== null) return theirs(`cannot tell whether ${someIds(names)} is red on ${work} ${short(on)} too: ${stuck}`, { failing: names });
         }
         const failing = [];
         let proven = true;
         for (const x of red) {
           const there = onBase.get(key(x));
           if (there.code >= NOT_COMPLETED) {
-            track.log(`${label}: cannot tell whether ${x.file} is red on ${work} ${short(base)} too: the run there did not complete (exit ${there.code})`);
+            track.log(`${label}: cannot tell whether ${x.file} is red on ${work} ${short(on)} too: the run there did not complete (exit ${there.code})`);
             proven = false;
+            failing.push(x.file);
+          } else if (x.r.code >= NOT_COMPLETED) {
+            track.log(`${label}: ${x.file} did not complete alone (exit ${x.r.code}), so the failure counts as the tasks'`);
+            failing.push(x.file);
+          } else if (there.code === 0 || blamed.includes(x.file)) failing.push(x.file);
+          else {
+            const fresh = newFailures(failingTests(x.r.output, cwd), failingTests(there.output, cwd));
+            if (fresh?.length) failing.push(...fresh.map(testLine));
+            else {
+              notTheirs(label, x.file, `red on ${work} ${short(on)} too`);
+              passed.add(line);
+            }
           }
-          const fresh = there.code === 0 || there.code >= NOT_COMPLETED ? null : newFailures(failingTests(x.r.output, cwd), failingTests(there.output, cwd));
-          if (there.code === 0 || there.code >= NOT_COMPLETED) failing.push(x.file);
-          else if (fresh?.length) failing.push(...fresh.map(testLine));
-          else notTheirs(label, x.file, `red on ${work} ${short(base)} too`);
         }
         if (failing.length) return theirs(null, { failing, proven });
         // The commands that follow find the output of the earlier ones on this commit.
         if (unseen.length && at < list.length - 1) {
-          const again = list.slice(0, at).find((l) => runTee(l, cwd, alone.env).code !== 0);
-          if (again !== undefined) return { line: again, failing: [], proven: false };
+          const again = earlierRed();
+          if (again !== null) return theirs(`the earlier command ${again.line} is red when run again`, again);
         }
         return null;
       } finally {
@@ -750,14 +774,15 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
     };
     // One gate run, logged with its start, its end and the step that was red. `label` names
     // the run, `ids` the tasks it decides and `base` the commit under them, null for a run
-    // without any. null when it is green or red only for what is not the tasks', else
-    // `{ message, line, said, output, proven }`.
-    const gate = (label, ids, commands = project.gate, base = root) => {
+    // without any, with the test files `blamed` (judge). null when it is green or red only for
+    // what is not the tasks', else `{ message, line, said, output, failing, proven }`.
+    const gate = (label, ids, commands = project.gate, base = root, blamed = []) => {
       const from = Date.now();
-      const passed = out.notTheirs.length;
+      const before = out.notTheirs.length;
       track.log(`${label} start: ${ids.join(", ") || "no task"}`);
       track.now(`bundle ${label}:`, ids);
       const list = commands.map((command) => expandCommand(command, ctx.lane.name, work));
+      const passed = new Set();
       for (const [at, line] of list.entries()) {
         const held = holdSync(heavy, line);
         let r;
@@ -767,13 +792,15 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
           held.release();
         }
         if (r.code === 0) continue;
-        const red = judge(label, list, at, r.output, base);
+        const red = judge(label, list, at, r, { base, blamed, passed });
         if (red === null) continue;
         const message = `command failed: ${red.line}${red.failing.length ? ` (${someIds(red.failing)})` : ""}`;
         track.log(`${label} red in ${seconds(from)}: ${message}`);
-        return { message, line: red.line, said: messageOf(r.output), output: r.output, proven: red.proven };
+        // The last lines of an output may not name the tests that failed.
+        const said = [...failingTests(red.output, cwd).map(testLine).sort(), messageOf(red.output)].join("\n");
+        return { message, line: red.line, said, output: red.output, failing: red.failing, proven: red.proven };
       }
-      const other = out.notTheirs.slice(passed).map((n) => n.file);
+      const other = out.notTheirs.slice(before).map((n) => n.file);
       track.log(`${label} green in ${seconds(from)}${other.length ? `, not counting ${someIds(other)}` : ""}`);
       return null;
     };
@@ -831,7 +858,9 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
       // A failure that the base was seen without needs no gate run on the base.
       if (!accepted.length && rootGreen === null && !failure.proven) {
         git(["checkout", "--quiet", "--detach", root], { cwd });
-        rootGreen = gate(`gate on ${work} without any task`, [], project.gate, null) === null;
+        // A test that is red here is the base's. One that the bundle counted as the task's,
+        // not knowing, stops it: the task must not go back for it.
+        rootGreen = gate(`gate on ${work} without any task`, [], project.gate, null, failure.failing) === null;
         if (!rootGreen) throw new Refused(`the gate fails on ${work}${root === start ? "" : ` with ${base} merged in`}, without any task of the bundle; nothing was pushed. Fix ${work} first`);
       }
       const why = `the gate failed with ${merged[0].stem} merged into ${work}${accepted.length ? ` after ${accepted.map((r) => r.stem).join(", ")}` : ""}; ${failure.message}`;
