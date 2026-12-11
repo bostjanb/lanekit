@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { loadProject } from "../src/config.mjs";
 import { UsageError } from "../src/errors.mjs";
-import { GitTimeout, git as gitRun, gitTry, gitTryAsync, networkTimeoutMs } from "../src/git.mjs";
+import { GitTimeout, git as gitRun, gitTry, gitTryAsync, networkTimeoutMs, removeStaleLock } from "../src/git.mjs";
 import { createStore } from "../src/store.mjs";
 import { commitIn, git, setup, waitFor } from "./helpers.mjs";
 
@@ -309,6 +309,43 @@ for (const name of ["index.lock", "HEAD.lock"]) {
     assert.equal(gitTry(args, { cwd: w.dir }).code, 0);
   });
 }
+
+test("a stale lock is looked at again after the wait: a git that worked in the repository at the first look has ended", async (t) => {
+  const w = lockedRepo("index.lock");
+  const live = spawn("git", ["cat-file", "--batch"], { cwd: w.dir, stdio: ["pipe", "pipe", "ignore"] });
+  t.after(() => live.kill("SIGKILL"));
+  live.stdin.write("HEAD\n");
+  await new Promise((resolve) => live.stdout.once("data", resolve));
+  setTimeout(() => live.kill("SIGKILL"), 1000);
+  let r;
+  const said = await stderrOf(t, async () => (r = await gitTryAsync(["checkout", "--quiet", "--detach"], { cwd: w.dir })));
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(fs.existsSync(w.lock), false);
+  assert.equal(said.filter((l) => l.startsWith("lk: removed the stale git lock ")).length, 1, said.join("\n"));
+});
+
+test("a git whose folder cannot be read counts as at work while its pid stays, and not once it ends", async (t) => {
+  const w = lockedRepo("index.lock");
+  // A process that has ended and waits for its parent: its pid is there, its folder is not.
+  const parent = spawn("sh", ["-c", "sleep 0 & echo $!; exec sleep 600"], { cwd: w.dir, stdio: ["ignore", "pipe", "ignore"] });
+  t.after(() => parent.kill("SIGKILL"));
+  const ended = Number(await new Promise((resolve) => parent.stdout.once("data", (d) => resolve(String(d).trim()))));
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  // A ps that lists it as a git of this user, and when asked to, ends its parent a moment after it was listed.
+  const bin = path.join(w.env.root, "bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(
+    path.join(bin, "ps"),
+    `#!/bin/sh\ncase "$1" in\n-axo) echo " ${ended} ${process.getuid()} S git"; if [ -n "$END_PARENT" ]; then (sleep 0.1; kill -9 ${parent.pid}) >/dev/null 2>&1 & fi ;;\n*) echo " ${ended} git status" ;;\nesac\n`,
+    { mode: 0o755 },
+  );
+  withEnv(t, { PATH: `${bin}${path.delimiter}${process.env.PATH}` });
+  assert.equal(removeStaleLock(w.lock, w.dir), false);
+  assert.equal(fs.existsSync(w.lock), true);
+  withEnv(t, { END_PARENT: "1" });
+  await stderrOf(t, () => assert.equal(removeStaleLock(w.lock, w.dir), true));
+  assert.equal(fs.existsSync(w.lock), false);
+});
 
 test("a git command waits a short time for a lock that another git takes away", async () => {
   const w = lockedRepo("index.lock", { ageSec: 0 });

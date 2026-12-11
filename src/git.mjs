@@ -211,6 +211,21 @@ function runs(pid) {
   }
 }
 
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// The folder of a process that may be just ending, whose folder cannot be read any more
+// though its pid is still there: GONE when it ends in a moment, null when it stays.
+const GONE = "";
+function folderOf(pid) {
+  for (let i = 0; i < 5; i++) {
+    const dir = cwdOf(pid);
+    if (dir !== null) return dir;
+    if (!runs(pid)) return GONE;
+    pause(100);
+  }
+  return null;
+}
+
 // Whether a git process of this user works in the repository `repo` (its common git folder),
 // or may: one whose folder cannot be read counts, and so does everything when ps fails. A
 // daemon of git (fsmonitor) runs for days and holds no lock.
@@ -226,8 +241,8 @@ function gitAtWork(repo) {
       const line = args.get(pid) ?? "";
       if (/--daemon\b/.test(line)) return false;
       if (line.includes(repo)) return true;
-      const dir = cwdOf(pid);
-      return dir === null ? runs(pid) : commonDir(dir) === repo;
+      const dir = folderOf(pid);
+      return dir === null || (dir !== GONE && commonDir(dir) === repo);
     });
   } catch {
     return true;
@@ -258,7 +273,8 @@ function* attempts(cwd) {
     if (lock === null) return r;
     if (!removeStaleLock(lock, cwd)) {
       for (let waited = 0; fs.existsSync(lock) && waited < LOCK_WAIT_MS; waited += LOCK_POLL_MS) yield LOCK_POLL_MS;
-      if (fs.existsSync(lock)) return r;
+      // A second look: a git that was about to end at the first one is gone now.
+      if (fs.existsSync(lock) && !removeStaleLock(lock, cwd)) return r;
     }
     r = yield null;
   }
@@ -271,7 +287,7 @@ export function gitTry(args, { cwd } = {}) {
   while (!step.done) {
     if (step.value === null) step = gen.next(runOnce(args, cwd));
     else {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, step.value);
+      pause(step.value);
       step = gen.next();
     }
   }
