@@ -30,10 +30,18 @@ export function pickTask(state, id, laneKind, stacked = false, tier = undefined,
   return rec;
 }
 
-export function claimTask(store, id, actor, laneKind, stacked = false, tier = undefined, profile = undefined) {
+// The tasks a claim stacks on (SPEC 3): none for a plain claim; for a stacked one every base
+// of the task, or what `rule` gives. The worker passes its narrower rule there, which throws
+// a refusal for a task it does not stack (SPEC 8.3).
+export function claimBases(state, rec, stacked, rule = null) {
+  if (!stacked) return [];
+  return rule ? rule(state, rec) : stackBases(state, rec);
+}
+
+export function claimTask(store, id, actor, laneKind, stacked = false, tier = undefined, profile = undefined, rule = null) {
   return store.write((state) => {
     const rec = pickTask(state, typeof id === "function" ? id(state) : id, laneKind, stacked, tier, profile);
-    const bases = stacked ? stackBases(state, rec) : [];
+    const bases = claimBases(state, rec, stacked, rule);
     const next = updated(rec, { state: "claimed", claimed_by: actor, claimed_at: new Date().toISOString(), stacked_on: bases.length ? bases : undefined });
     return saveOne(state, next, `claim(${rec.stem}): ${actor}`, rec.stem);
   });

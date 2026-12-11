@@ -74,6 +74,70 @@ export function ineligibility(state, task, lane, { stacked = false } = {}) {
   return reasons;
 }
 
+// The commit a task in review passed its review at, or null (SPEC 3): its last `review` record
+// under ## Runs carries `verdict=pass`, the verdict of the worker's reviewer, and names the
+// commit by its full name. A task with a red result has not passed.
+export function passedTip(rec) {
+  if (rec?.fm.kind !== "task" || rec.fm.state !== "review" || rec.fm.result_red !== undefined) return null;
+  const m = /^## Runs[ \t]*$/m.exec(rec.body ?? "");
+  if (!m) return null;
+  const rest = rec.body.slice(m.index + m[0].length);
+  const next = /^## /m.exec(rest);
+  const last = (next ? rest.slice(0, next.index) : rest).split("\n").filter((l) => /^- \S+ \S+ review(?: |$)/.test(l)).at(-1);
+  const record = last?.split(" \u2014 ")[0] ?? "";
+  if (!/ result=lane=\S+ model=\S* sessions=\S* turns=\S+ cost=\S+ verdict=pass gate=\S/.test(record)) return null;
+  const tip = / commits=(\S+)/.exec(record)?.[1].split(/\.{2,3}/).at(-1);
+  return tip !== undefined && /^[0-9a-f]{40}$/.test(tip) ? tip : null;
+}
+
+// The tasks not yet landed that a lane cut from the review branches of `ids` holds: those
+// tasks and, through `stacked_on`, the ones their branches were cut from in turn.
+export function stackOf(state, ids) {
+  const seen = new Set();
+  const walk = (id) => {
+    const rec = state.byId.get(id);
+    if (seen.has(id) || rec?.fm.state === "landed") return;
+    seen.add(id);
+    asList(rec?.fm.stacked_on).forEach(walk);
+  };
+  ids.forEach(walk);
+  return [...seen];
+}
+
+const OVERLAP = /^paths overlap (\S+)$/;
+
+// The tasks the worker stacks `task` on when a lane has nothing eligible, or null when it
+// does not take it (SPEC 3). Narrower than a stacked claim by hand: the only reasons that
+// hold the task are path overlaps, each with a task in review that passed its review; a
+// claimed task, a serial path or any other reason rules it out, and so does a stack of more
+// than `max` tasks that have not landed.
+export function stackedTake(state, task, lane, max) {
+  if (!(max > 0)) return null;
+  const bases = ineligibility(state, task, lane).map((reason) => OVERLAP.exec(reason)?.[1]);
+  if (!bases.length || bases.includes(undefined)) return null;
+  const stack = stackOf(state, bases);
+  if (stack.length > max || stack.some((id) => passedTip(state.byId.get(id)) === null)) return null;
+  return bases;
+}
+
+// The tasks of `stacked_on` that left review without landing (SPEC 8.5): sent back,
+// released, taken again, dropped or gone. The work of `task` was cut from a branch that will
+// not land as it was.
+export function lostBases(state, task) {
+  return asList(task.fm.stacked_on).filter((id) => !["review", "landed"].includes(state.byId.get(id)?.fm.state));
+}
+
+// The open tasks that work in flight or a missing answer holds back from a lane of `lane`,
+// each with its reasons, in the order they would be taken (SPEC 5). A task of the other lane
+// kind is not this lane's, and one held by its plan is listed by `lk plans`: neither is here.
+export function heldTasks(state, lane) {
+  return state.records
+    .filter((r) => r.fm.kind === "task" && r.fm.state === "open")
+    .map((rec) => ({ rec, reasons: ineligibility(state, rec, lane) }))
+    .filter((h) => h.reasons.length && !h.reasons.some((reason) => /^(lane|plan) /.test(reason)))
+    .sort((a, b) => compareTasks(state, a.rec, b.rec));
+}
+
 function phaseIndex(state, task) {
   const phases = asList(state.byId.get(task.fm.plan)?.fm.phases);
   const i = phases.indexOf(task.fm.phase);

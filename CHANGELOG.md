@@ -8,6 +8,28 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- A lane of the worker that has nothing eligible no longer waits for the bundle: it takes the
+  first task, by priority, that is held only by `paths overlap <id>` where every such task
+  is in review and passed the worker's review, cuts the lane from that task's review branch
+  (from the first with the second merged in when there are two) and records `stacked_on`,
+  as `lk start --stacked` does. Never when anything else holds the task (a dependency that
+  has not landed, `waits_on`, its plan, a claimed task, a serial path), never on a review
+  that was skipped, is red or whose branch moved since, and on at most `bundle.maxStack`
+  tasks (new setting, default 2, counting the tasks those were built on; `0` turns it off,
+  and a project without a `bundle` block never stacks). A lane with an eligible task takes
+  it exactly as before. Two review branches that do not merge are logged once, `not taking
+  <id> stacked on <ids>: <why>`, and remembered in `runs/<project>/no-stack.json`. The log
+  says `claimed <id> stacked on <ids>` and the tick line `finished <id> (stacked on <ids>)`.
+  The gate phase does not rebase such a lane. When a task under a stacked one leaves review
+  without landing, the worker parks the stacked task and does not build it again on
+  something else: a task its lane holds goes back to `open` by `lk park`, its work under
+  `refs/wip/<machine>/<lane>/<id>`; a task in review goes back to `open` as by `lk reject`,
+  its branch under `refs/wip/rejected/<id>`; both with a note that names the task and the
+  ref. An lk older than this change refuses a project that sets `bundle.maxStack`.
+- `lk next` says why a lane has nothing to do: below the eligible tasks it prints `held: <n>`
+  and the first five held tasks by priority, each with the reasons that hold it, for example
+  `DEMO-0004  p5  paths overlap DEMO-0002; paths overlap DEMO-0003  <title>`. Tasks of the
+  other lane kind and tasks held by their plan are left out. The JSON is unchanged.
 - A bundle can be followed while it runs. It writes its start, each merge, each gate run's
   start and end with the step that was red, each split, each task it sends back or leaves
   and its end to the lane's run log, `runs/<project>/<lane>.log`, as it goes, and after a

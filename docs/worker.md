@@ -34,6 +34,22 @@ For each free lane, the first task that
 
 The order is `priority` (lower first); within one priority the task on which the most open tasks depend, directly or through others; then the plan's phase order and the id.
 
+### On top of reviewed work
+
+A task whose paths overlap a task in review is not eligible until that task lands. A lane that has an eligible task takes it, as above. A lane that has none, in a project with a `bundle` block, takes the first task in the same order that is held only by that: every reason `lk next` gives for it is `paths overlap <id>`, and every such task is in review and passed the worker's review. The lane is cut from the review branch of that task; with two, from the first with the second merged in. The task records them in `stacked_on`, and the bundle lands it with them or after them, never before.
+
+The worker does not do this
+
+- for a task that anything else holds: a dependency that has not landed, `waits_on`, its plan, a task that is claimed, a [serial path](daily-loop.md#serial-paths);
+- on a task whose review did not end with a pass by the worker's reviewer, whose result is red, or whose review branch moved after that review, until it is reviewed again;
+- on more than `bundle.maxStack` tasks (2 by default), counting the ones those tasks were built on themselves; `0` turns it off;
+- when two review branches do not merge. The log says so once, `not taking DEMO-0007 stacked on DEMO-0003, DEMO-0004: review/DEMO-0004 does not merge into review/DEMO-0003: conflicts in src/app.mjs`, and the worker goes on to the next such task;
+- in the project's own checkout.
+
+The log names the take, `claimed DEMO-0007 stacked on DEMO-0003, DEMO-0004`, and so does the tick line: `tick: finished DEMO-0007 (stacked on DEMO-0003, DEMO-0004)`. The agent is told that its lane holds the work of those tasks and which commits are its own, and the worker does not rebase such a lane. `lk start --stacked` by hand follows its own, wider rule ([Concepts](concepts.md#stacking)).
+
+When a task under a stacked one leaves review without landing (it was rejected, sent back by a bundle, released or dropped), the stacked task's branch holds commits that will not land as they are. The worker does not build it again on something else: it parks it. The task goes back to `open` with a note that says why and where the work is kept: under `refs/wip/<machine>/<lane>/<id>` for a task the lane was working on, under `refs/wip/rejected/<id>` for a task that was in review, as `lk reject` keeps it. It is then a task like any other, taken again when it is eligible or when it can be stacked again. A fix round on a reviewed task changes nothing for a task already built on it: the bundle merges both and sends back the one that does not fit.
+
 The worker serves every workspace of the machine, the ones lk has run in or set up (see [Configuration](configuration.md#the-machine-file)), by their priority on the machine, then by name. The worker starts a task only while the tasks this machine holds claimed, over all its projects, are fewer than the profile's `lanes`. The lanes run side by side in the one process.
 
 ## One task, start to finish

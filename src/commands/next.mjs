@@ -1,5 +1,5 @@
 import { Refused, UsageError } from "../errors.mjs";
-import { eligibleTasks, takeableTasks } from "../eligibility.mjs";
+import { eligibleTasks, heldTasks, takeableTasks } from "../eligibility.mjs";
 import { asList, splitList } from "../items.mjs";
 import { agentOf, resolveModel } from "../tiers.mjs";
 import { claimTask } from "./claim.mjs";
@@ -64,5 +64,17 @@ export function run(ctx) {
   const text = tasks
     .map((t) => `${t.id}  p${t.priority}  stamp=${t.stamp ?? "-"}  ${t.tier ? `tier=${t.tier}  ` : ""}paths=${t.paths.join(",") || "-"}  ${t.title}`)
     .join("\n");
-  return { text: text || "no eligible tasks", json: tasks };
+  return { text: `${text || "no eligible tasks"}${heldText(ctx.state, lane)}`, json: tasks };
+}
+
+// Below the list, why the first open tasks that are not on it are held (SPEC 5): by
+// priority, each with the reasons eligibility gives. A task of the other lane kind, or of a
+// plan that is not worked now, is not one this lane waits for and is left out.
+const HELD = 5;
+
+function heldText(state, lane) {
+  const held = heldTasks(state, lane);
+  if (!held.length) return "";
+  const lines = held.slice(0, HELD).map(({ rec, reasons }) => `${rec.stem}  p${Number(rec.fm.priority ?? 50)}  ${reasons.join("; ")}  ${rec.fm.title}`);
+  return `\n\nheld: ${held.length}${held.length > HELD ? `, the first ${HELD}` : ""}\n${lines.join("\n")}`;
 }

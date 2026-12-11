@@ -137,3 +137,51 @@ test("lk claim --stacked over review overlap records stacked_on and then locks i
   assert.match(lkOk(env, ["show", b]), new RegExp(a));
   assert.equal(lk(env, ["claim", c, "--stacked"]).status, 2);
 });
+
+test("lk next lists below the eligible tasks the first five held ones with their reasons; the JSON is unchanged", () => {
+  const env = setup();
+  const free = lkOk(env, ["new", "task", "--title", "free", "--paths", "docs/"]);
+  assert.equal(lkOk(env, ["next"]), `${free}  p50  stamp=-  paths=docs/  free`);
+  const a = lkOk(env, ["new", "task", "--title", "base", "--paths", "src/"]);
+  const b = lkOk(env, ["new", "task", "--title", "second base", "--paths", "lib/"]);
+  for (const id of [a, b]) {
+    lkOk(env, ["claim", id]);
+    lkOk(env, ["done", id]);
+  }
+  const over = lkOk(env, ["new", "task", "--title", "over both", "--paths", "src/a.ts,lib/b.ts", "--priority", "5"]);
+  const dep = lkOk(env, ["new", "task", "--title", "needs the base", "--depends", a, "--waits-on", "user"]);
+  const dev = lkOk(env, ["new", "task", "--title", "dev work", "--lane", "dev", "--paths", "src/x/"]);
+  const held = [
+    `${over}  p5  paths overlap ${a}; paths overlap ${b}  over both`,
+    `${dep}  p50  depends on unresolved ${a}; waits on user  needs the base`,
+    `${dev}  p50  paths overlap ${a}  dev work`,
+  ];
+  assert.equal(lkOk(env, ["next"]), `${free}  p50  stamp=-  paths=docs/  free\n\nheld: 3\n${held.join("\n")}`);
+  // A task of the other lane kind and a task held by its plan are not what this lane waits for.
+  lkOk(env, ["new", "plan", "--title", "Later", "--id", "later"]);
+  lkOk(env, ["new", "task", "--title", "planned", "--plan", "later", "--paths", "src/p/"]);
+  lkOk(env, ["plan", "pause", "later"]);
+  assert.equal(lkOk(env, ["next", "--lane", "server"]), `${free}  p50  stamp=-  paths=docs/  free\n\nheld: 2\n${held.slice(0, 2).join("\n")}`);
+  // Over five, the heading says so; with nothing eligible the first line stays as it was.
+  const more = [0, 1, 2].map((i) => lkOk(env, ["new", "task", "--title", `more ${i}`, "--paths", "src/m/"]));
+  lkOk(env, ["claim", free]);
+  const text = lkOk(env, ["next"]);
+  assert.equal(text, `no eligible tasks\n\nheld: 6, the first 5\n${[...held, ...more.slice(0, 2).map((id, i) => `${id}  p50  paths overlap ${a}  more ${i}`)].join("\n")}`);
+  assert.deepEqual(JSON.parse(lkOk(env, ["next", "--json"])), []);
+  lkOk(env, ["release", free]);
+  assert.deepEqual(JSON.parse(lkOk(env, ["next", "--json"])).map((t) => t.id), [free]);
+});
+
+test("the brief of a task stacked on two tasks names the branch the lane was cut from and both tasks", () => {
+  const env = setup();
+  const a = lkOk(env, ["new", "task", "--title", "base", "--paths", "src/"]);
+  const b = lkOk(env, ["new", "task", "--title", "second base", "--paths", "lib/"]);
+  for (const id of [a, b]) {
+    lkOk(env, ["claim", id]);
+    lkOk(env, ["done", id]);
+  }
+  const over = lkOk(env, ["new", "task", "--title", "over both", "--paths", "src/a.ts,lib/b.ts"]);
+  lkOk(env, ["claim", over, "--stacked"]);
+  assert.match(read(env, over), new RegExp(`^stacked_on: \\[${a}, ${b}\\]$`, "m"));
+  assert.match(lkOk(env, ["brief", over]), new RegExp(`^Cut from: origin/review/${a} \\(stacked on ${a}, ${b}\\)$`, "m"));
+});

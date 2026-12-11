@@ -6,9 +6,10 @@ import { agentAdapter, DEFAULT_AGENT } from "./agents/index.mjs";
 import { blockTask } from "./commands/block.mjs";
 import { down } from "./commands/down.mjs";
 import { markDone, readResultFile } from "./commands/done.mjs";
-import { startLane } from "./commands/start.mjs";
+import { reopen } from "./commands/reject.mjs";
+import { StackRefused, startLane } from "./commands/start.mjs";
 import { pausedNow, writeControl } from "./control.mjs";
-import { eligibleTasks } from "./eligibility.mjs";
+import { compareTasks, eligibleTasks, lostBases, passedTip, stackOf, stackedTake } from "./eligibility.mjs";
 import { Refused } from "./errors.mjs";
 import { Stopped, checkpoint, exec, live } from "./exec.mjs";
 import { git, gitTry } from "./git.mjs";
@@ -27,7 +28,7 @@ import { shortOf } from "./resources.mjs";
 import { expandCommand } from "./shell.mjs";
 import { agentEnv, heavyOf, hold, holdAlone, namedLock } from "./heavy.mjs";
 import { FULL_SET, profileRefusal } from "./profile.mjs";
-import { bundleNow, storeLockName, survey } from "./bundle.mjs";
+import { bundleNow, reviewTips, storeLockName, survey } from "./bundle.mjs";
 import { waitingLine } from "./lock.mjs";
 import { recordPrecheck } from "./commands/precheck.mjs";
 import { tailOf } from "./precheck.mjs";
@@ -64,11 +65,17 @@ export function unblocks(state, id) {
 // What the worker may take in a lane of `kind`, in the order it takes it (SPEC 8.3): an
 // eligible task of an active plan, or of no plan, that has a model and fits the profile;
 // by priority, and within one priority the task that unblocks the most open tasks first.
+// When there is none, the tasks it may take stacked on reviewed work.
 export function workerTasks(ctx, state, kind, log = () => {}) {
+  const plain = takeable(ctx, state, eligibleTasks(state, kind), log);
+  return plain.length ? plain : stackable(ctx, state, kind, log).map((s) => s.rec);
+}
+
+function takeable(ctx, state, tasks, log) {
   const { project, machine } = ctx;
   const freed = new Map();
   const count = (r) => freed.get(r.stem) ?? freed.set(r.stem, unblocks(state, r.stem)).get(r.stem);
-  return eligibleTasks(state, kind)
+  return tasks
     .filter((r) => {
       if (ctx.scope?.plans && !ctx.scope.plans.has(r.fm.plan)) return false;
       const plan = state.byId.get(r.fm.plan);
@@ -79,6 +86,50 @@ export function workerTasks(ctx, state, kind, log = () => {}) {
       return refusal === null;
     })
     .sort((a, b) => Number(a.fm.priority ?? 50) - Number(b.fm.priority ?? 50) || count(b) - count(a));
+}
+
+// On how many tasks in review the worker may stack a task in this lane (SPEC 8.3): the
+// project's bundle.maxStack. 0, and so never, without a bundle block, which is what lands a
+// stacked task after the tasks under it, and in the project's own checkout.
+const maxStack = (ctx) => (ctx.lane && ownCheckout(ctx.lane) ? 0 : (ctx.project.bundle?.maxStack ?? 0));
+
+// The stacked takes this machine gave up for a project (SPEC 8.3), kept in
+// runs/<project>/no-stack.json: each is the task with the tasks under it, every one at the
+// commit its review passed. While nothing of that moves the take would fail the same way,
+// so it is not tried, and not logged, again.
+const stackMark = (state, rec, bases) => [rec.stem, ...stackOf(state, bases).map((id) => `${id}@${passedTip(state.byId.get(id))}`)].join(" ");
+const givenFile = (ctx) => path.join(runFiles(ctx.home, ctx.project.project, "-").dir, "no-stack.json");
+
+function givenUp(ctx) {
+  try {
+    const { given } = JSON.parse(fs.readFileSync(givenFile(ctx), "utf8"));
+    return new Set(Array.isArray(given) ? given.filter((mark) => typeof mark === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+// Adds one, in place of an older one of the same task; those of tasks no longer open go.
+function giveUp(ctx, state, mark) {
+  const of = (m) => m.split(" ")[0];
+  const kept = [...givenUp(ctx)].filter((m) => of(m) !== of(mark) && state.byId.get(of(m))?.fm.state === "open");
+  writeJournal(givenFile(ctx), { given: [...kept, mark] });
+}
+
+// The tasks the worker may take stacked in a lane of `kind`, each with the tasks it is
+// stacked on, in the order of workerTasks (SPEC 8.3). From the store alone: whether the
+// review branches are where the reviews passed shows at the take.
+function stackable(ctx, state, kind, log) {
+  const max = maxStack(ctx);
+  if (!max) return [];
+  const given = givenUp(ctx);
+  const stacks = new Map();
+  const open = state.records.filter((r) => r.fm.kind === "task" && r.fm.state === "open").sort((a, b) => compareTasks(state, a, b));
+  for (const rec of open) {
+    const bases = stackedTake(state, rec, kind, max);
+    if (bases && !given.has(stackMark(state, rec, bases))) stacks.set(rec.stem, bases);
+  }
+  return takeable(ctx, state, open.filter((r) => stacks.has(r.stem)), log).map((rec) => ({ rec, bases: stacks.get(rec.stem) }));
 }
 
 // A lane that is the project's own checkout is shared with its owner, so it is a dev lane.
@@ -236,6 +287,7 @@ async function runAgent(t, j, { model, prompt }) {
   if (j.bodyChanged) prefix.push("Note: the item text changed since the last run; read it again below.");
   if (resume && j.resumedAtLimit) prefix.push("Note: you stopped at the turn limit. Continue the work and finish it.");
   if (j.attempts > 0 && j.lastError) prefix.push(`Note: the previous run failed: ${j.lastError}`);
+  if (j.stack) prefix.push(`Note: this lane was cut from the review ${j.stack.on.length === 1 ? "branch" : "branches"} of ${j.stack.on.join(", ")}, not from origin/${t.target}: the work of ${j.id} is the commits after ${j.stack.at.slice(0, 7)}. Do not rebase the lane.`);
   const text = prefix.length ? `${prefix.join("\n")}\n\n${prompt}` : prompt;
   const { argv } = t.agent.command({
     bin: machine.runner.bin ?? t.agent.defaultBin,
@@ -557,14 +609,18 @@ const redOnBaseMark = (j) => `red on base ${j.base.slice(0, 7)}: ${j.redOnBase.j
 
 async function gate(t, j) {
   lanGit(t, ["fetch", "--quiet", "origin"]);
-  const old = originSha(t);
-  const rebased = lanTry(t, ["rebase", "--quiet", old]);
-  if (rebased.code !== 0) {
-    const files = lanGit(t, ["diff", "--name-only", "--diff-filter=U"]).trim().split("\n").filter(Boolean);
-    lanTry(t, ["rebase", "--abort"]);
-    return blockAndPark(t, j, `rebase onto origin/${t.target} conflicts in: ${files.join(", ") || rebased.stderr.trim()}`);
+  // A lane the worker cut from review branches is not rebased: the copies of those commits
+  // would no longer be the ones the bundle lands first (SPEC 8.4). Its base stays the stack.
+  if (!j.stack) {
+    const old = originSha(t);
+    const rebased = lanTry(t, ["rebase", "--quiet", old]);
+    if (rebased.code !== 0) {
+      const files = lanGit(t, ["diff", "--name-only", "--diff-filter=U"]).trim().split("\n").filter(Boolean);
+      lanTry(t, ["rebase", "--abort"]);
+      return blockAndPark(t, j, `rebase onto origin/${t.target} conflicts in: ${files.join(", ") || rebased.stderr.trim()}`);
+    }
+    j.base = old;
   }
-  j.base = old;
   delete j.redOnBase;
   save(t, j);
   const pre = await precheck(t, j);
@@ -813,6 +869,9 @@ async function locked(t) {
   }
   const kind = laneKind(lane);
   let state = store.load();
+  if (maxStack(ctx)) state = parkLostReviews(t, state);
+  // What the tick line says of a task this tick took stacked.
+  let stackedNow = null;
   let journal = readJournal(files.journal);
   if (journal) {
     journal.agent ??= DEFAULT_AGENT;
@@ -843,9 +902,11 @@ async function locked(t) {
     if (mine.length) {
       journal = newJournal(t, mine[0]);
     } else {
-      let next = workerTasks(ctx, state, kind, t.log)[0];
-      const fallback = next || kind !== "server" || ctx.scope?.plans ? false : idleWork(t, state);
-      if (!next && !fallback) {
+      let next = takeable(ctx, state, eligibleTasks(state, kind), t.log)[0];
+      // Nothing eligible: what the lane may take stacked on reviewed work, before any fallback.
+      const stacks = next ? [] : stackable(ctx, state, kind, t.log);
+      const fallback = next || stacks.length || kind !== "server" || ctx.scope?.plans ? false : idleWork(t, state);
+      if (!next && !stacks.length && !fallback) {
         if (project.services.down.length && readActive(home) === project.project && machineClaims(state, machine).length === 0) {
           down(ctx);
         }
@@ -854,7 +915,7 @@ async function locked(t) {
       }
       const held = holdBack(t, state);
       if (held) {
-        t.log(`not starting ${next?.stem ?? "a whenIdle task"}: ${held}`);
+        t.log(`not starting ${next?.stem ?? stacks[0]?.rec.stem ?? "a whenIdle task"}: ${held}`);
         t.activity(`idle: ${held}`);
         return { status: "idle", note: held };
       }
@@ -869,22 +930,34 @@ async function locked(t) {
         t.log(`yielding to ${decision.to}`);
         return { status: "yielded", note: `yielding to ${decision.to}` };
       }
-      if (!next) {
+      if (!next && !stacks.length) {
         const id = createIdleTask(store, project, actor, t.run.whenIdle.gaps);
         if (!id) return { status: "idle" };
         t.log(`whenIdle: made ${id}`);
         state = store.load();
         next = state.byId.get(id);
       }
-      try {
-        startLane({ ...ctx, state }, next.stem);
-      } catch (e) {
-        if (!(e instanceof Refused)) throw e;
-        t.log(`cannot take ${next.stem}: ${e.message}`);
-        return { status: "idle", note: e.message };
+      if (next) {
+        try {
+          startLane({ ...ctx, state }, next.stem);
+        } catch (e) {
+          if (!(e instanceof Refused)) throw e;
+          t.log(`cannot take ${next.stem}: ${e.message}`);
+          return { status: "idle", note: e.message };
+        }
+        state = store.load();
+        journal = newJournal(t, state.byId.get(next.stem));
+      } else {
+        const taken = takeStacked(t, state, kind, stacks);
+        if (taken.status) return taken;
+        state = store.load();
+        journal = newJournal(t, state.byId.get(taken.id));
+        // The task's own commits come after the stack it was cut from, not after the work branch.
+        journal.base = lanGit(t, ["rev-parse", "HEAD"]).trim();
+        journal.stack = { on: taken.on, at: journal.base };
+        stackedNow = `stacked on ${taken.on.join(", ")}`;
+        t.log(`claimed ${taken.id} ${stackedNow}`);
       }
-      state = store.load();
-      journal = newJournal(t, state.byId.get(next.stem));
     }
     save(t, journal);
   }
@@ -895,14 +968,99 @@ async function locked(t) {
     journal.bodyChanged = true;
     save(t, journal);
   }
-  for (;;) {
+  const noted = (note) => [stackedNow, note].filter(Boolean).join("; ");
+  for (let first = true; ; first = false) {
     checkpoint();
+    // A stacked task whose base left review without landing is parked before its next phase.
+    if (maxStack(ctx) && asList(rec.fm.stacked_on).length) {
+      const now = first ? state : store.load();
+      const mine = now.byId.get(journal.id);
+      const lost = mine?.fm.state === "claimed" && mine.fm.claimed_by === actor ? lostBases(now, mine) : [];
+      if (lost.length) return parkStacked(t, journal, now, lost);
+    }
     const phase = PHASES[journal.phase];
     if (!phase) throw new Refused(`journal has an unknown phase ${journal.phase}`);
     if (DOING[journal.phase]) t.activity(DOING[journal.phase](journal.id));
     const out = await phase(t, journal);
-    if (out === "done") return { status: "finished", id: journal.id, ...(journal.ended === "needs-input" ? { note: "needs input" } : {}) };
-    if (out === "stop") return { status: "stopped", id: journal.id, note: journal.lastError ?? "limit" };
+    if (out === "done") {
+      const note = noted(journal.ended === "needs-input" ? "needs input" : null);
+      return { status: "finished", id: journal.id, ...(note ? { note } : {}) };
+    }
+    if (out === "stop") return { status: "stopped", id: journal.id, note: noted(journal.lastError ?? "limit") };
+  }
+}
+
+// What became of the tasks a task is stacked on, for a log line and a note.
+const lostText = (state, lost) => lost.map((id) => `${id}, which is ${state.byId.get(id)?.fm.state ?? "missing"}`).join(" and ");
+
+// Takes the first of `stacks` that can be cut from its review branches and claimed (SPEC
+// 8.3): { id, on }, or the result of a tick that took none. The claim and the branch are the
+// stacked claim's (SPEC 3), under the worker's rule: the rule holds again in the store the
+// claim is written to, and each review branch is at the commit its review passed. A take
+// that the branches as they stand do not allow is logged once and not tried again.
+function takeStacked(t, state, kind, stacks) {
+  const { ctx } = t;
+  const { lane } = ctx;
+  lanGit(t, ["fetch", "--quiet", "--prune", "origin"]);
+  const rule = (s, r) => {
+    const on = stackedTake(s, r, kind, maxStack(ctx));
+    if (!on) throw new Refused(`${r.stem} is no longer held only by tasks in review that passed their review`);
+    const tips = reviewTips(lane.path);
+    const moved = stackOf(s, on).find((id) => tips.get(id) !== passedTip(s.byId.get(id)));
+    if (moved) throw new StackRefused(`origin/review/${moved} is not at the commit its review passed`);
+    return on;
+  };
+  let note = null;
+  for (const { rec, bases } of stacks) {
+    try {
+      const id = startLane({ ...ctx, state }, rec.stem, { stacked: true, rule });
+      return { id, on: asList(ctx.store.load().byId.get(id).fm.stacked_on) };
+    } catch (e) {
+      if (!(e instanceof Refused)) throw e;
+      if (!(e instanceof StackRefused)) {
+        t.log(`cannot take ${rec.stem}: ${e.message}`);
+        return { status: "idle", note: e.message };
+      }
+      giveUp(ctx, state, stackMark(state, rec, bases));
+      note = `not taking ${rec.stem} stacked on ${bases.join(", ")}: ${e.message}`;
+      t.log(note);
+    }
+  }
+  t.activity("idle");
+  return { status: "idle", note };
+}
+
+// A task the lane holds, stacked on a task that left review without landing (SPEC 8.5): the
+// work is parked and the task given back with a note, as lk park does. It is not built again
+// on something else here, and it does not count as a task that ended in needs-input.
+function parkStacked(t, j, state, lost) {
+  const why = lostText(state, lost);
+  const work = hasWork(t) ? ` The work is kept at ${wipRef(t, j.id)}.` : "";
+  t.log(`${j.id} is stacked on ${why}`);
+  park(t, j);
+  parkTask({ ...t.ctx, values: { note: `Parked by the worker: ${j.id} is stacked on ${why}, so its branch cannot land as it is.${work}` }, positionals: [j.id] });
+  t.activity("idle");
+  return { status: "parked", id: j.id, note: `stacked on ${why}` };
+}
+
+// The same for a stacked task in review, whoever built it (SPEC 8.5): it goes back to open
+// with a note, as lk reject does, and its branch is kept under refs/wip/rejected. One parked
+// task may leave another without its base, so the store is read again after each.
+function parkLostReviews(t, state) {
+  const { ctx } = t;
+  const tried = new Set();
+  for (;;) {
+    const rec = state.records.find((r) => r.fm.kind === "task" && r.fm.state === "review" && !tried.has(r.stem) && lostBases(state, r).length);
+    if (!rec) return state;
+    tried.add(rec.stem);
+    const why = lostText(state, lostBases(state, rec));
+    try {
+      const warn = reopen(ctx, ctx.lane.path, rec.stem, `Parked by the worker: ${rec.stem} is stacked on ${why}, so its branch cannot land as it is. The work is kept at refs/wip/rejected/${rec.stem}.`);
+      t.log(`parked ${rec.stem}, which was in review: stacked on ${why}${warn ? ` (${warn})` : ""}`);
+    } catch (e) {
+      t.log(`could not park ${rec.stem}: ${e.message.split("\n")[0]}`);
+    }
+    state = ctx.store.load();
   }
 }
 
