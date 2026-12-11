@@ -157,20 +157,20 @@ test("a gate that waits names the holder at once and again every time the interv
   const env = setup();
   const home = path.join(env.root, "home-a");
   const first = await hold(t, env);
-  const wait = (opts) => {
-    const script = `import { holdSync } from ${JSON.stringify(path.join(ROOT, "src", "heavy.mjs"))}; holdSync({ home: ${JSON.stringify(home)}, actor: "m:b", project: "demo", prefixes: ["echo"] }, "echo x"${opts}).release();`;
+  const wait = (fn, opts) => {
+    const script = `import { ${fn} } from ${JSON.stringify(path.join(ROOT, "src", "heavy.mjs"))}; (await ${fn}({ home: ${JSON.stringify(home)}, actor: "m:b", project: "demo", prefixes: ["echo"] }, "echo x"${opts})).release();`;
     const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "ignore", "pipe"] });
     t.after(() => child.kill("SIGKILL"));
     let err = "";
     child.stderr.on("data", (d) => (err += d));
     return { lines: () => err.trim().split("\n").filter((l) => l.startsWith("waiting for ")).length, closed: new Promise((resolve) => child.on("close", resolve)) };
   };
-  const often = wait(", { everyMs: 600 }");
-  const minutely = wait("");
-  await waitFor(() => minutely.lines() === 1 && often.lines() >= 3, "three lines");
-  assert.equal(minutely.lines(), 1);
+  const often = ["holdSync", "hold"].map((fn) => wait(fn, ", { everyMs: 600 }"));
+  const minutely = ["holdSync", "hold"].map((fn) => wait(fn, ""));
+  await waitFor(() => minutely.every((w) => w.lines() === 1) && often.every((w) => w.lines() >= 3), "three lines");
+  assert.deepEqual(minutely.map((w) => w.lines()), [1, 1]);
   first.release();
-  assert.deepEqual([await often.closed, await minutely.closed], [0, 0]);
+  assert.deepEqual(await Promise.all([...often, ...minutely].map((w) => w.closed)), [0, 0, 0, 0]);
   await first.done;
 });
 

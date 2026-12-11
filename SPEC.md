@@ -3172,7 +3172,7 @@ Machine file key `runner.heavy` (8.1) lists command prefixes. A `gate` command o
 `lk accept`, a `precheck` command (13.6), and the same commands in the runner, that start with
 one of the prefixes (after the `{lane}` and `{base}` expansion and leading white space) run
 under the lock `heavy` automatically, with the same waiting line, which `lk land`, `lk accept`,
-`lk bundle` and `lk precheck` write again every minute while they wait. With `heavySlots` N in the
+`lk bundle` and `lk precheck`, and the shim below, write again every minute while they wait. With `heavySlots` N in the
 machine profile (1.4) they take the first free of the locks `heavy`, `heavy-2` to
 `heavy-N`, and wait when all are held. When the lock `heavy` is
 already held by an ancestor (`LANEKIT_EXCLUSIVE_HELD`), no second lock is taken.

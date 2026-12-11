@@ -31,9 +31,11 @@ export function holdSync(heavy, line, { everyMs = WAITING_EVERY_MS } = {}) {
   return { release, env: envWith(HEAVY_LOCK) };
 }
 
-export async function hold(heavy, line, { onWait = tell, between } = {}) {
+// The same without blocking, for the worker and the shim of an agent. The shim tells it again
+// as well, since a gate can wait in it; the worker's lane log has it once.
+export async function hold(heavy, line, { onWait = tell, everyMs = onWait === tell ? WAITING_EVERY_MS : null, between } = {}) {
   if (!isHeavy(heavy, line) || heldNames().includes(HEAVY_LOCK)) return { release: () => {}, env: process.env };
-  const release = await waitLock(heavy.home, slotNames(heavy.slots), { info: holderInfo(heavy, line), onWait, between });
+  const release = await waitLock(heavy.home, slotNames(heavy.slots), { info: holderInfo(heavy, line), onWait, everyMs, between });
   return { release, env: envWith(HEAVY_LOCK) };
 }
 

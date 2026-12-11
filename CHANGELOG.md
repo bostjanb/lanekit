@@ -79,7 +79,8 @@ and command behaviour may change between minor versions.
   sent is an error.
 - A line that says whom lk waits for names the project of the holder, `waiting for laptop:a
   of demo (pnpm test) since ...`, as lanes of two projects can have one name. `lk land`, `lk
-  accept`, `lk bundle` and `lk precheck` write it at once and again every minute. A landing
+  accept`, `lk bundle`, `lk precheck` and the shim of an agent write it at once and again
+  every minute. A landing
   that is refused names the holder too, `another landing is running (pid N): laptop:a of
   demo (lk land) since ...`.
 - A gated bundle is no longer lost when the work branch moved while its gate ran. `lk bundle`

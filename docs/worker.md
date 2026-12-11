@@ -217,7 +217,7 @@ lk config get --machine server
 | `roles` | all | the roles it takes. A task without a role is always taken |
 | `provides` | nothing | what the machine offers, as words such as `docker` or `macos`. A task with `needs: [docker]` is taken only where `docker` is provided |
 | `lanes` | no limit | the most tasks the machine holds claimed at once |
-| `heavy` | none | command prefixes that are heavy: gate and precheck commands that start with one take turns under a machine-wide lock. The agent runs with a PATH shim, so a heavy command it starts itself (`pnpm test`, `npx vitest`) waits its turn too, with a line on standard error such as `waiting for laptop:b of demo (pnpm test) since ...`; `lk land`, `lk accept`, `lk bundle` and `lk precheck` repeat it every minute; `lk precheck` inside the agent takes the slot only once (SPEC 13.5) |
+| `heavy` | none | command prefixes that are heavy: gate and precheck commands that start with one take turns under a machine-wide lock. The agent runs with a PATH shim, so a heavy command it starts itself (`pnpm test`, `npx vitest`) waits its turn too, with a line on standard error such as `waiting for laptop:b of demo (pnpm test) since ...`; the shim, `lk land`, `lk accept`, `lk bundle` and `lk precheck` repeat it every minute; `lk precheck` inside the agent takes the slot only once (SPEC 13.5) |
 | `heavySlots` | 1 | how many heavy commands run at once |
 | `minFreeMemMb` | 1500 | the worker takes no task with less free memory (on Linux `MemAvailable`; on macOS free, inactive, purgeable and speculative pages) |
 | `env` | none | environment variables for every command lk runs on this machine |
