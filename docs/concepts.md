@@ -113,6 +113,8 @@ The specification calls the work branch `landBranch` and the base branch `integr
 
 Task B depends on task A, and A is in review, not yet landed. `lk start B --stacked` lets B begin anyway: the lane is cut from A's review branch and B records `stacked_on: [A]`. `lk check` warns when A is later rejected.
 
+The worker stacks by itself in one case: a lane that would idle takes a task held only because its paths overlap tasks in review that passed their review, and builds it on their review branches. When such a task leaves review without landing, the task built on it is parked with a note. See [the worker](worker.md).
+
 ## Machine profile and tiers
 
 Each machine has a profile in the store, `config/machines/<machine>.json`: which tiers and roles it takes by itself, what it provides, how many tasks it holds at once, and whether it runs the full gate or a lighter set. You change a profile from any machine. See [The worker](worker.md#machine-profiles).

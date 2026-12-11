@@ -51,8 +51,15 @@ Inside a lane:
 $ lk next
 DEMO-0008  p50  stamp=-  paths=src/help.mjs  Print usage with --help
 DEMO-0009  p50  stamp=-  paths=src/config.mjs  Read defaults from a config file
+
+held: 3
+DEMO-0010  p50  depends on unresolved DEMO-0005  Run the tool end to end
+DEMO-0011  p50  depends on unresolved DEMO-0005; depends on unresolved DEMO-0006  Package the tool for release
+DEMO-0012  p50  depends on unresolved DEMO-0011  Write the release notes
 ```
 <!-- /sample -->
+
+Below the tasks a lane can take, `lk next` names the first five that are held and why.
 
 To give a task back, `lk release <id>`; with work worth keeping, `lk park <id> --note "<where the work is>"`.
 
