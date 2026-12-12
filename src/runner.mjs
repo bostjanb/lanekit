@@ -29,7 +29,7 @@ import { shortOf } from "./resources.mjs";
 import { expandCommand } from "./shell.mjs";
 import { agentEnv, heavyOf, hold, holdAlone, namedLock } from "./heavy.mjs";
 import { FULL_SET, profileRefusal } from "./profile.mjs";
-import { bundleNow, reviewTips, storeLockName, survey } from "./bundle.mjs";
+import { bundleNow, failingTests, newFailures, reviewTips, storeLockName, survey, testLine } from "./bundle.mjs";
 import { waitingLine } from "./lock.mjs";
 import { recordPrecheck } from "./commands/precheck.mjs";
 import { tailOf } from "./precheck.mjs";
@@ -514,11 +514,22 @@ async function runOnBase(t, j, run) {
   }
 }
 
+// The failures a task adds to a command that is red on its base too, as the text of a finding:
+// each by name, with what the output says of it.
+const NEW_SHOWN = 10;
+const DETAIL_LINES = 40;
+function newText({ fresh, base }) {
+  const shown = fresh.slice(0, NEW_SHOWN).map((f) => `- ${testLine(f)}${f.detail ? `\n${f.detail.split("\n").slice(0, DETAIL_LINES).join("\n")}` : ""}`);
+  const more = fresh.length > NEW_SHOWN ? `\nand ${fresh.length - NEW_SHOWN} more` : "";
+  return `The command is red on the base ${base} too. These failures are new with the task:\n${shown.join("\n")}${more}`;
+}
+
 const markOf = (what, line) => (what === "gate" ? line : `${what} ${line}`);
 
 // A red command, entry `at` of the precheck or gate list `lines` (SPEC 8.4). `before` are the
 // commands of the list run before this one's (the precheck commands, for a gate command).
-// Returns null when the task goes on, or the failure that is the task's: `{ line, r }`.
+// Returns null when the task goes on, or the failure that is the task's: `{ line, r }`, with
+// `{ fresh, base }` when the command is red on the base too and these failures are new.
 async function redAgain(t, j, what, lines, at, merge, before = []) {
   const line = lines[at];
   const own = { what, line, merge };
@@ -578,6 +589,12 @@ async function redAgain(t, j, what, lines, at, merge, before = []) {
       if (base.earlier !== undefined) return cannotTell(`the earlier command ${base.earlier} is red on the base (exit ${base.code})`);
       if (base.code >= NOT_COMPLETED) return cannotTell(`the run on the base did not complete (exit ${base.code})`);
       if (base.code === 0) return mine;
+      const named = (r) => failingTests(`${r.stdout}\n${r.stderr}`, t.ctx.lane.path);
+      const fresh = newFailures(named(again), named(base)) ?? [];
+      if (fresh.length) {
+        t.log(`${what} command fails on the base ${short} too, and the task adds ${fresh.length} failure(s): ${fresh.map(testLine).join("; ")}`);
+        return { ...mine, fresh, base: short };
+      }
       // Red on the base too. An earlier command that is red now is a failure as any.
       if (broken) return broken;
     }
@@ -599,7 +616,8 @@ async function precheck(t, j) {
     if (r.code === 0) continue;
     const red = await redAgain(t, j, "precheck", lines, at, true);
     if (red === null) continue;
-    const finding = `precheck failed: ${red.line}${tailOf(red.r.stdout) ? `\n${tailOf(red.r.stdout)}` : ""}`;
+    const said = red.fresh ? newText(red) : tailOf(red.r.stdout);
+    const finding = `precheck failed: ${red.line}${said ? `\n${said}` : ""}`;
     j.precheckRounds = (j.precheckRounds ?? 0) + 1;
     if (j.precheckRounds > PRECHECK_ROUNDS) return blockAndPark(t, j, `${finding}\n(gave up after ${PRECHECK_ROUNDS} fix rounds)`);
     j.findings = [finding];
@@ -651,7 +669,7 @@ async function gate(t, j) {
     const red = await redAgain(t, j, "gate", lines, at, false, before);
     if (red === null) continue;
     j.gate = `fail: ${red.line}`;
-    return fixRound(t, j, [`gate command failed: ${red.line}\n${tailLines(`${red.r.stdout}${red.r.stderr}`, 200)}`], `gate failed (${red.line})`);
+    return fixRound(t, j, [`gate command failed: ${red.line}\n${red.fresh ? newText(red) : tailLines(`${red.r.stdout}${red.r.stderr}`, 200)}`], `gate failed (${red.line})`);
   }
   const marks = [
     ...(t.ctx.project.checkSet && t.ctx.project.checkSet !== "full" ? [t.ctx.project.checkSet] : []),

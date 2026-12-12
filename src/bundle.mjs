@@ -1,15 +1,16 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { mainCheckout } from "./config.mjs";
 import { Refused, UsageError } from "./errors.mjs";
 import { git, gitTry } from "./git.mjs";
-import { heavyOf } from "./heavy.mjs";
-import { asList, isResolved } from "./items.mjs";
+import { HEAVY_LOCK, envWith, heavyOf, heldNames, holdSync, namedLock, slotNames } from "./heavy.mjs";
+import { asList, buildEntries, countersText, ensureValid, isResolved, orderedFm, recordText } from "./items.mjs";
 import { appendLog, runFiles } from "./journal.mjs";
 import { bootId, startOf, takeLandLock, waitLockSync, waitingLine } from "./lock.mjs";
 import { hasPassed } from "./precheck.mjs";
-import { runCommands } from "./shell.mjs";
+import { expandCommand, runCommands } from "./shell.mjs";
 import { markDone } from "./commands/done.mjs";
 import { reopen } from "./commands/reject.mjs";
 
@@ -17,6 +18,14 @@ export const DEFAULTS = { min: 3, maxGates: 4, maxPushRetries: 3 };
 // Names the file that lists the incoming files, one path per line, for a gate that runs
 // after the work branch moved (SPEC 7.3).
 export const INCOMING_ENV = "LANEKIT_INCOMING_FILES";
+// Names the file that lists the test files a gate script is asked to run, one path per line
+// (SPEC 7.3).
+export const TEST_FILES_ENV = "LANEKIT_TEST_FILES";
+// The question a bundle raises when the gate's environment is at fault.
+const ENVIRONMENT_HANDLE = "bundle-gate-environment";
+const MESSAGE_LINES = 20;
+// From this exit code up a command did not run to its own end (SPEC 8.4).
+const NOT_COMPLETED = 126;
 const AUTHORS_SHOWN = 3;
 const IDS_SHOWN = 3;
 const REVIEW = "refs/remotes/origin/review/";
@@ -148,6 +157,164 @@ function tracker(ctx, warn) {
       }),
     end: () => quiet(() => fs.rmSync(file, { force: true })),
   };
+}
+
+const plain = (text) => text.replace(/\x1b\[[0-9;]*m/g, "").replaceAll("\r", "");
+
+// The path of a file as the checkout names it: relative to it, whatever the output printed.
+function inCheckout(cwd, file) {
+  if (!path.isAbsolute(file)) return path.normalize(file);
+  const real = fs.realpathSync(cwd);
+  return path.relative(file.startsWith(`${real}/`) ? real : cwd, file);
+}
+
+const isFile = (cwd, file) => !file.startsWith("..") && fs.statSync(path.join(cwd, file), { throwIfNoEntry: false })?.isFile() === true;
+
+// The tests an output names as failed, `{ file, name, detail, listed }` each (SPEC 8.4): those of
+// node --test, from its spec reporter or as TAP, and the files listed under a line such as
+// "Failed integration tests". `name` is null for a file that failed as a whole, `file` is
+// empty where the output does not say it, `listed` whether the file is in such a list. A
+// listed file with a named test in it is not added beside that test. A line of a list that
+// names no file is `{ file: "", name: <the line>, unread: true }`.
+export function failingTests(output, cwd) {
+  const all = plain(output).split("\n");
+  const found = [];
+  const listed = [];
+  const unread = [];
+  const add = (file, name, detail) => found.push({ file, name: name === file ? null : name, detail: detail.join("\n").trimEnd() });
+  for (let i = 0; i < all.length; i++) {
+    const at = /^test at (.+?):\d+:\d+$/.exec(all[i]);
+    const cross = at && /^✖ (.+?)(?: \([\d.]+ms\)( # .*)?)?$/.exec(all[i + 1] ?? "");
+    if (cross) {
+      // Node 22 lists a todo test among the failing ones, its reason after the duration.
+      if (cross[2]) continue;
+      let end = i + 2;
+      while (end < all.length && (all[end] === "" || all[end].startsWith("  "))) end += 1;
+      add(inCheckout(cwd, at[1]), cross[1], all.slice(i + 2, end));
+      continue;
+    }
+    const tap = /^(\s*)not ok \d+(?: - (.*))?$/.exec(all[i]);
+    if (tap) {
+      const end = all[i + 1] === `${tap[1]}  ---` ? all.indexOf(`${tap[1]}  ...`, i + 1) : -1;
+      const block = end === -1 ? [] : all.slice(i + 2, end);
+      const name = tap[2] ?? "";
+      // A test that failed only because one under it did is not named beside it.
+      if (/ # (todo|skip)\b/i.test(name) || block.some((l) => l.trim() === "failureType: 'subtestsFailed'")) continue;
+      const where = block.map((l) => /^\s*location: '(.+):\d+:\d+'$/.exec(l)).find(Boolean);
+      add(where ? inCheckout(cwd, where[1]) : "", name, block);
+      continue;
+    }
+    if (!/^\W*failed ([\w-]+ )?tests?( files| suites)?\s*(\(\d+\))?:?\s*$/i.test(all[i])) continue;
+    // The list runs to the first blank line after it starts. A line in it that names no file
+    // of the checkout makes it one lk cannot read whole.
+    let j = i + 1;
+    while (j < all.length && all[j].trim() === "") j += 1;
+    for (; j < all.length && all[j].trim() !== ""; j++) {
+      const words = all[j].split(/\s+/).map((w) => w.replace(/^[^\w./@]+|[^\w]+$/g, "").replace(/(:\d+){1,2}$/, ""));
+      const files = words.filter((w) => w.includes(".")).map((w) => inCheckout(cwd, w)).filter((f) => isFile(cwd, f));
+      if (!files.length) unread.push(all[j].trim());
+      listed.push(...files);
+    }
+  }
+  const named = new Set(found.map((f) => f.file));
+  for (const file of new Set(listed)) if (!named.has(file)) add(file, file, []);
+  return [...found.map((f) => ({ ...f, listed: listed.includes(f.file) })), ...unread.map((name) => ({ file: "", name, detail: "", listed: true, unread: true }))];
+}
+
+// The names of the tests an output of node --test says passed, from its spec or TAP reporter.
+// A test skipped or marked todo did not pass.
+export function passedTests(output) {
+  const names = new Set();
+  for (const l of plain(output).split("\n")) {
+    const m = /^\s*✔ (.+?) \([\d.]+ms\)$/.exec(l) ?? /^\s*ok \d+ - (.*)$/.exec(l);
+    if (m && !/ # (todo|skip)\b/i.test(m[1])) names.add(m[1]);
+  }
+  return names;
+}
+
+// A failing test on one line.
+export const testLine = (f) => (f.name === null ? f.file : `${f.file ? `${f.file}: ` : ""}${f.name}`);
+
+// The failures of `mine` that are not among those of the base; null when one of the two names
+// none, so that there is nothing to compare. A file that failed as a whole on the base covers
+// every test of it, and of two tests with one name one on the base covers one.
+export function newFailures(mine, base) {
+  if (!mine.length || !base.length) return null;
+  const whole = new Set(base.filter((f) => f.name === null).map((f) => f.file));
+  const left = new Map();
+  const key = (f) => `${f.file}\n${f.name ?? ""}`;
+  for (const f of base) left.set(key(f), (left.get(key(f)) ?? 0) + 1);
+  return mine.filter((f) => {
+    if (whole.has(f.file)) return false;
+    const n = left.get(key(f)) ?? 0;
+    if (n > 0) left.set(key(f), n - 1);
+    return n === 0;
+  });
+}
+
+// How to run the one test file `file` of a gate command, `{ line, listed }`, or null when lk
+// cannot tell. A plain `node --test` command gets the file in place of its files. A command
+// that names TEST_FILES_ENV, itself or in a file of the checkout it names, reads it there.
+export function oneFile(line, file, cwd) {
+  if (!isFile(cwd, file)) return null;
+  const words = line.trim().split(/\s+/);
+  const at = words.indexOf("--test");
+  if (at > 0 && words.slice(0, at).some((w) => /^(.*\/)?node$/.test(w)) && !/[;&|<>()$`'"\\#\n]/.test(line)) {
+    // A word after a flag without "=" may be the flag's value, not a file.
+    const rest = words.slice(at + 1);
+    const plainFiles = rest.every((w, i) => w !== "--" && (w.startsWith("-") || (/[./*]/.test(w) && (i === 0 || !rest[i - 1].startsWith("-") || rest[i - 1].includes("=")))));
+    // One shard of one file may be no file at all, which is green. The coverage of one file
+    // is not that of all: it misses a threshold on any commit.
+    if (!plainFiles || /--test-(shard|coverage-)/.test(line)) return null;
+    return { line: [...words.slice(0, at + 1), ...rest.filter((w) => w.startsWith("-")), `'${file.replaceAll("'", "'\\''")}'`].join(" "), listed: false };
+  }
+  const reads = line.includes(TEST_FILES_ENV) || words.some((w) => isFile(cwd, path.normalize(w)) && fs.readFileSync(path.join(cwd, w), "utf8").includes(TEST_FILES_ENV));
+  return reads ? { line, listed: true } : null;
+}
+
+// Runs "$1" with its output shown as it comes, each stream on its own, and copied to "$2".
+// The status goes through "$3", as that of a pipeline is tee's.
+const TEE = `{ { sh -c "$1" 2>&1 1>&3 3>&-; echo $? >"$3"; } | tee -a "$2" >&2 3>&-; } 3>&1 | tee -a "$2"; exit "$(cat "$3")"`;
+
+function runTee(line, cwd, env) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lk-gate-"));
+  try {
+    const out = path.join(dir, "out");
+    fs.writeFileSync(out, "");
+    const r = spawnSync("sh", ["-c", TEE, "sh", line, out, path.join(dir, "code")], { cwd, stdio: "inherit", env });
+    return { code: r.status ?? 128, output: fs.readFileSync(out, "utf8") };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// holdAlone (heavy.mjs) for a bundle, which is synchronous: every heavy slot, and before them
+// the locks that `commands` name at their start.
+function holdAloneSync(heavy, line, commands, onWait) {
+  if (heldNames().includes(HEAVY_LOCK)) return { release: () => {}, env: process.env };
+  const slots = slotNames(heavy.slots);
+  const named = commands.map(namedLock).filter((n) => n && !slots.includes(n));
+  const names = [...new Set([...named, ...slots])].filter((n) => !heldNames().includes(n));
+  const held = [];
+  const release = () => held.splice(0).reverse().forEach((r) => r());
+  try {
+    for (const name of names) held.push(waitLockSync(heavy.home, name, { info: { actor: heavy.actor, command: line, since: new Date().toISOString() }, onWait }));
+  } catch (e) {
+    release();
+    throw e;
+  }
+  return { release, env: names.reduce((env, name) => envWith(name, env), process.env) };
+}
+
+// What a red command said, for telling whether two runs failed the same way: the last lines
+// of its output without what differs from run to run. Empty when it said nothing.
+export function messageOf(output) {
+  return plain(output)
+    .split("\n")
+    .map((l) => l.trim().replace(/\b(\d{4}-\d\d-\d\d[T ])?\d\d:\d\d:\d\d([.,]\d+)?Z?/g, "<time>").replace(/duration_ms:? [\d.]+/g, "<time>").replace(/\b\d+(\.\d+)?\s?m?s\b/g, "<time>").replace(/\b[0-9a-f]{7,40}\b/g, "<sha>"))
+    .filter(Boolean)
+    .slice(-MESSAGE_LINES)
+    .join("\n");
 }
 
 const seconds = (from) => `${Math.round((Date.now() - from) / 1000)}s`;
@@ -383,9 +550,9 @@ function pushGated(ctx, cwd, out, { start, commit, ids, seal, gate, track }) {
     track.log(`built again on ${short(tip)} as ${short(next.commit)}`);
     const which = own.length ? "incoming" : "full";
     out.incomingGates += 1;
-    const failure = withIncoming(m.files, () => gate(`${which} gate after move ${out.moved.length + 1}/${maxRetries}`, ids, own.length ? own : project.gate));
+    const failure = withIncoming(m.files, () => gate(`${which} gate after move ${out.moved.length + 1}/${maxRetries}`, ids, own.length ? own : project.gate, tip));
     if (failure !== null) {
-      throw stopped(line, `lk built the bundle again on the new tip, and the ${which} gate is red there (${failure}), so nothing was pushed and no task was sent back: the tasks of the bundle passed the gate before ${work} moved`);
+      throw stopped(line, `lk built the bundle again on the new tip, and the ${which} gate is red there (${failure.message}), so nothing was pushed and no task was sent back: the tasks of the bundle passed the gate before ${work} moved`);
     }
     head = next.commit;
     seen = tip;
@@ -395,8 +562,25 @@ function pushGated(ctx, cwd, out, { start, commit, ids, seal, gate, track }) {
   return { from: seen, commit: head, ref: kept?.ref ?? null, drop: () => kept && drop(kept.ref) };
 }
 
+// The question about a gate whose environment fails, one open at a time for a command. Returns
+// its id.
+function askEnvironment(ctx, failure, sets) {
+  return ctx.store.write((state) => {
+    const title = `The bundle gate fails the same way for tasks that share nothing: ${oneLine(failure.line)}`;
+    const open = state.records.find((r) => r.fm.kind === "question" && r.fm.state === "open" && r.fm.handle === ENVIRONMENT_HANDLE && r.fm.title === title);
+    if (open) return { writes: {}, message: `ask(${open.stem}): asked already`, result: open.stem };
+    const said = plain(failure.output).split("\n").map((l) => l.trimEnd()).filter(Boolean).slice(-MESSAGE_LINES);
+    const body = `A bundle in lane ${ctx.lane.name} of ${ctx.machine.machine} gated ${sets.map((ids) => ids.join(", ")).join(" and then ")}, and the command failed with the same message both times, so the fault is in what the gate runs in (a database, a service, a file that stayed). The tasks stay in review: nothing was sent back. Put it right, answer this and run lk bundle again.\n\n${said.map((l) => `    ${l}`).join("\n")}`;
+    const built = buildEntries(state, [{ kind: "question", title, waits_on: ctx.machine.user, body }]);
+    const rec = { ...built.records[0], fm: orderedFm({ ...built.records[0].fm, handle: ENVIRONMENT_HANDLE }) };
+    ensureValid(state, [rec]);
+    return { writes: { "counters.json": countersText(built.counters), [rec.file]: recordText(rec) }, message: `ask(${rec.stem}): the gate's environment`, result: rec.stem };
+  });
+}
+
 // One bundle (SPEC 7.3), in the clean checkout `cwd` of lane `ctx.lane`. Returns
-//   { commit, landed: [id], sentBack: [{ id, why }], left: [{ id, why }], gates, incomingGates, moved, warnings }
+//   { commit, landed: [id], sentBack: [{ id, why }], left: [{ id, why }], gates, incomingGates, moved, notTheirs, warnings }
+// notTheirs are the test files that were red in a gate run and not for the tasks, [{ file, why }].
 // commit is the bundle commit on the work branch, null when nothing reached it. moved has
 // one entry for each time the work branch moved under the bundle and the bundle was built
 // again on its new tip:
@@ -408,7 +592,7 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
   const maxGates = project.bundle?.maxGates ?? DEFAULTS.maxGates;
   // Read before anything is done: a value that is refused must not stop a bundle after its push.
   const waitSec = storeWaitSec();
-  const out = { commit: null, landed: [], sentBack: [], left: [], gates: 0, incomingGates: 0, moved: [], warnings: [] };
+  const out = { commit: null, landed: [], sentBack: [], left: [], gates: 0, incomingGates: 0, moved: [], notTheirs: [], warnings: [] };
   const track = tracker(ctx, (warning) => out.warnings.push(warning));
   const release = takeLandLock(ctx.home, project.project);
   const names = (recs) => recs.map((r) => r.stem).join(", ");
@@ -433,8 +617,9 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
     }
   };
   // Only a gate after a move has the incoming files: a value lk itself was started with
-  // must not reach the first gate.
+  // must not reach the first gate. Only a rerun of one test file has the other variable.
   delete process.env[INCOMING_ENV];
+  delete process.env[TEST_FILES_ENV];
   try {
     git(["fetch", "--quiet", "--prune", "origin"], { cwd });
     const { start, tips, ready, waiting } = survey(ctx, cwd, plan);
@@ -498,25 +683,189 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
     const accepted = [];
     const red = new Map();
     let rootGreen = null;
+    const heavy = heavyOf(ctx);
+    const runFile = ({ line, listed }, file, env) => {
+      if (!listed) return runTee(line, cwd, env);
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lk-tests-"));
+      try {
+        fs.writeFileSync(path.join(dir, "files"), `${file}\n`);
+        return runTee(line, cwd, { ...env, [TEST_FILES_ENV]: path.join(dir, "files") });
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    const notTheirs = (label, file, why) => {
+      track.log(`${label}: ${file} is ${why}, so it is not the tasks'`);
+      if (out.notTheirs.some((n) => n.file === file && n.why === why)) return;
+      out.notTheirs.push({ file, why });
+      out.warnings.push(`${file} was red in the ${label} and is not the tasks': it is ${why}`);
+    };
+    // What a test file did on a base, by base, command and file: one run for a bundle.
+    const onBase = new Map();
+    // Whose a red command is, entry `at` of the commands `list` of a gate run (SPEC 7.3) that
+    // ended as `r`: null when every test file that failed is green alone or red on `base` too,
+    // else `{ line, output, failing, proven }`: the red command and what it said, the failing
+    // tests that are the tasks', where known, and whether the base was seen without them.
+    // `base` is null in the run without any task, whose commit is the base: there `blamed` are
+    // the files that count all the same. `passed` are the commands this gate run passed as
+    // red on the base.
+    const judge = (label, list, at, r, { base, blamed, passed }) => {
+      const line = list[at];
+      const { output } = r;
+      const theirs = (why, more = {}) => {
+        if (why) track.log(`${label}: ${why}`);
+        return { line, output, failing: [], proven: false, ...more };
+      };
+      if (r.code >= NOT_COMPLETED) return theirs(`the run did not complete (exit ${r.code}), so the failure counts as the tasks'`);
+      const failed = failingTests(output, cwd);
+      const unread = failed.find((f) => f.unread);
+      if (unread) return theirs(`the list of failed tests has the line ${unread.name}, which names no file of the checkout, so the failure counts as the tasks'`);
+      const runsOf = (tests) => [...new Set(tests.map((f) => f.file))].map((file) => ({ file, how: oneFile(line, file, cwd) }));
+      let runs = runsOf(failed);
+      // A script can be red for more than the tests it runs: only its own list says for what.
+      if (runs.some((x) => x.how?.listed)) {
+        runs = runsOf(failed.filter((f) => f.listed));
+        if (!runs.length) return theirs("the script lists no failed test file, so the failure counts as the tasks'");
+      }
+      if (!runs.length) return theirs();
+      const cannot = runs.find((r) => r.how === null);
+      if (cannot) return theirs(`cannot run ${cannot.file || "a failed test"} alone, so the failure counts as the tasks'`);
+      const head = git(["rev-parse", "HEAD"], { cwd }).trim();
+      const alone = holdAloneSync(heavy, line, list.slice(0, at + 1), (holder) => track.log(`${label}: ${waitingLine(holder)}`));
+      const earlierRed = () => {
+        for (const l of list.slice(0, at)) {
+          const ran = runTee(l, cwd, alone.env);
+          if (ran.code !== 0 && !passed.has(l)) return { line: l, output: ran.output };
+        }
+        return null;
+      };
+      try {
+        const red = [];
+        for (const { file, how } of runs) {
+          track.log(`${label}: running ${file} again alone`);
+          const r = runFile(how, file, alone.env);
+          if (r.code !== 0) {
+            red.push({ file, how, r });
+            continue;
+          }
+          // node --test puts a test where test() was called, which may be a file that runs none:
+          // green alone counts when that run passed the tests that failed.
+          const ofFile = failed.filter((f) => f.file === file && f.name !== null);
+          const ran = passedTests(r.output);
+          const missed = how.listed ? undefined : ofFile.find((f) => !ran.has(f.name));
+          if (missed) return theirs(`${file} is green alone, but that run passed no test named ${missed.name}, so the failure counts as the tasks'`, { failing: ofFile.map(testLine) });
+          notTheirs(label, file, "green alone");
+        }
+        if (!red.length) return null;
+        const names = red.map((x) => x.file);
+        const on = base ?? root;
+        const key = (x) => [on, line, x.file].join("\n");
+        if (base === null) for (const x of red) onBase.set(key(x), x.r);
+        const unseen = red.filter((x) => !onBase.has(key(x)));
+        if (unseen.length) {
+          track.log(`${label}: running ${someIds(names)} on ${work} ${short(on)}`);
+          let stuck = null;
+          try {
+            if (gitTry(["checkout", "--quiet", "--force", "--detach", on], { cwd }).code !== 0) stuck = "the lane could not be checked out there";
+            else {
+              const early = earlierRed();
+              if (early !== null) stuck = `the earlier command ${early.line} is red there`;
+            }
+            // A test file the base does not have cannot be red there.
+            if (stuck === null) for (const x of unseen) onBase.set(key(x), isFile(cwd, x.file) ? runFile(x.how, x.file, alone.env) : { code: 0, output: "" });
+          } finally {
+            git(["checkout", "--quiet", "--force", "--detach", head], { cwd });
+          }
+          if (stuck !== null) return theirs(`cannot tell whether ${someIds(names)} is red on ${work} ${short(on)} too: ${stuck}`, { failing: names });
+        }
+        const failing = [];
+        let proven = true;
+        for (const x of red) {
+          const there = onBase.get(key(x));
+          if (there.code >= NOT_COMPLETED) {
+            track.log(`${label}: cannot tell whether ${x.file} is red on ${work} ${short(on)} too: the run there did not complete (exit ${there.code})`);
+            proven = false;
+            failing.push(x.file);
+          } else if (x.r.code >= NOT_COMPLETED) {
+            track.log(`${label}: ${x.file} did not complete alone (exit ${x.r.code}), so the failure counts as the tasks'`);
+            failing.push(x.file);
+          } else if (there.code === 0 || blamed.includes(x.file)) failing.push(x.file);
+          else {
+            const fresh = newFailures(failingTests(x.r.output, cwd), failingTests(there.output, cwd));
+            if (fresh?.length) failing.push(...fresh.map(testLine));
+            else {
+              notTheirs(label, x.file, `red on ${work} ${short(on)} too`);
+              passed.add(line);
+            }
+          }
+        }
+        if (failing.length) return theirs(null, { failing, proven });
+        // The commands that follow find the output of the earlier ones on this commit.
+        if (unseen.length && at < list.length - 1) {
+          const again = earlierRed();
+          if (again !== null) return theirs(`the earlier command ${again.line} is red when run again`, again);
+        }
+        return null;
+      } finally {
+        alone.release();
+      }
+    };
     // One gate run, logged with its start, its end and the step that was red. `label` names
-    // the run, `ids` the tasks it decides.
-    const gate = (label, ids, commands = project.gate) => {
+    // the run, `ids` the tasks it decides and `base` the commit under them, null for a run
+    // without any, with the test files `blamed` (judge). null when it is green or red only for
+    // what is not the tasks', else `{ message, line, said, output, failing, proven }`.
+    const gate = (label, ids, commands = project.gate, base = root, blamed = []) => {
       const from = Date.now();
+      const before = out.notTheirs.length;
       track.log(`${label} start: ${ids.join(", ") || "no task"}`);
       track.now(`bundle ${label}:`, ids);
-      try {
-        runCommands(commands, cwd, ctx.lane.name, work, heavyOf(ctx));
-        track.log(`${label} green in ${seconds(from)}`);
-        return null;
-      } catch (e) {
-        if (!(e instanceof Refused)) throw e;
-        track.log(`${label} red in ${seconds(from)}: ${e.message}`);
-        return e.message;
+      const list = commands.map((command) => expandCommand(command, ctx.lane.name, work));
+      const passed = new Set();
+      for (const [at, line] of list.entries()) {
+        const held = holdSync(heavy, line);
+        let r;
+        try {
+          r = runTee(line, cwd, held.env);
+        } finally {
+          held.release();
+        }
+        if (r.code === 0) continue;
+        const red = judge(label, list, at, r, { base, blamed, passed });
+        if (red === null) continue;
+        const message = `command failed: ${red.line}${red.failing.length ? ` (${someIds(red.failing)})` : ""}`;
+        track.log(`${label} red in ${seconds(from)}: ${message}`);
+        // The last lines of an output may not name the tests that failed.
+        const said = [...failingTests(red.output, cwd).map(testLine).sort(), messageOf(red.output)].join("\n");
+        return { message, line: red.line, said, output: red.output, failing: red.failing, proven: red.proven };
       }
+      const other = out.notTheirs.slice(before).map((n) => n.file);
+      track.log(`${label} green in ${seconds(from)}${other.length ? `, not counting ${someIds(other)}` : ""}`);
+      return null;
+    };
+    // The red runs that said something: `{ ids, line, said }`. Two of them that said the same
+    // and share no task are the gate's environment (SPEC 7.3): `environment` is then why each
+    // undecided task stays in review.
+    const reds = [];
+    let environment = null;
+    // The tasks that are red alone, sent back when the bundle knows it is not its environment.
+    const suspects = [];
+    const sameRed = (failure, merged) => {
+      if (failure.proven || failure.said === "") return;
+      const ids = merged.map((r) => r.stem);
+      const other = reds.find((r) => r.line === failure.line && r.said === failure.said && !ids.some((id) => r.ids.includes(id)));
+      reds.push({ ids, line: failure.line, said: failure.said });
+      if (!other) return;
+      const question = storeWrite("ask about the gate", "the question about the gate was not raised and nothing was pushed; run lk bundle again", () => askEnvironment(ctx, failure, [other.ids, ids]));
+      environment = `the gate failed the same way for tasks that share nothing, so it is the gate's environment and not a task: see ${question}`;
+      track.log(`stops splitting: ${failure.message} said the same for ${other.ids.join(", ")} and for ${ids.join(", ")}; asked as ${question}`);
     };
     // Takes what it can of `tasks` on top of `from` and returns the commit that has it. A red
     // gate splits the tasks at a point in their order; a task that is red alone is sent back.
     const settle = (from, tasks) => {
+      if (environment !== null) {
+        for (const rec of tasks) if (!gone.has(rec.stem)) leave(rec, environment);
+        return from;
+      }
       const { tip, merged } = mergeOnto(from, tasks);
       if (!merged.length) return from;
       const key = [...accepted, ...merged].map((r) => r.stem).join(" ");
@@ -533,21 +882,36 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
           return tip;
         }
         red.set(key, failure);
+        sameRed(failure, merged);
+        if (environment !== null) {
+          for (const rec of merged) leave(rec, environment);
+          return from;
+        }
       } else track.log(`not gated again, red before: ${key.split(" ").join(", ")}`);
       if (merged.length > 1) {
         const half = Math.ceil(merged.length / 2);
         track.log(`split ${names(merged)}: ${names(merged.slice(0, half))} first, then ${names(merged.slice(half))}`);
         return settle(settle(from, merged.slice(0, half)), merged.slice(half));
       }
-      if (!accepted.length && rootGreen === null) {
+      // A failure that the base was seen without needs no gate run on the base.
+      if (!accepted.length && rootGreen === null && !failure.proven) {
         git(["checkout", "--quiet", "--detach", root], { cwd });
-        rootGreen = gate(`gate on ${work} without any task`, []) === null;
+        // A test that is red here is the base's. One that the bundle counted as the task's,
+        // not knowing, stops it: the task must not go back for it.
+        rootGreen = gate(`gate on ${work} without any task`, [], project.gate, null, failure.failing) === null;
         if (!rootGreen) throw new Refused(`the gate fails on ${work}${root === start ? "" : ` with ${base} merged in`}, without any task of the bundle; nothing was pushed. Fix ${work} first`);
       }
-      sendBack(merged[0], `the gate failed with ${merged[0].stem} merged into ${work}${accepted.length ? ` after ${accepted.map((r) => r.stem).join(", ")}` : ""}; ${failure ?? "see the gate output of the bundle"}`);
+      const why = `the gate failed with ${merged[0].stem} merged into ${work}${accepted.length ? ` after ${accepted.map((r) => r.stem).join(", ")}` : ""}; ${failure.message}`;
+      if (failure.proven || failure.said === "") sendBack(merged[0], why);
+      else {
+        gone.add(merged[0].stem);
+        suspects.push([merged[0], why]);
+        track.log(`red alone ${merged[0].stem}: ${failure.message}`);
+      }
       return from;
     };
     const tip = settle(root, ready.filter((r) => !gone.has(r.stem)));
+    for (const [rec, why] of suspects) environment === null ? sendBack(rec, why) : leave(rec, environment);
     if (!accepted.length) {
       track.log(`nothing landed after ${out.gates} gate run(s)`);
       return out;
@@ -571,10 +935,11 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
     // marks the tasks, deletes a review branch only with branches.deleteMerged (7.2), and
     // knows nothing of refs/wip.
     const stays = `their review branches stay on origin (lk reconcile --apply deletes them only with branches.deleteMerged, once the base branch holds them)${ref ? `, and so does ${ref}, which nothing deletes: git push origin :${ref} does` : ""}`;
+    const aside = out.notTheirs.length ? `; red in the gate and not theirs: ${out.notTheirs.map((n) => `${n.file} (${n.why})`).join(", ")}` : "";
     for (const id of ids) {
       const unless = `the bundle ${short(commit)} is on ${work} without these tasks marked landed: ${ids.slice(ids.indexOf(id)).join(", ")}; lk reconcile --apply marks them; ${stays}`;
       storeWrite(`mark ${id} landed`, unless, () =>
-        markDone(ctx.store, id, ctx.actor, { landed: true, commits: `${from}..${commit}`, note: `bundle ${short(commit)} of ${ids.length} task(s)`, user: ctx.machine.user }),
+        markDone(ctx.store, id, ctx.actor, { landed: true, commits: `${from}..${commit}`, note: `bundle ${short(commit)} of ${ids.length} task(s)${aside}`, user: ctx.machine.user }),
       );
       out.landed.push(id);
       const dropped = gitTry(["push", "origin", `:refs/heads/review/${id}`], { cwd });
