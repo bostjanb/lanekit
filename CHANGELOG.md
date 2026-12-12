@@ -8,6 +8,25 @@ and command behaviour may change between minor versions.
 
 ### Added
 
+- A red gate is the tasks' before `lk bundle` splits it or sends a task back. When the output
+  names the test files that failed (`node --test`, or a list under `Failed ... tests`), the
+  bundle runs each again alone under every heavy slot, and those still red on the base, in
+  the same lane. A file that is green alone, or red on the base with no failing test the base
+  lacks, splits nothing: the gate goes on, and the file is named in the run record of each
+  task that lands, in a warning and in `notTheirs` of `--json`. A `node --test` command is
+  run with the one file; a gate script that mentions `LANEKIT_TEST_FILES` finds the file to
+  run there, and only the files of its own list count. A gate that names no file, cannot run
+  one (as a `node --test` with a coverage threshold) or did not run to its end (exit 126 or
+  more) is split as before. A test red on the base does not stop a bundle either when a task
+  is red alone for something else. Green alone counts only when that run passed the failing
+  tests by name, so a test that a helper file registers is not passed as green alone; a line
+  of a failed-files list that names no file of the checkout makes the failure the tasks'.
+- A bundle whose gate fails the same way, at the same command with the same failing tests
+  and the same message, for tasks that share nothing stops splitting and sends none of them
+  back: the tasks stay in review and one question with the message goes to the inbox.
+- On a run on the base the worker compares the names of the failing tests, not only exit
+  codes. A task that adds a failure to a command already red on the base gets a fix round
+  that names only the new failures; it passed before.
 - A lane of the worker that has nothing eligible can go on without waiting for the bundle,
   in a project that sets `bundle.maxStack` (new setting, default `0`: off). It takes the
   first task, by priority, that is held only by `paths overlap <id>` where every such task
