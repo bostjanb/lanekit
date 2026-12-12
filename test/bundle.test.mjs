@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { aheadLine, workAhead } from "../src/branches.mjs";
-import { bundleOrder, failingTests, messageOf, movedLine, newFailures, oneFile, readyTasks, shortActivity, someIds, storeWaitSec } from "../src/bundle.mjs";
+import { bundleOrder, failingTests, messageOf, movedLine, newFailures, oneFile, passedTests, readyTasks, shortActivity, someIds, storeWaitSec } from "../src/bundle.mjs";
 import { bootId, startOf } from "../src/lock.mjs";
 import { workingPhase } from "../src/runner.mjs";
 import { commitIn, git, lkIn, lkOk, lkOkIn, lkSpawn, makeLane, projectRepo, setup, storeDir, waitFor, writeMachine } from "./helpers.mjs";
@@ -433,6 +433,39 @@ test("a gate script that reads LANEKIT_TEST_FILES is red for the files of its ow
   }
 });
 
+test("a test that a helper file registers is not green alone because that file runs no test: the red task is sent back", () => {
+  const w = world({ config: { gate: [NODE_GATE] } });
+  pushTo(w, "main", "lib.mjs", "export const v = 1;\n");
+  pushTo(w, "main", "test/contract.mjs", 'import test from "node:test";\nexport const contract = (v) => test("v is one", () => { if (v !== 1) throw new Error("no"); });\n');
+  pushTo(w, "main", "test/a.test.mjs", 'import { contract } from "./contract.mjs";\nimport { v } from "../lib.mjs";\ncontract(v);\n');
+  const bad = review(w, "lib.mjs", { text: "export const v = 2;\n" });
+  const good = review(w, "good.txt");
+  const r = bundle(w);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual([bad, good].map((id) => state(w, id)), ["open", "landed"]);
+  assert.match(git(w.origin, "show", "main:lib.mjs"), /v = 1/);
+  assert.doesNotMatch(r.stdout, /green alone/);
+  assert.ok(bundleLog(w).includes("gate 1/4: test/contract.mjs is green alone, but that run passed no test named v is one, so the failure counts as the tasks'"));
+});
+
+test("a list of failed test files that lk cannot read whole is the tasks': a line with a line number names its file, one that names no file sends the task back", () => {
+  for (const [kind, line] of [["line number", "int/b.test.ts:12:3"], ["no file", "b.test.ts"]]) {
+    const w = world({ config: { gate: ["sh gate.sh"] } });
+    for (const file of ["test/a.test.ts", "int/b.test.ts"]) pushTo(w, "main", file, "x\n");
+    // Alone, test/a.test.ts is green and int/b.test.ts red with bad.txt; together both are listed.
+    pushTo(w, "main", "gate.sh", `if [ -n "$LANEKIT_TEST_FILES" ]; then grep -q int/b "$LANEKIT_TEST_FILES" && test -f bad.txt && exit 1; exit 0; fi\nif [ -f bad.txt ]; then printf 'Failed integration tests:\\n  test/a.test.ts\\n  ${line}\\n'; exit 1; fi\n`);
+    const bad = review(w, "bad.txt");
+    const good = review(w, "good.txt");
+    const r = bundle(w);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual([bad, good].map((id) => state(w, id)), ["open", "landed"], kind);
+    assert.ok(!files(w, "main").includes("bad.txt"), kind);
+    const log = bundleLog(w);
+    if (kind === "no file") assert.ok(log.includes("gate 1/4: the list of failed tests has the line b.test.ts, which names no file of the checkout, so the failure counts as the tasks'"), log.join("\n"));
+    else assert.match(r.stdout, new RegExp(`^sent back ${bad}: .*; command failed: sh gate\\.sh \\(int/b\\.test\\.ts\\)$`, "m"));
+  }
+});
+
 test("a gate that says the same for tasks that share nothing is red for its environment: nothing is sent back, the split stops and one question is raised", () => {
   const open = (w) => lkOkIn(w.env, w.lane, ["inbox"]);
   const gate = (say) => [`for f in a b c d; do if [ -f $f.txt ]; then ${say}; echo "took $(date +%s)s"; exit 1; fi; done`];
@@ -513,8 +546,11 @@ test("the failing tests of an output: node's spec and TAP reporters and a list o
     const { NODE_TEST_CONTEXT: _, ...env } = process.env;
     const r = spawnSync(process.execPath, ["--test", `--test-reporter=${reporter}`, "test/a.test.mjs", "test/b.test.mjs"], { cwd: dir, env, encoding: "utf8" });
     assert.deepEqual(failingTests(r.stdout, dir).map((f) => [f.file, f.name]), [["test/a.test.mjs", "old red"], ["test/a.test.mjs", "inner red"], ["test/b.test.mjs", null]], reporter);
+    assert.deepEqual([...passedTests(r.stdout)], ["fine"], reporter);
   }
-  assert.deepEqual(failingTests("\x1b[31mFailed integration tests (2):\x1b[0m\n\n  - test/a.test.mjs\n  test/none.mjs test/b.test.mjs\nfailed to load file test/c\n", dir).map((f) => f.file), ["test/a.test.mjs", "test/b.test.mjs"]);
+  assert.deepEqual(failingTests("\x1b[31mFailed integration tests (2):\x1b[0m\n\n  - test/a.test.mjs\n  test/none.mjs test/b.test.mjs:3:1\n\nfailed to load file test/c\n", dir).map((f) => f.file), ["test/a.test.mjs", "test/b.test.mjs"]);
+  // A line in the list that names no file of the checkout is one lk could not read.
+  assert.deepEqual(failingTests("Failed tests:\n  test/a.test.mjs\n  failed to load file test/c\n", dir).map((f) => [f.file, f.name, f.unread ?? false]), [["test/a.test.mjs", null, false], ["", "failed to load file test/c", true]]);
   assert.deepEqual(failingTests("Failed to read file test/a.test.mjs\n", dir), []);
   // A list adds the files that no named test is in.
   const both = failingTests("test at test/a.test.mjs:2:1\n✖ old red (1.5ms)\n  Error: no\n\nFailed tests:\n  test/a.test.mjs\n  test/b.test.mjs\n", dir);

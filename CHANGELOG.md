@@ -18,7 +18,9 @@ and command behaviour may change between minor versions.
   run there, and only the files of its own list count. A gate that names no file, cannot run
   one (as a `node --test` with a coverage threshold) or did not run to its end (exit 126 or
   more) is split as before. A test red on the base does not stop a bundle either when a task
-  is red alone for something else.
+  is red alone for something else. Green alone counts only when that run passed the failing
+  tests by name, so a test that a helper file registers is not passed as green alone; a line
+  of a failed-files list that names no file of the checkout makes the failure the tasks'.
 - A bundle whose gate fails the same way, at the same command with the same failing tests
   and the same message, for tasks that share nothing stops splitting and sends none of them
   back: the tasks stay in review and one question with the message goes to the inbox.

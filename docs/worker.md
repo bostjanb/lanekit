@@ -111,10 +111,12 @@ With a `bundle` block in the project settings the worker does not run the full `
 
 Splitting a bundle costs a gate run for each part, so a bundle first asks whether the failure is its tasks' at all. When the output of the red command names the test files that failed, the bundle holds every heavy slot and runs each file again by itself, then those still red on the base, in the same lane. A file that is green alone, or red on the base with no failing test that the base lacks, is not the tasks': nothing is split or sent back for it, and the gate goes on. The run record of each task that lands names it: `bundle 1a2b3c4 of 2 task(s); red in the gate and not theirs: test/clock.test.mjs (green alone)`.
 
+Green alone counts only when that run passed the tests that failed, by name. `node --test` reports a test at the file where `test()` was called; when that is a helper, such as a `test/contract.mjs` whose function a test file calls, the helper alone runs no test and exits 0, and the failure stays the tasks'.
+
 This works for:
 
 - a plain `node --test` command, without `--test-shard` and without a coverage threshold (`--test-coverage-lines` and the like): one file alone says nothing about either;
-- a gate script that reads `LANEKIT_TEST_FILES`. It prints the failed test files under a line such as `Failed integration tests:`, one per line, and only when nothing else failed. Only this list counts: without it the failure is the tasks', also when the script shows the output of a `node --test` that names failed tests. When the variable is set, it names a file that lists test files, one per line, and the script runs only those:
+- a gate script that reads `LANEKIT_TEST_FILES`. It prints the failed test files under a line such as `Failed integration tests:`, one per line, paths from the root of the checkout (a `:12:3` after one is fine), ending with a blank line or the end of the output, and only when nothing else failed. A line in the list that names no file of the checkout, as `b.test.ts` for `int/b.test.ts`, makes the whole failure the tasks', and the run log names the line. Only this list counts: without it the failure is the tasks', also when the script shows the output of a `node --test` that names failed tests. When the variable is set, it names a file that lists test files, one per line, and the script runs only those:
 
 ```
 if [ -n "$LANEKIT_TEST_FILES" ]; then exec npx vitest run $(cat "$LANEKIT_TEST_FILES"); fi

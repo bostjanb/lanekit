@@ -174,11 +174,13 @@ const isFile = (cwd, file) => !file.startsWith("..") && fs.statSync(path.join(cw
 // node --test, from its spec reporter or as TAP, and the files listed under a line such as
 // "Failed integration tests". `name` is null for a file that failed as a whole, `file` is
 // empty where the output does not say it, `listed` whether the file is in such a list. A
-// listed file with a named test in it is not added beside that test.
+// listed file with a named test in it is not added beside that test. A line of a list that
+// names no file is `{ file: "", name: <the line>, unread: true }`.
 export function failingTests(output, cwd) {
   const all = plain(output).split("\n");
   const found = [];
   const listed = [];
+  const unread = [];
   const add = (file, name, detail) => found.push({ file, name: name === file ? null : name, detail: detail.join("\n").trimEnd() });
   for (let i = 0; i < all.length; i++) {
     const at = /^test at (.+?):\d+:\d+$/.exec(all[i]);
@@ -203,15 +205,31 @@ export function failingTests(output, cwd) {
       continue;
     }
     if (!/^\W*failed ([\w-]+ )?tests?( files| suites)?\s*(\(\d+\))?:?\s*$/i.test(all[i])) continue;
-    for (let j = i + 1; j < all.length; j++) {
-      const files = all[j].split(/\s+/).map((w) => w.replace(/^[^\w./@]+|[^\w]+$/g, "")).filter((w) => w.includes(".")).map((w) => inCheckout(cwd, w)).filter((f) => isFile(cwd, f));
-      if (!files.length && all[j].trim() !== "") break;
+    // The list runs to the first blank line after it starts. A line in it that names no file
+    // of the checkout makes it one lk cannot read whole.
+    let j = i + 1;
+    while (j < all.length && all[j].trim() === "") j += 1;
+    for (; j < all.length && all[j].trim() !== ""; j++) {
+      const words = all[j].split(/\s+/).map((w) => w.replace(/^[^\w./@]+|[^\w]+$/g, "").replace(/(:\d+){1,2}$/, ""));
+      const files = words.filter((w) => w.includes(".")).map((w) => inCheckout(cwd, w)).filter((f) => isFile(cwd, f));
+      if (!files.length) unread.push(all[j].trim());
       listed.push(...files);
     }
   }
   const named = new Set(found.map((f) => f.file));
   for (const file of new Set(listed)) if (!named.has(file)) add(file, file, []);
-  return found.map((f) => ({ ...f, listed: listed.includes(f.file) }));
+  return [...found.map((f) => ({ ...f, listed: listed.includes(f.file) })), ...unread.map((name) => ({ file: "", name, detail: "", listed: true, unread: true }))];
+}
+
+// The names of the tests an output of node --test says passed, from its spec or TAP reporter.
+// A test skipped or marked todo did not pass.
+export function passedTests(output) {
+  const names = new Set();
+  for (const l of plain(output).split("\n")) {
+    const m = /^\s*✔ (.+?) \([\d.]+ms\)$/.exec(l) ?? /^\s*ok \d+ - (.*)$/.exec(l);
+    if (m && !/ # (todo|skip)\b/i.test(m[1])) names.add(m[1]);
+  }
+  return names;
 }
 
 // A failing test on one line.
@@ -700,6 +718,8 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
       };
       if (r.code >= NOT_COMPLETED) return theirs(`the run did not complete (exit ${r.code}), so the failure counts as the tasks'`);
       const failed = failingTests(output, cwd);
+      const unread = failed.find((f) => f.unread);
+      if (unread) return theirs(`the list of failed tests has the line ${unread.name}, which names no file of the checkout, so the failure counts as the tasks'`);
       const runsOf = (tests) => [...new Set(tests.map((f) => f.file))].map((file) => ({ file, how: oneFile(line, file, cwd) }));
       let runs = runsOf(failed);
       // A script can be red for more than the tests it runs: only its own list says for what.
@@ -724,8 +744,17 @@ export function bundle(ctx, cwd, { plan = null } = {}) {
         for (const { file, how } of runs) {
           track.log(`${label}: running ${file} again alone`);
           const r = runFile(how, file, alone.env);
-          if (r.code === 0) notTheirs(label, file, "green alone");
-          else red.push({ file, how, r });
+          if (r.code !== 0) {
+            red.push({ file, how, r });
+            continue;
+          }
+          // node --test puts a test where test() was called, which may be a file that runs none:
+          // green alone counts when that run passed the tests that failed.
+          const ofFile = failed.filter((f) => f.file === file && f.name !== null);
+          const ran = passedTests(r.output);
+          const missed = how.listed ? undefined : ofFile.find((f) => !ran.has(f.name));
+          if (missed) return theirs(`${file} is green alone, but that run passed no test named ${missed.name}, so the failure counts as the tasks'`, { failing: ofFile.map(testLine) });
+          notTheirs(label, file, "green alone");
         }
         if (!red.length) return null;
         const names = red.map((x) => x.file);

@@ -1043,11 +1043,13 @@ files that failed, and a command that can run one of them:
 
 - The names come from `node --test`, its spec or its TAP reporter, and from the files listed
   under a line such as `Failed tests` or `Failed integration tests (2):`, up to the first
-  line that names no file of the checkout. A listed file counts as one that failed as a
-  whole when no named test is in it. A test marked todo or skip is not a failed one. For a
-  command that runs one file through `LANEKIT_TEST_FILES` only the listed files count: it
-  can be red for more than the tests `node --test` names. Without a list its failure is the
-  tasks'.
+  blank line after the list starts. A `:line` or `:line:column` after a file is dropped. A
+  line of the list that names no file of the checkout (a path relative to another directory,
+  a message) makes the whole failure the tasks', and the log names the line. A listed file
+  counts as one that failed as a whole when no named test is in it. A test marked todo or
+  skip is not a failed one. For a command that runs one file through `LANEKIT_TEST_FILES`
+  only the listed files count: it can be red for more than the tests `node --test` names.
+  Without a list its failure is the tasks'.
 - A plain `node --test` command (no shell operator, quote or variable, no `--test-shard` and
   no `--test-coverage-*`; a file after a flag only when that is `--test` or a
   `--flag=value`) runs one file in place of its files. Any other command gets it through
@@ -1062,7 +1064,11 @@ code of 126 or more, so that it did not run to its end and its output may lack a
 the failure is the tasks'. Otherwise the bundle holds every heavy slot, as the runner does
 for its lone rerun (8.4), and runs each failed file again:
 
-1. **Alone**, on the same commit. Green: not the tasks'. A file whose run alone ends with an
+1. **Alone**, on the same commit. Green: not the tasks', when that run passed each test that
+   failed in the file, by name (`✔` or `ok` in its output), or the file failed as a whole or
+   is in the list of a script that reads `LANEKIT_TEST_FILES`. `node --test` places a test
+   where `test()` was called, which can be a helper file that runs no test by itself; green
+   without those names, the failure is the tasks'. A file whose run alone ends with an
    exit code of 126 or more is the tasks', red on the base or not.
 2. **On the base**, for the files that are red alone: the commit under the tasks, that is
    the work branch with the base branch merged in, or the new tip after a move. The gate
